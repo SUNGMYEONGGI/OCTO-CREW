@@ -18,6 +18,18 @@ export type OauthClient = { client_id: string; client_secret?: string } | null;
 
 const PORT = 53682;
 const REDIRECT_URI = `http://localhost:${PORT}/oauth/callback`;
+// Client ID Metadata Document (site/oauth-client.json): servers that support it
+// take this URL as our client_id instead of a dynamic registration.
+const CLIENT_METADATA_URL = 'https://sungmyeonggi.github.io/OCTO-CREW/oauth-client.json';
+// HTTPS page that forwards the browser to REDIRECT_URI, for providers that refuse http redirects.
+const RELAY_URI = 'https://sungmyeonggi.github.io/OCTO-CREW/oauth/callback.html';
+
+// OAuth apps registered for OCTO CREW itself, by provider. Injected at build time
+// from the OCTO_OAUTH_CLIENTS secret ({"slack":{"client_id":"…","client_secret":"…"}, …});
+// a desktop app cannot keep a client secret anyway, it only keeps it out of the repo.
+const BUILTIN: Record<string, OauthClient> = (() => {
+  try { return JSON.parse(process.env.OCTO_OAUTH_CLIENTS || '{}'); } catch { return {}; }
+})();
 
 // Per-host sign-in rules. Hosts not listed register a client on
 // the fly (dynamic registration) and are only signed in when they answer 401.
@@ -25,7 +37,14 @@ const REDIRECT_URI = `http://localhost:${PORT}/oauth/callback`;
 // always: sign in even though the server lists tools without a token.
 const G = 'https://www.googleapis.com/auth/';
 const google = (...scopes: string[]): OauthConfig => ({ registration: 'static', provider: 'google', always: true, scope: scopes.map((s) => G + s).join(' '), params: { access_type: 'offline', prompt: 'select_account consent' } });
+// Providers that only accept registered apps and need an https redirect.
+const registered = (provider: string, scope?: string): OauthConfig => ({ registration: 'static', provider, relay: true, ...(scope ? { scope } : {}) });
 const HOSTS: Record<string, OauthConfig> = {
+  'mcp.slack.com': registered('slack'), // scopes come from the server's resource metadata
+  'api.githubcopilot.com': { registration: 'static', provider: 'github', scope: 'repo read:org read:user user:email gist notifications project' },
+  'mcp.asana.com': registered('asana'),
+  'mcp.hubspot.com': registered('hubspot'),
+  'mcp.box.com': registered('box'),
   'gmailmcp.googleapis.com': google('gmail.readonly', 'gmail.compose', 'gmail.modify'),
   'calendarmcp.googleapis.com': google('calendar.events', 'calendar.calendarlist.readonly', 'calendar.events.readonly', 'calendar.events.freebusy'),
   'drivemcp.googleapis.com': google('drive.readonly', 'drive.file'),
@@ -42,13 +61,16 @@ const configFor = (url: string): OauthConfig | null => {
 // client: a pre-registered { client_id, client_secret } or null for registration.
 function provider(server: McpServer, rec: OauthRecord, save: () => void, client: OauthClient, openUrl: (url: string) => void): OAuthClientProvider & { expectedState: string } {
   let verifier = '';
+  // From the built-in host table, never from an imported config.
+  const redirect = configFor(server.url || '')?.relay ? RELAY_URI : REDIRECT_URI;
   const state = crypto.randomBytes(16).toString('hex');
   return {
     state: () => state,
-    redirectUrl: REDIRECT_URI,
+    redirectUrl: redirect,
+    clientMetadataUrl: CLIENT_METADATA_URL,
     clientMetadata: {
       client_name: 'OCTO CREW',
-      redirect_uris: [REDIRECT_URI],
+      redirect_uris: [redirect],
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
       token_endpoint_auth_method: 'none',
@@ -135,4 +157,4 @@ function accessToken(server: McpServer, rec: OauthRecord, save: () => void, clie
   return inflight.get(server.id) ?? Promise.resolve(null);
 }
 
-export { connect, accessToken, configFor, REDIRECT_URI };
+export { connect, accessToken, configFor, BUILTIN, REDIRECT_URI, RELAY_URI, CLIENT_METADATA_URL };
