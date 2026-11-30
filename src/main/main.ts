@@ -1633,6 +1633,15 @@ const actions = {
     const { [id]: _, ...rest } = secrets.__oauth || {};
     writeSecrets({ ...secrets, __oauth: rest });
   },
+  // GitHub's MCP server only takes pre-registered OAuth apps, so reuse the
+  // GitHub CLI's sign-in when the user has one. False when gh is missing or signed out.
+  githubFromCli(): boolean {
+    let token = '';
+    try { token = execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', timeout: 5000 }).trim(); } catch { return false; }
+    if (!token) return false;
+    actions.setSecret('GITHUB_TOKEN', token);
+    return true;
+  },
   // Reads the client_secret_*.json file the Google Cloud console downloads.
   async importGoogleClient(): Promise<boolean> {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow(), { title: 'Google OAuth 클라이언트 JSON', filters: [{ name: 'JSON', extensions: ['json'] }] });

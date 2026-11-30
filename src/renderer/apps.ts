@@ -12,6 +12,8 @@ interface CatalogItem {
   logo?: string;
   rec?: boolean;
   secret?: string;
+  help?: string; // where to get the secret
+  cli?: 'githubFromCli'; // action that fetches the secret from a CLI the user is signed in to
   cfg: Partial<McpServer>;
 }
 type Tile = { name?: string; title?: string; color?: string; logo?: string };
@@ -40,16 +42,16 @@ const CATALOG: CatalogItem[] = [
   { name: 'dropbox', title: 'Dropbox', desc: 'Find, read and organize Dropbox files.', cat: '생산성', cfg: { url: 'https://mcp.dropbox.com/mcp' } },
   { name: 'clickup', title: 'ClickUp', desc: 'Tasks, docs and goals in ClickUp.', cat: '생산성', cfg: { url: 'https://mcp.clickup.com/mcp' } },
   { name: 'monday', title: 'monday.com', desc: 'Boards, items and updates on monday.com.', cat: '생산성', color: '#ff3d57', cfg: { url: 'https://mcp.monday.com/mcp' } },
-  { name: 'calendly', title: 'Calendly', desc: 'Scheduling links, events and invitees.', cat: '생산성', cfg: { url: 'https://mcp.calendly.com/mcp' } },
+  { name: 'calendly', title: 'Calendly', desc: 'Scheduling links, events and invitees.', cat: '생산성', cfg: { url: 'https://mcp.calendly.com' } },
   { name: 'zapier', title: 'Zapier', desc: 'Run actions across thousands of apps with Zapier.', cat: '생산성', cfg: { url: 'https://mcp.zapier.com/api/mcp/mcp' } },
-  { name: 'slack', title: 'Slack', desc: 'Read channels and threads, search and post messages.', cat: '커뮤니케이션', color: '#4a154b', secret: 'SLACK_MCP_XOXP_TOKEN', cfg: { command: 'npx', args: ['-y', 'slack-mcp-server@1.3.0', '--transport', 'stdio'], env: { SLACK_MCP_XOXP_TOKEN: '${SLACK_MCP_XOXP_TOKEN}' } } },
+  { name: 'slack', title: 'Slack', desc: 'Read channels and threads, search and post messages.', cat: '커뮤니케이션', color: '#4a154b', secret: 'SLACK_MCP_XOXP_TOKEN', help: 'https://github.com/korotovsky/slack-mcp-server#authentication-setup', cfg: { command: 'npx', args: ['-y', 'slack-mcp-server@1.3.0', '--transport', 'stdio'], env: { SLACK_MCP_XOXP_TOKEN: '${SLACK_MCP_XOXP_TOKEN}' } } },
   { name: 'intercom', title: 'Intercom', desc: 'Conversations, contacts and help center.', cat: '커뮤니케이션', cfg: { url: 'https://mcp.intercom.com/mcp' } },
   { name: 'figma', title: 'Figma', desc: 'Turn designs into code with layout and style data.', cat: '디자인', cfg: { url: 'https://mcp.figma.com/mcp' } },
   { name: 'canva', title: 'Canva', desc: 'Create and edit Canva designs.', cat: '디자인', color: '#00c4cc', cfg: { url: 'https://mcp.canva.com/mcp' } },
   { name: 'miro', title: 'Miro', desc: 'Read and draw on Miro boards.', cat: '디자인', cfg: { url: 'https://mcp.miro.com/' } },
   { name: 'webflow', title: 'Webflow', desc: 'Sites, pages and CMS collections.', cat: '디자인', cfg: { url: 'https://mcp.webflow.com/mcp' } },
   { name: 'wix', title: 'Wix', desc: 'Build and manage Wix sites.', cat: '디자인', cfg: { url: 'https://mcp.wix.com/mcp' } },
-  { name: 'github', title: 'GitHub', desc: 'Repositories, issues and pull requests.', cat: '코드', secret: 'GITHUB_TOKEN', cfg: { url: 'https://api.githubcopilot.com/mcp/', headers: { Authorization: 'Bearer ${GITHUB_TOKEN}' } } },
+  { name: 'github', title: 'GitHub', desc: 'Repositories, issues and pull requests.', cat: '코드', secret: 'GITHUB_TOKEN', cli: 'githubFromCli', help: 'https://github.com/settings/personal-access-tokens/new', cfg: { url: 'https://api.githubcopilot.com/mcp/', headers: { Authorization: 'Bearer ${GITHUB_TOKEN}' } } },
   { name: 'gitlab', title: 'GitLab', desc: 'Projects, merge requests and pipelines on gitlab.com.', cat: '코드', cfg: { url: 'https://gitlab.com/api/v4/mcp' } },
   { name: 'sentry', title: 'Sentry', desc: 'Issues, errors and performance data from Sentry.', cat: '코드', cfg: { url: 'https://mcp.sentry.dev/mcp' } },
   { name: 'vercel', title: 'Vercel', desc: 'Deployments, projects and logs on Vercel.', cat: '코드', cfg: { url: 'https://mcp.vercel.com' } },
@@ -65,10 +67,71 @@ const CATALOG: CatalogItem[] = [
   { name: 'stripe', title: 'Stripe', desc: 'Customers, payments and products in Stripe.', cat: '결제·커머스', cfg: { url: 'https://mcp.stripe.com' } },
   { name: 'paypal', title: 'PayPal', desc: 'Invoices, orders and transactions.', cat: '결제·커머스', cfg: { url: 'https://mcp.paypal.com/mcp' } },
   { name: 'square', title: 'Square', desc: 'Payments, catalog and customers on Square.', cat: '결제·커머스', cfg: { url: 'https://mcp.squareup.com/mcp' } },
+  { name: 'todoist', title: 'Todoist', desc: 'Tasks, projects and due dates in Todoist.', cat: '생산성', color: '#e44332', cfg: { url: 'https://ai.todoist.net/mcp' } },
+  { name: 'coda', title: 'Coda', desc: 'Read and edit Coda docs and tables.', cat: '생산성', color: '#f46a54', cfg: { url: 'https://coda.io/apis/mcp' } },
+  { name: 'cal-com', title: 'Cal.com', desc: 'Bookings, event types and availability.', cat: '생산성', color: '#111', cfg: { url: 'https://mcp.cal.com/mcp' } },
+  { name: 'make', title: 'Make', desc: 'Run Make scenarios and automations.', cat: '생산성', color: '#6d00cc', cfg: { url: 'https://mcp.make.com' } },
+  { name: 'pipedream', title: 'Pipedream', desc: 'Actions across 2,800+ APIs through Pipedream.', cat: '생산성', color: '#28c76f', cfg: { url: 'https://mcp.pipedream.net/v2' } },
+  { name: 'egnyte', title: 'Egnyte', desc: 'Search and read files in Egnyte.', cat: '생산성', color: '#00968f', cfg: { url: 'https://mcp-server.egnyte.com/mcp' } },
+  { name: 'guru', title: 'Guru', desc: 'Answers from your team knowledge base.', cat: '생산성', color: '#6e4ef2', cfg: { url: 'https://mcp.api.getguru.com/mcp' } },
+  { name: 'jotform', title: 'Jotform', desc: 'Forms and submissions in Jotform.', cat: '생산성', color: '#ff6100', cfg: { url: 'https://mcp.jotform.com/' } },
+  { name: 'fireflies', title: 'Fireflies', desc: 'Meeting transcripts and summaries.', cat: '생산성', color: '#e1306c', cfg: { url: 'https://api.fireflies.ai/mcp' } },
+  { name: 'otter', title: 'Otter.ai', desc: 'Meeting notes and transcripts from Otter.', cat: '생산성', color: '#1b5fff', cfg: { url: 'https://mcp.otter.ai/mcp' } },
+  { name: 'tldv', title: 'tl;dv', desc: 'Recorded meetings, notes and highlights.', cat: '생산성', color: '#5b3df5', cfg: { url: 'https://mcp.tldv.io/mcp' } },
+  { name: 'circleback', title: 'Circleback', desc: 'Meeting notes, action items and transcripts.', cat: '생산성', color: '#111', cfg: { url: 'https://app.circleback.ai/api/mcp' } },
+  { name: 'krisp', title: 'Krisp', desc: 'Meeting notes and transcripts from Krisp.', cat: '생산성', color: '#111', cfg: { url: 'https://mcp.krisp.ai/mcp' } },
+  { name: 'mailchimp', title: 'Mailchimp', desc: 'Audiences, campaigns and reports.', cat: '커뮤니케이션', color: '#ffe01b', cfg: { url: 'https://mcp.mailchimp.com/mcp' } },
+  { name: 'framer', title: 'Framer', desc: 'Edit Framer sites, pages and CMS.', cat: '디자인', color: '#111', cfg: { url: 'https://mcp.framer.com/mcp' } },
+  { name: 'gamma', title: 'Gamma', desc: 'Generate decks, docs and web pages.', cat: '디자인', color: '#7b5cff', cfg: { url: 'https://mcp.gamma.app/mcp' } },
+  { name: 'lucid', title: 'Lucid', desc: 'Lucidchart and Lucidspark diagrams.', cat: '디자인', color: '#f96b13', cfg: { url: 'https://mcp.lucid.app/mcp' } },
+  { name: 'excalidraw', title: 'Excalidraw', desc: 'Sketch hand-drawn diagrams.', cat: '디자인', color: '#6965db', cfg: { url: 'https://mcp.excalidraw.com/mcp' } },
+  { name: 'tldraw', title: 'tldraw', desc: 'Draw on an infinite canvas.', cat: '디자인', color: '#111', cfg: { url: 'https://mcp.tldraw.com/mcp' } },
+  { name: 'cloudinary', title: 'Cloudinary', desc: 'Upload, find and transform media assets.', cat: '디자인', color: '#3448c5', cfg: { url: 'https://asset-management.mcp.cloudinary.com/mcp' } },
+  { name: 'vimeo', title: 'Vimeo', desc: 'Videos, folders and showcases.', cat: '디자인', color: '#17d5ff', cfg: { url: 'https://mcp.vimeo.com/mcp' } },
+  { name: 'heygen', title: 'HeyGen', desc: 'Make AI avatar videos.', cat: '디자인', color: '#111', cfg: { url: 'https://mcp.heygen.com/mcp' } },
+  { name: 'wordpress', title: 'WordPress.com', desc: 'Posts, pages and site stats.', cat: '디자인', color: '#21759b', cfg: { url: 'https://public-api.wordpress.com/wpcom/v2/mcp/v1' } },
+  { name: 'buildkite', title: 'Buildkite', desc: 'Pipelines, builds and job logs.', cat: '코드', color: '#14cc80', cfg: { url: 'https://mcp.buildkite.com/mcp' } },
+  { name: 'semgrep', title: 'Semgrep', desc: 'Scan code for security issues.', cat: '코드', color: '#00ab6e', cfg: { url: 'https://mcp.semgrep.ai/mcp' } },
+  { name: 'socket', title: 'Socket', desc: 'Check npm and PyPI packages for supply-chain risk.', cat: '코드', color: '#c93cd7', cfg: { url: 'https://mcp.socket.dev/' } },
+  { name: 'stytch', title: 'Stytch', desc: 'Manage Stytch auth projects.', cat: '코드', color: '#19303d', cfg: { url: 'https://mcp.stytch.dev/mcp' } },
+  { name: 'clerk', title: 'Clerk', desc: 'Clerk docs and SDK snippets.', cat: '코드', color: '#6c47ff', cfg: { url: 'https://mcp.clerk.com/mcp' } },
+  { name: 'sanity', title: 'Sanity', desc: 'Query and edit Sanity content.', cat: '코드', color: '#f03e2f', cfg: { url: 'https://mcp.sanity.io' } },
+  { name: 'prisma', title: 'Prisma Postgres', desc: 'Create and manage Prisma Postgres databases.', cat: '코드', color: '#2d3748', cfg: { url: 'https://mcp.prisma.io/mcp' } },
+  { name: 'mongodb', title: 'MongoDB Atlas', desc: 'Clusters, databases and queries in Atlas.', cat: '코드', color: '#00684a', cfg: { url: 'https://mcp.mongodb.com/mcp' } },
+  { name: 'convex', title: 'Convex', desc: 'Convex docs and guidance.', cat: '코드', color: '#ee342f', cfg: { url: 'https://mcp.convex.dev/mcp' } },
+  { name: 'railway', title: 'Railway', desc: 'Deploy and manage Railway services.', cat: '코드', color: '#111', cfg: { url: 'https://mcp.railway.com' } },
+  { name: 'replicate', title: 'Replicate', desc: 'Run AI models on Replicate.', cat: '코드', color: '#111', cfg: { url: 'https://mcp.replicate.com/mcp' } },
+  { name: 'launchdarkly', title: 'LaunchDarkly', desc: 'Feature flags and environments.', cat: '코드', color: '#405bff', cfg: { url: 'https://mcp.launchdarkly.com/mcp' } },
+  { name: 'honeycomb', title: 'Honeycomb', desc: 'Query traces and events.', cat: '코드', color: '#f5a623', cfg: { url: 'https://mcp.honeycomb.io/mcp' } },
+  { name: 'pagerduty', title: 'PagerDuty', desc: 'Incidents, services and on-call schedules.', cat: '코드', color: '#06ac38', cfg: { url: 'https://mcp.pagerduty.com/mcp' } },
+  { name: 'cloudflare-observability', title: 'Cloudflare Observability', desc: 'Worker logs and analytics.', cat: '코드', logo: 'cloudflare', cfg: { url: 'https://observability.mcp.cloudflare.com/mcp' } },
+  { name: 'cloudflare-bindings', title: 'Cloudflare Bindings', desc: 'KV, R2, D1 and Workers resources.', cat: '코드', logo: 'cloudflare', cfg: { url: 'https://bindings.mcp.cloudflare.com/mcp' } },
+  { name: 'cloudflare-docs', title: 'Cloudflare Docs', desc: 'Search Cloudflare documentation.', cat: '코드', logo: 'cloudflare', cfg: { url: 'https://docs.mcp.cloudflare.com/mcp' } },
+  { name: 'deepwiki', title: 'DeepWiki', desc: 'Ask questions about any public GitHub repo.', cat: '코드', color: '#2563eb', cfg: { url: 'https://mcp.deepwiki.com/mcp' } },
+  { name: 'openai-docs', title: 'OpenAI Docs', desc: 'Search OpenAI developer documentation.', cat: '코드', color: '#111', cfg: { url: 'https://developers.openai.com/mcp' } },
+  { name: 'microsoft-learn', title: 'Microsoft Learn', desc: 'Search Microsoft and Azure documentation.', cat: '코드', color: '#0078d4', cfg: { url: 'https://learn.microsoft.com/api/mcp' } },
+  { name: 'aws-knowledge', title: 'AWS Knowledge', desc: 'Search AWS documentation and guidance.', cat: '코드', color: '#ff9900', cfg: { url: 'https://knowledge-mcp.global.api.aws' } },
+  { name: 'mixpanel', title: 'Mixpanel', desc: 'Events, funnels and retention reports.', cat: '데이터·분석', color: '#7856ff', cfg: { url: 'https://mcp.mixpanel.com/mcp' } },
+  { name: 'hex', title: 'Hex', desc: 'Search and run Hex projects.', cat: '데이터·분석', color: '#473982', cfg: { url: 'https://app.hex.tech/mcp' } },
+  { name: 'motherduck', title: 'MotherDuck', desc: 'Query DuckDB databases in MotherDuck.', cat: '데이터·분석', color: '#ffde00', cfg: { url: 'https://api.motherduck.com/mcp' } },
+  { name: 'statsig', title: 'Statsig', desc: 'Experiments, gates and metrics.', cat: '데이터·분석', color: '#194b7d', cfg: { url: 'https://api.statsig.com/v1/mcp' } },
+  { name: 'ahrefs', title: 'Ahrefs', desc: 'SEO keywords, backlinks and rankings.', cat: '데이터·분석', color: '#ff8800', cfg: { url: 'https://api.ahrefs.com/mcp/mcp' } },
+  { name: 'zendesk', title: 'Zendesk', desc: 'Tickets, users and help center articles.', cat: '영업·지원', color: '#03363d', cfg: { url: 'https://mcp.zendesk.com/mcp' } },
+  { name: 'close', title: 'Close', desc: 'Leads, opportunities and calls in Close CRM.', cat: '영업·지원', color: '#2b6cf5', cfg: { url: 'https://mcp.close.com/mcp' } },
+  { name: 'apollo', title: 'Apollo.io', desc: 'Find people and companies, manage sequences.', cat: '영업·지원', color: '#f5c518', cfg: { url: 'https://mcp.apollo.io/mcp' } },
+  { name: 'common-room', title: 'Common Room', desc: 'Community and buyer signals.', cat: '영업·지원', color: '#111', cfg: { url: 'https://mcp.commonroom.io/mcp' } },
+  { name: 'klaviyo', title: 'Klaviyo', desc: 'Email and SMS marketing data.', cat: '영업·지원', color: '#111', cfg: { url: 'https://mcp.klaviyo.com/mcp' } },
+  { name: 'mercury', title: 'Mercury', desc: 'Bank accounts and transactions (read-only).', cat: '결제·커머스', color: '#5266eb', cfg: { url: 'https://mcp.mercury.com/mcp' } },
+  { name: 'ramp', title: 'Ramp', desc: 'Card spend, bills and reimbursements.', cat: '결제·커머스', color: '#e4f222', cfg: { url: 'https://ramp-mcp-remote.ramp.com/mcp' } },
+  { name: 'instacart', title: 'Instacart', desc: 'Build grocery carts and recipe lists.', cat: '결제·커머스', color: '#0aad0a', cfg: { url: 'https://mcp.instacart.com/mcp' } },
+  { name: 'tavily', title: 'Tavily', desc: 'Web search and extraction built for agents.', cat: '웹·리서치', color: '#111', cfg: { url: 'https://mcp.tavily.com/mcp' } },
+  { name: 'parallel', title: 'Parallel Search', desc: 'Web search for agents.', cat: '웹·리서치', color: '#111', cfg: { url: 'https://search-mcp.parallel.ai/mcp' } },
+  { name: 'brightdata', title: 'Bright Data', desc: 'Scrape sites and search without getting blocked.', cat: '웹·리서치', color: '#3d7ffc', cfg: { url: 'https://mcp.brightdata.com/mcp' } },
+  { name: 'hyperbrowser', title: 'Hyperbrowser', desc: 'Cloud browsers for scraping and automation.', cat: '웹·리서치', color: '#111', cfg: { url: 'https://mcp.hyperbrowser.ai/mcp' } },
   { name: 'browser', title: 'Browser', desc: 'Bot이 실제 브라우저를 열어 클릭·입력·스크린샷을 합니다.', cat: '웹·리서치', cfg: { command: 'npx', args: ['-y', '@playwright/mcp@0.0.83'] } },
   { name: 'exa', title: 'Exa', desc: 'Neural web search and content retrieval.', cat: '웹·리서치', color: '#1f40ed', cfg: { url: 'https://mcp.exa.ai/mcp' } },
-  { name: 'firecrawl', title: 'Firecrawl', desc: 'Scrape and crawl websites into clean markdown.', cat: '웹·리서치', color: '#ff4c00', secret: 'FIRECRAWL_API_KEY', cfg: { command: 'npx', args: ['-y', 'firecrawl-mcp@3.28.2'], env: { FIRECRAWL_API_KEY: '${FIRECRAWL_API_KEY}' } } },
-  { name: 'brave', title: 'Brave Search', desc: 'Private web, news and image search.', cat: '웹·리서치', secret: 'BRAVE_API_KEY', cfg: { command: 'npx', args: ['-y', '@brave/brave-search-mcp-server@2.1.4'], env: { BRAVE_API_KEY: '${BRAVE_API_KEY}' } } },
+  { name: 'firecrawl', title: 'Firecrawl', desc: 'Scrape and crawl websites into clean markdown.', cat: '웹·리서치', color: '#ff4c00', secret: 'FIRECRAWL_API_KEY', help: 'https://www.firecrawl.dev/app/api-keys', cfg: { command: 'npx', args: ['-y', 'firecrawl-mcp@3.28.2'], env: { FIRECRAWL_API_KEY: '${FIRECRAWL_API_KEY}' } } },
+  { name: 'brave', title: 'Brave Search', desc: 'Private web, news and image search.', cat: '웹·리서치', secret: 'BRAVE_API_KEY', help: 'https://api-dashboard.search.brave.com/app/keys', cfg: { command: 'npx', args: ['-y', '@brave/brave-search-mcp-server@2.1.4'], env: { BRAVE_API_KEY: '${BRAVE_API_KEY}' } } },
   { name: 'filesystem', title: 'Files', color: '#4a90e2', desc: '내 데스크탑 폴더의 파일을 읽고 씁니다.', cat: '생산성', cfg: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem@2026.8.31', '${HOME}/Desktop'] } },
   { name: 'memory', title: 'Knowledge Graph', desc: '대화를 넘어 유지되는 지식 그래프 메모리.', cat: '생산성', color: '#7c5cff', cfg: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory@2026.8.31'] } },
 ];
@@ -123,7 +186,10 @@ async function connect(serverId: string, item?: CatalogItem) {
 
 async function addCatalog(item: CatalogItem): Promise<void> {
   const { secret } = item;
-  if (secret && !S.secretNames.includes(secret)) return subPage(() => secretPage({ ...item, secret }));
+  if (secret && !S.secretNames.includes(secret)) {
+    toast('연결하는 중…');
+    if (!(item.cli && await act(item.cli))) return subPage(() => secretPage({ ...item, secret }));
+  }
   const existing = S.mcpServers.find((s) => s.name === item.name);
   const id = existing?.id || await act('addMcpServer', { name: item.name, ...item.cfg });
   if (id) connect(id, item);
@@ -141,7 +207,9 @@ function secretPage(item: CatalogItem & { secret: string }): [Child, Child] {
   const input = h('input', { class: 'field', type: 'password', placeholder: item.secret });
   setTimeout(() => input.focus());
   return [pageHead(item, `${item.title} 연결`), [
-    h('p', { class: 'muted small' }, `${item.secret} 값을 입력하세요. 키체인에 암호화되어 저장되고 대화와 기록에는 가려져요.`),
+    h('p', { class: 'muted small' }, `${item.title}은 브라우저 로그인을 지원하지 않아 키가 필요해요. ${item.secret} 값을 입력하세요. 키체인에 암호화되어 저장되고 대화와 기록에는 가려져요.`),
+    item.cli ? h('p', { class: 'muted small' }, 'GitHub CLI(gh)에 로그인해 두면 키 없이 바로 연결돼요: 터미널에서 gh auth login') : null,
+    item.help ? h('p', { class: 'small' }, h('a', { href: item.help, target: '_blank' }, '키 발급 페이지 열기')) : null,
     input,
     h('div', { class: 'btns' },
       h('button', { class: 'btn primary', onclick: async () => {

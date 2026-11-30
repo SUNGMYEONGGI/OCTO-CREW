@@ -18,6 +18,9 @@ export type OauthClient = { client_id: string; client_secret?: string } | null;
 
 const PORT = 53682;
 const REDIRECT_URI = `http://localhost:${PORT}/oauth/callback`;
+// Client ID Metadata Document (site/oauth-client.json): servers that support it
+// take this URL as our client_id instead of a dynamic registration.
+const CLIENT_METADATA_URL = 'https://sungmyeonggi.github.io/OCTO-CREW/oauth-client.json';
 
 // Per-host sign-in rules. Hosts not listed register a client on
 // the fly (dynamic registration) and are only signed in when they answer 401.
@@ -46,6 +49,7 @@ function provider(server: McpServer, rec: OauthRecord, save: () => void, client:
   return {
     state: () => state,
     redirectUrl: REDIRECT_URI,
+    clientMetadataUrl: CLIENT_METADATA_URL,
     clientMetadata: {
       client_name: 'OCTO CREW',
       redirect_uris: [REDIRECT_URI],
@@ -135,4 +139,4 @@ function accessToken(server: McpServer, rec: OauthRecord, save: () => void, clie
   return inflight.get(server.id) ?? Promise.resolve(null);
 }
 
-export { connect, accessToken, configFor, REDIRECT_URI };
+export { connect, accessToken, configFor, REDIRECT_URI, CLIENT_METADATA_URL };
