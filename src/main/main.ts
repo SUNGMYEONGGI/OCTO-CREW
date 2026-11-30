@@ -40,6 +40,7 @@ interface SecretStore {
   [name: string]: unknown;
   __oauth?: Record<string, OauthRecord>;
   __google_client?: { client_id: string; client_secret?: string };
+  __clients?: Record<string, { client_id: string; client_secret?: string }>; // provider -> the user's own OAuth app
   __webhooks?: Record<string, string>; // routine id -> bearer token
 }
 type Tag = { threadOf?: string; viaBotId?: string };
@@ -140,6 +141,7 @@ function broadcast() {
       claude: claudeStatus,
       chatgpt: chatgptStatus,
       oauthRedirect: oauth.REDIRECT_URI,
+      oauthRelay: oauth.RELAY_URI,
       models: [...models, ...openaiModels],
     });
   }, 30);
@@ -224,10 +226,14 @@ const saveOauth = (id: string, rec: OauthRecord) => () => {
   const secrets = readSecrets();
   writeSecrets({ ...secrets, __oauth: { ...secrets.__oauth, [id]: rec } });
 };
-// Google servers use the OAuth client the user created; the rest register themselves.
+// Hosts that only take registered apps (Google, Slack, GitHub, …) use the user's own
+// OAuth app, else the one built into OCTO CREW; the rest register themselves.
 // The provider comes from the built-in host table, never from an imported config.
-const oauthClient = (server: McpServer, secrets: SecretStore): OauthClient => (server.url && oauth.configFor(server.url)?.provider === 'google' ? secrets.__google_client ?? null
-  : server.oauth?.clientId ? { client_id: server.oauth.clientId, client_secret: server.oauth.clientSecret } : null);
+const oauthClient = (server: McpServer, secrets: SecretStore): OauthClient => {
+  const provider = server.url ? oauth.configFor(server.url)?.provider : undefined;
+  if (provider) return (provider === 'google' ? secrets.__google_client : secrets.__clients?.[provider]) ?? oauth.BUILTIN[provider] ?? null;
+  return server.oauth?.clientId ? { client_id: server.oauth.clientId, client_secret: server.oauth.clientSecret } : null;
+};
 
 // server id -> access token for every signed-in OAuth server (refreshed as needed).
 async function oauthTokens(secrets = readSecrets()): Promise<Record<string, string>> {
@@ -1615,7 +1621,8 @@ const actions = {
       }
       syncMcp(); // now shown as "로그인이 필요해요" until signed in
     }
-    if (oauth.configFor(server.url)?.provider === 'google' && !readSecrets().__google_client) return { needsClient: 'google' };
+    const provider = oauth.configFor(server.url)?.provider;
+    if (provider && !oauthClient(server, readSecrets())) return { needsClient: provider };
     await actions.connectMcp(id);
     return { connected: true };
   },
@@ -1635,11 +1642,25 @@ const actions = {
   },
   // GitHub's MCP server only takes pre-registered OAuth apps, so reuse the
   // GitHub CLI's sign-in when the user has one. False when gh is missing or signed out.
-  githubFromCli(): boolean {
+  // id: the GitHub server to switch from OAuth to that token.
+  githubFromCli(id?: string): boolean {
     let token = '';
     try { token = execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', timeout: 5000 }).trim(); } catch { return false; }
     if (!token) return false;
     actions.setSecret('GITHUB_TOKEN', token);
+    if (id) {
+      const server = findIn(state.mcpServers, id);
+      server.headers = { ...server.headers, Authorization: 'Bearer ${GITHUB_TOKEN}' };
+      delete server.oauth;
+      syncMcp();
+    }
+    return true;
+  },
+  setOauthClient(provider: string, clientId: string, clientSecret: string): boolean {
+    if (provider === 'google') return actions.setGoogleClient(clientId, clientSecret);
+    if (!clientId.trim()) throw new Error('클라이언트 ID를 입력하세요');
+    const secrets = readSecrets();
+    writeSecrets({ ...secrets, __clients: { ...secrets.__clients, [provider]: { client_id: clientId.trim(), client_secret: clientSecret.trim() || undefined } } });
     return true;
   },
   // Reads the client_secret_*.json file the Google Cloud console downloads.

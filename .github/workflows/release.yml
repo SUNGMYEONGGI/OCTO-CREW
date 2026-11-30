@@ -60,6 +60,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          OCTO_OAUTH_CLIENTS: ${{ secrets.OCTO_OAUTH_CLIENTS }}
       # Sigstore-signed build provenance for the DMG and zip, tied to this workflow
       # on this repo. A stolen token can replace a release and its .sha256, but
       # not forge this; install.sh checks it when gh is signed in.

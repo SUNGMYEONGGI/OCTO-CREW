@@ -576,6 +576,12 @@ assert.equal(triggers.authorized('Bearer abc', undefined), false);
   assert.equal(doc.client_id, oauth.CLIENT_METADATA_URL);
   assert.deepEqual(doc.redirect_uris, [oauth.REDIRECT_URI]);
   assert.equal(doc.token_endpoint_auth_method, 'none');
+  // Registered-app providers: Slack needs the https relay, which must forward to the local listener.
+  assert.equal(oauth.configFor('https://mcp.slack.com/mcp')?.provider, 'slack');
+  assert.equal(oauth.configFor('https://mcp.slack.com/mcp')?.relay, true);
+  assert.equal(oauth.configFor('https://api.githubcopilot.com/mcp/')?.provider, 'github');
+  assert.ok(fs.readFileSync('site/oauth/callback.html', 'utf8').includes(oauth.REDIRECT_URI));
+  assert.ok(oauth.RELAY_URI.endsWith('/oauth/callback.html'));
 }
 const webhookDone = (async () => {
   const fired: string[] = [];

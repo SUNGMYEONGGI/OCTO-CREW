@@ -357,6 +357,7 @@ export interface Broadcast extends State {
   claude: LoginStatus | null;
   chatgpt: LoginStatus | null;
   oauthRedirect: string;
+  oauthRelay: string;
   models: ModelInfo[];
 }
 

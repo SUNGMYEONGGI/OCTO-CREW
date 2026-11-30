@@ -13,7 +13,6 @@ interface CatalogItem {
   rec?: boolean;
   secret?: string;
   help?: string; // where to get the secret
-  cli?: 'githubFromCli'; // action that fetches the secret from a CLI the user is signed in to
   cfg: Partial<McpServer>;
 }
 type Tile = { name?: string; title?: string; color?: string; logo?: string };
@@ -44,14 +43,17 @@ const CATALOG: CatalogItem[] = [
   { name: 'monday', title: 'monday.com', desc: 'Boards, items and updates on monday.com.', cat: '생산성', color: '#ff3d57', cfg: { url: 'https://mcp.monday.com/mcp' } },
   { name: 'calendly', title: 'Calendly', desc: 'Scheduling links, events and invitees.', cat: '생산성', cfg: { url: 'https://mcp.calendly.com' } },
   { name: 'zapier', title: 'Zapier', desc: 'Run actions across thousands of apps with Zapier.', cat: '생산성', cfg: { url: 'https://mcp.zapier.com/api/mcp/mcp' } },
-  { name: 'slack', title: 'Slack', desc: 'Read channels and threads, search and post messages.', cat: '커뮤니케이션', color: '#4a154b', secret: 'SLACK_MCP_XOXP_TOKEN', help: 'https://github.com/korotovsky/slack-mcp-server#authentication-setup', cfg: { command: 'npx', args: ['-y', 'slack-mcp-server@1.3.0', '--transport', 'stdio'], env: { SLACK_MCP_XOXP_TOKEN: '${SLACK_MCP_XOXP_TOKEN}' } } },
+  { name: 'slack', title: 'Slack', desc: 'Read channels and threads, search and post messages.', cat: '커뮤니케이션', color: '#4a154b', cfg: { url: 'https://mcp.slack.com/mcp' } },
+  { name: 'asana', title: 'Asana', desc: 'Tasks, projects and goals in Asana.', cat: '생산성', color: '#f06a6a', cfg: { url: 'https://mcp.asana.com/v2/mcp' } },
+  { name: 'box', title: 'Box', desc: 'Search, read and organize Box files.', cat: '생산성', color: '#0061d5', cfg: { url: 'https://mcp.box.com' } },
+  { name: 'hubspot', title: 'HubSpot', desc: 'Contacts, companies and deals in HubSpot.', cat: '영업·지원', color: '#ff7a59', cfg: { url: 'https://mcp.hubspot.com' } },
   { name: 'intercom', title: 'Intercom', desc: 'Conversations, contacts and help center.', cat: '커뮤니케이션', cfg: { url: 'https://mcp.intercom.com/mcp' } },
   { name: 'figma', title: 'Figma', desc: 'Turn designs into code with layout and style data.', cat: '디자인', cfg: { url: 'https://mcp.figma.com/mcp' } },
   { name: 'canva', title: 'Canva', desc: 'Create and edit Canva designs.', cat: '디자인', color: '#00c4cc', cfg: { url: 'https://mcp.canva.com/mcp' } },
   { name: 'miro', title: 'Miro', desc: 'Read and draw on Miro boards.', cat: '디자인', cfg: { url: 'https://mcp.miro.com/' } },
   { name: 'webflow', title: 'Webflow', desc: 'Sites, pages and CMS collections.', cat: '디자인', cfg: { url: 'https://mcp.webflow.com/mcp' } },
   { name: 'wix', title: 'Wix', desc: 'Build and manage Wix sites.', cat: '디자인', cfg: { url: 'https://mcp.wix.com/mcp' } },
-  { name: 'github', title: 'GitHub', desc: 'Repositories, issues and pull requests.', cat: '코드', secret: 'GITHUB_TOKEN', cli: 'githubFromCli', help: 'https://github.com/settings/personal-access-tokens/new', cfg: { url: 'https://api.githubcopilot.com/mcp/', headers: { Authorization: 'Bearer ${GITHUB_TOKEN}' } } },
+  { name: 'github', title: 'GitHub', desc: 'Repositories, issues and pull requests.', cat: '코드', cfg: { url: 'https://api.githubcopilot.com/mcp/' } },
   { name: 'gitlab', title: 'GitLab', desc: 'Projects, merge requests and pipelines on gitlab.com.', cat: '코드', cfg: { url: 'https://gitlab.com/api/v4/mcp' } },
   { name: 'sentry', title: 'Sentry', desc: 'Issues, errors and performance data from Sentry.', cat: '코드', cfg: { url: 'https://mcp.sentry.dev/mcp' } },
   { name: 'vercel', title: 'Vercel', desc: 'Deployments, projects and logs on Vercel.', cat: '코드', cfg: { url: 'https://mcp.vercel.com' } },
@@ -180,16 +182,14 @@ let armed = ''; // id of the server whose delete button was clicked once
 async function connect(serverId: string, item?: CatalogItem) {
   toast('연결하는 중…');
   const res = await act('connectApp', serverId);
-  if (res?.needsClient === 'google') { toast('Google 클라이언트를 한 번만 등록해 주세요'); return subPage(() => googlePage(item || {})); }
+  const provider = res?.needsClient;
+  if (provider) return subPage(() => clientPage(provider, item || {}, serverId));
   if (res?.connected) toast('연결했어요');
 }
 
 async function addCatalog(item: CatalogItem): Promise<void> {
   const { secret } = item;
-  if (secret && !S.secretNames.includes(secret)) {
-    toast('연결하는 중…');
-    if (!(item.cli && await act(item.cli))) return subPage(() => secretPage({ ...item, secret }));
-  }
+  if (secret && !S.secretNames.includes(secret)) return subPage(() => secretPage({ ...item, secret }));
   const existing = S.mcpServers.find((s) => s.name === item.name);
   const id = existing?.id || await act('addMcpServer', { name: item.name, ...item.cfg });
   if (id) connect(id, item);
@@ -208,7 +208,6 @@ function secretPage(item: CatalogItem & { secret: string }): [Child, Child] {
   setTimeout(() => input.focus());
   return [pageHead(item, `${item.title} 연결`), [
     h('p', { class: 'muted small' }, `${item.title}은 브라우저 로그인을 지원하지 않아 키가 필요해요. ${item.secret} 값을 입력하세요. 키체인에 암호화되어 저장되고 대화와 기록에는 가려져요.`),
-    item.cli ? h('p', { class: 'muted small' }, 'GitHub CLI(gh)에 로그인해 두면 키 없이 바로 연결돼요: 터미널에서 gh auth login') : null,
     item.help ? h('p', { class: 'small' }, h('a', { href: item.help, target: '_blank' }, '키 발급 페이지 열기')) : null,
     input,
     h('div', { class: 'btns' },
@@ -222,27 +221,49 @@ function secretPage(item: CatalogItem & { secret: string }): [Child, Child] {
   ]];
 }
 
-// Google's MCP servers only accept pre-registered OAuth clients, so the user
-// brings one, once, and every Google app reuses it.
-function googlePage(item: Partial<CatalogItem>): [Child, Child] {
-  const id = h('input', { class: 'field', placeholder: '클라이언트 ID (….apps.googleusercontent.com)' });
+// Services that only accept pre-registered OAuth apps. Release builds ship OCTO
+// CREW's own app for each (so "추가" just opens the browser); until then, or in
+// a dev build, the user registers one once and every app of that service reuses it.
+type Guide = { title: string; console: string; docs?: string; relay?: boolean; steps: string[] };
+const GUIDES: Record<string, Guide> = {
+  google: { title: 'Google', console: 'https://console.cloud.google.com/apis/credentials', docs: 'https://console.cloud.google.com/apis/library',
+    steps: ['웹 애플리케이션 OAuth 클라이언트를 만들고 "AI 에이전트에 사용"을 켜세요.', 'API 라이브러리에서 Gmail API, Gmail MCP 등 쓸 앱의 API를 사용 설정하세요.'] },
+  slack: { title: 'Slack', console: 'https://api.slack.com/apps', docs: 'https://docs.slack.dev/ai/mcp-server/', relay: true,
+    steps: ['Create New App으로 앱을 만들고 내 워크스페이스에 설치하세요.', 'OAuth & Permissions의 Redirect URLs에 위 주소를 넣으세요.', 'Basic Information의 Client ID와 Client Secret을 붙여넣으세요.'] },
+  github: { title: 'GitHub', console: 'https://github.com/settings/applications/new', docs: 'https://docs.github.com/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app',
+    steps: ['New OAuth App을 만들고 Authorization callback URL에 위 주소를 넣으세요.', 'Client ID와 새로 만든 Client secret을 붙여넣으세요.'] },
+  asana: { title: 'Asana', console: 'https://app.asana.com/0/my-apps', docs: 'https://developers.asana.com/docs/using-asanas-mcp-server', relay: true,
+    steps: ['새 앱을 만들고 MCP 앱으로 설정한 뒤 Redirect URL에 위 주소를 넣으세요.', 'Client ID와 Client secret을 붙여넣으세요.'] },
+  hubspot: { title: 'HubSpot', console: 'https://developers.hubspot.com/mcp', docs: 'https://developers.hubspot.com/mcp', relay: true,
+    steps: ['개발자 계정에서 MCP 인증 앱을 만들고 Redirect URL에 위 주소를 넣으세요.', 'Client ID와 Client secret을 붙여넣으세요.'] },
+  box: { title: 'Box', console: 'https://app.box.com/developers/console', docs: 'https://developer.box.com/guides/box-mcp/remote/', relay: true,
+    steps: ['Box MCP 서버 통합을 만들고 Redirect URI에 위 주소를 넣으세요.', 'Client ID와 Client secret을 붙여넣으세요.'] },
+};
+
+function clientPage(provider: string, item: Partial<CatalogItem>, serverId: string): [Child, Child] {
+  const g = GUIDES[provider] || { title: provider, console: '', steps: ['OAuth 앱을 만들고 Redirect URL에 위 주소를 넣으세요.'] };
+  const id = h('input', { class: 'field', placeholder: '클라이언트 ID' });
   const secret = h('input', { class: 'field', type: 'password', placeholder: '클라이언트 보안 비밀번호' });
   const copy = (text: string) => h('button', { class: 'copy', title: '복사', onclick: () => { navigator.clipboard.writeText(text); toast('복사했어요'); } }, h('code', {}, text));
   const done = async (ok: boolean | undefined) => {
     if (!ok) return;
     back();
-    if (item.name) addCatalog(item as CatalogItem);
+    connect(serverId, item as CatalogItem);
   };
-  return [pageHead(item, 'Google 계정 연결'), [
-    h('p', { class: 'muted small' }, 'Google 앱은 미리 등록된 OAuth 클라이언트로만 로그인할 수 있어요. 한 번만 등록하면 Gmail, 캘린더, 드라이브 등 모든 Google 앱이 "추가" 한 번으로 연결돼요.'),
+  const ghCli = async () => {
+    if (await act('githubFromCli', serverId)) { back(); toast('GitHub CLI 로그인으로 연결했어요'); }
+    else toast('gh가 없거나 로그인돼 있지 않아요. 터미널에서 gh auth login을 먼저 하세요');
+  };
+  return [pageHead(item, `${g.title} 계정 연결`), [
+    h('p', { class: 'muted small' }, `${g.title}는 등록된 OAuth 앱으로만 로그인할 수 있어요. 앱을 한 번 등록하면 다음부터는 "추가"를 누르면 바로 브라우저 로그인이 열려요.`),
+    provider === 'github' ? h('div', { class: 'btns' }, h('button', { class: 'btn primary', onclick: ghCli }, 'GitHub CLI(gh) 로그인으로 바로 연결')) : null,
     h('ol', { class: 'steps' },
-      h('li', {}, h('a', { href: 'https://console.cloud.google.com/apis/credentials', target: '_blank' }, 'Google Cloud 콘솔'), '에서 ', h('b', {}, '웹 애플리케이션'), ' OAuth 클라이언트를 만들고 "AI 에이전트에 사용"을 켠 뒤, 리디렉션 URI에 ', copy(S.oauthRedirect), ' 를 넣으세요.'),
-      h('li', {}, h('a', { href: 'https://console.cloud.google.com/apis/library', target: '_blank' }, 'API 라이브러리'), '에서 Gmail API와 Gmail MCP 등 쓸 앱의 API를 사용 설정하세요.'),
-      h('li', {}, '내려받은 JSON 파일을 불러오면 끝이에요.')),
-    h('div', { class: 'btns' }, h('button', { class: 'btn primary', onclick: async () => done(await act('importGoogleClient')) }, icon('download', 15), ' JSON 파일 불러오기')),
-    h('details', { class: 'manual' }, h('summary', { class: 'muted small' }, '직접 입력'),
-      h('div', { class: 'stack', style: 'margin-top:8px' }, id, secret,
-        h('div', { class: 'btns' }, h('button', { class: 'btn', onclick: async () => done(await act('setGoogleClient', id.value, secret.value)) }, '저장하고 연결')))),
+      h('li', {}, g.console ? h('a', { href: g.console, target: '_blank' }, `${g.title} 개발자 콘솔`) : '개발자 콘솔', '을 열고, 리디렉션 주소로 ', copy(g.relay ? S.oauthRelay : S.oauthRedirect), ' 를 쓰세요.'),
+      ...g.steps.map((t) => h('li', {}, t))),
+    g.docs ? h('p', { class: 'small' }, h('a', { href: g.docs, target: '_blank' }, '공식 안내 보기')) : null,
+    provider === 'google' ? h('div', { class: 'btns' }, h('button', { class: 'btn', onclick: async () => done(await act('importGoogleClient')) }, icon('download', 15), ' JSON 파일 불러오기')) : null,
+    h('div', { class: 'stack', style: 'margin-top:8px' }, id, secret,
+      h('div', { class: 'btns' }, h('button', { class: 'btn primary', onclick: async () => done(await act('setOauthClient', provider, id.value, secret.value)) }, '저장하고 로그인'))),
   ]];
 }
 

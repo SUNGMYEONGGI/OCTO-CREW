@@ -4,7 +4,9 @@ import { cpSync, rmSync } from 'node:fs';
 
 rmSync('out', { recursive: true, force: true });
 
-const node = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', packages: 'external', sourcemap: true, external: ['electron'] };
+// OCTO CREW's own OAuth apps (oauth.ts BUILTIN), from the release secret.
+const define = { 'process.env.OCTO_OAUTH_CLIENTS': JSON.stringify(process.env.OCTO_OAUTH_CLIENTS || '{}') };
+const node = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', packages: 'external', sourcemap: true, external: ['electron'], define };
 await Promise.all([
   build({ ...node, entryPoints: ['src/main/main.ts'], outfile: 'out/main.cjs' }),
   build({ ...node, entryPoints: ['src/preload/preload.ts'], outfile: 'out/preload.cjs' }),
