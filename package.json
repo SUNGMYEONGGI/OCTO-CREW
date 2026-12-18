@@ -10,7 +10,8 @@
     "build": "node scripts/build.mjs",
     "start": "npm run build && electron .",
     "typecheck": "tsc -p .",
-    "test": "tsx test/main.test.ts",
+    "test": "tsx --test test/*.test.ts",
+    "test:electron": "node test/run-electron.cjs",
     "dist": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64",
     "site": "node scripts/build-site.mjs"
   },
