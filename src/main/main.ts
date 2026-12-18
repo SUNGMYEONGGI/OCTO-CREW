@@ -9,6 +9,7 @@ import * as agent from './agent';
 import * as mcp from './mcp';
 import * as tools from './tools';
 import * as gateway from './gateway';
+import { authorize, clearReviewCache } from './review';
 import * as routines from './routines';
 import * as triggers from './triggers';
 import * as plugins from './plugins';
@@ -395,14 +396,16 @@ function askApproval(conv: Conv, bot: Bot, call: Call, signal: AbortSignal): Pro
   notify(bot, `승인이 필요해요: ${call.name.replace(/^mcp__(claude_ai_)?/, '').replace(/__/g, ' › ')}`);
   broadcast();
   return new Promise((resolve) => {
+    const abort = () => done('deny');
     const done: ApprovalDone = (decision, args) => {
+      signal.removeEventListener('abort', abort);
       approvals.delete(request.id);
       runtime.pending = runtime.pending.filter((p) => p.id !== request.id);
       broadcast();
       resolve({ decision, args });
     };
     approvals.set(request.id, done);
-    signal.addEventListener('abort', () => done('deny'), { once: true });
+    signal.addEventListener('abort', abort, { once: true });
   });
 }
 
@@ -441,57 +444,6 @@ function finishTool(conv: Conv, bot: Bot, toolMsg: Message, output: string, isEr
     ...(toolMsg.toolCallId ? { callId: toolMsg.toolCallId } : {}), ...(toolMsg.parent ? { parent: toolMsg.parent } : {}),
   });
   if (state.audit.length > 1000) state.audit.splice(0, state.audit.length - 1000);
-}
-
-// Auto-review: explicit "always allow" rules, then the user's natural-language
-// rules (judged by a small model), then per-tool defaults. Off = allow all.
-const judgeCache = new Map<string, number[]>();
-const where = (botId?: string): gateway.Where | undefined => (botId ? { cwd: workspace(botId), dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() } : undefined);
-// Tools that rewrite a Bot's instructions/model or start work later on their own.
-const CONFIG_TOOLS = new RegExp(`^${APP_TOOLS}(update_bot|schedule_routine)$`);
-async function review(call: Call, secrets: SecretStore): Promise<{ effect: Effect; reason?: string; rule?: Rule | null }> {
-  const s = state.settings;
-  // Hard stop: never write to apps linked to the user's real accounts (no rule,
-  // draft or meeting card can lift it; only the setting can).
-  const accounts = state.mcpServers.filter((sv) => sv.url || Object.keys(sv.env || {}).length || Object.keys(sv.headers || {}).length
-    || (sv.args || []).some(gateway.tokenArg)).map((sv) => mcp.slug(sv.name));
-  // Bash follows 설정 › 컴퓨터 › 이 컴퓨터에서 실행.
-  // Webhook, folder and PR runs carry outside text and nobody watches them: no
-  // Bash there, whatever the settings or any allow rule say.
-  if (gateway.untrustedShell(call)) return gateway.finalize('ask', null, call);
-  const command = call.name === 'Bash' ? String(call.args.command ?? '') : '';
-  if (s.blockAccountWrites !== false && (gateway.accountWrite(call.name, accounts) || gateway.accountWriteCommand(command))) {
-    return { effect: 'deny', reason: '사용자 계정과 연동된 앱(Slack, Gmail, 캘린더 등)에 쓰는 작업은 막혀 있습니다. 보내려던 내용은 채팅에 초안으로 보여주세요.' };
-  }
-  // Keys, keychains, browser profiles: ask unless the user's own rule decides.
-  if (gateway.sensitive(call, where(call.botId))) {
-    // A plain "always allow Bash" rule doesn't cover these; a deny or a rule
-    // with its own pattern does.
-    const ruled = gateway.decide(call, state.rules.filter((r) => r.effect !== 'allow' || r.match));
-    if (ruled.rule) return ruled;
-    const asked = gateway.finalize('ask', null, call);
-    return { ...asked, reason: asked.reason || '비밀번호, 키, 브라우저 데이터처럼 민감한 위치에 접근하려고 해요' };
-  }
-  // Changing a Bot or scheduling a routine always goes past the user (refused in routine runs).
-  if (CONFIG_TOOLS.test(call.name)) {
-    const ruled = gateway.decide(call, state.rules.filter((r) => r.effect !== 'ask'));
-    if (ruled.rule) return ruled;
-    const asked = gateway.finalize('ask', null, call);
-    return { ...asked, reason: asked.reason || 'Bot 설정을 바꾸거나 루틴을 만드는 작업은 확인이 필요해요' };
-  }
-  if (!s.autoReview) return { effect: 'allow' };
-  // A file tool writing outside the Bot workspaces asks unless a rule allows it (#104).
-  const outside = gateway.writesOutside(call, where(call.botId)) ? { [call.name]: 'ask' as const } : {};
-  const base = gateway.decide(call, state.rules, { Bash: s.computerAccess, ...outside });
-  if (base.rule || call.name.startsWith(APP_TOOLS) || !s.reviewRules.length) return base;
-  const key = JSON.stringify([s.reviewRules, call.name, call.args]);
-  try {
-    if (!judgeCache.has(key)) judgeCache.set(key, await agent.judgeRules({ rules: s.reviewRules, call, env: agentEnv(secrets) }));
-  } catch {
-    return gateway.finalize('ask', null, call); // a failed review never widens access
-  }
-  const effect = gateway.combine((judgeCache.get(key) || []).map((i) => s.reviewRules[i].effect));
-  return effect ? gateway.finalize(effect, null, call) : base;
 }
 
 const promptOpts = () => ({ bots: state.bots, userName: state.settings.userName, skills: state.skills });
@@ -622,26 +574,22 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   // External-app writes come to the user as an editable draft (unless this bot's
   // drafts are off); what the user sends is what the tool gets.
   const gate = async (call: Call & { id: string }): Promise<GateResult> => {
-    const decision = await review({ ...call, botId: bot.id, initiator }, secrets);
-    let effect = decision.effect;
-    let updatedInput: Record<string, unknown> | undefined;
-    const external = call.name.startsWith('mcp__') && !call.name.startsWith(APP_TOOLS);
-    const grant = grants.get(bot.id);
-    if (effect === 'ask' && external && /calendar|event/i.test(call.name) && grant && grant.convId === conv.id && Date.now() < grant.until
-      && JSON.stringify(call.args).includes(grant.eventId)) {
-      grants.delete(bot.id);
-      effect = 'allow';
-    }
-    if (effect === 'ask' && external && bot.drafts === false) effect = 'allow';
-    if (effect === 'ask') {
-      const answer = await askApproval(conv, bot, call, signal);
-      if (answer.decision === 'always' && !gateway.sensitive(call, where(bot.id))) state.rules.push({ id: store.id('rule'), effect: 'allow', tool: call.name, botId: bot.id });
-      effect = answer.decision === 'deny' ? 'deny' : 'allow';
-      if (effect === 'allow' && external) {
-        updatedInput = answer.args || call.args;
-        sent.set(call.id, updatedInput);
-      }
-    }
+    const decision = await authorize({ ...call, botId: bot.id, initiator }, {
+      state, signal,
+      where: { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() },
+      judge: (rules) => agent.judgeRules({ rules, call, env: agentEnv(secrets) }),
+      skipDraft: () => {
+        const grant = grants.get(bot.id);
+        if (/calendar|event/i.test(call.name) && grant && grant.convId === conv.id && Date.now() < grant.until
+          && JSON.stringify(call.args).includes(grant.eventId)) {
+          grants.delete(bot.id);
+          return true;
+        }
+        return bot.drafts === false;
+      },
+    }, () => askApproval(conv, bot, call, signal));
+    const { effect, updatedInput } = decision;
+    if (updatedInput) sent.set(call.id, updatedInput);
     decisions.set(call.id, effect);
     const msg = toolMsgs.get(call.id);
     if (msg) Object.assign(msg, { effect }, sent.has(call.id) ? { args: sent.get(call.id), sent: true } : {});
@@ -809,11 +757,13 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     const network = access === 'allow';
     // Only the app tools (mcp__octocrew__*) come along; no account-linked apps.
     // Its app-tool calls go through the same check as a Claude turn's.
-    toolCtx.review = async (name, args) => {
-      const r = await gate({ id: store.id('call'), name: `${APP_TOOLS}${name}`, args });
-      return r.effect === 'deny' ? r.reason || '거부됨' : null;
-    };
-    const appTools = await tools.openHttpTurn(toolCtx);
+    const appTools = await tools.openHttpTurn({
+      ...toolCtx,
+      review: async (name, args) => {
+        const r = await gate({ id: store.id('call'), name: `${APP_TOOLS}${name}`, args });
+        return r.effect === 'allow' ? null : r.reason || '거부됨';
+      },
+    });
     try {
       session.id = await imagegen.runTurn({
         home: codexHome(), threadId: session.id, prompt: text, images: files, cwd: ws, model: model.slice('openai:'.length),
@@ -1782,10 +1732,13 @@ const actions = {
   },
   addReviewRule(when: string, effect: Effect) {
     if (!when.trim()) throw new Error('규칙 내용을 입력하세요');
+    if (!['allow', 'ask', 'deny'].includes(effect)) throw new Error('올바른 검토 결과를 선택하세요');
     state.settings.reviewRules.push({ id: store.id('rr'), when: when.trim(), effect });
+    clearReviewCache();
   },
   deleteReviewRule(id: string) {
     state.settings.reviewRules = state.settings.reviewRules.filter((r) => r.id !== id);
+    clearReviewCache();
   },
   hostInfo() {
     return {

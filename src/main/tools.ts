@@ -95,9 +95,12 @@ export interface ToolCtx {
   messageTeam: (team: string, message: string, mention?: string[], files?: string[]) => Promise<string>;
   setStatus: (subject: string, verb: string) => void;
   setTasks: (goal: string, items: Task[]) => void;
+}
+
+interface HttpToolCtx extends ToolCtx {
   // Codex turns: the permission check Claude turns get from their PreToolUse
   // hook. Returns why the call was refused, or null to run it.
-  review?: (name: string, args: Record<string, unknown>) => Promise<string | null>;
+  review: (name: string, args: Record<string, unknown>) => Promise<string | null>;
 }
 
 // One tool, independent of which MCP server carries it.
@@ -224,18 +227,20 @@ function buildServer(agentSdk: AgentSdk, ctx: ToolCtx): McpSdkServerConfigWithIn
 
 // The same tools for Codex (ChatGPT) turns, over a local streamable-HTTP MCP
 // server. Each turn gets its own bearer token that maps to that turn's ctx.
-const turns = new Map<string, ToolCtx>(); // token -> ctx
+const turns = new Map<string, HttpToolCtx>(); // token -> ctx
 let endpoint: Promise<string> | null = null;
 
 function httpEndpoint(): Promise<string> {
   endpoint ||= (async () => {
     const srv = http.createServer(async (req, res) => {
-      const ctx = turns.get((req.headers.authorization || '').replace(/^Bearer /, ''));
+      const token = req.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1] || '';
+      const ctx = turns.get(token);
       if (!ctx) return void res.writeHead(401).end();
       const server = new McpServer({ name: APP_SERVER, version: '1.0.0' });
       for (const s of specs(ctx)) {
         server.registerTool(s.name, { description: s.description, inputSchema: s.shape }, async (args: Record<string, unknown>) => {
-          const refused = ctx.review ? await ctx.review(s.name, args) : null;
+          const refused = await ctx.review(s.name, args);
+          if (!turns.has(token)) return { ...text('Error: 종료된 실행입니다'), isError: true };
           return refused ? { ...text(`Error: ${refused}`), isError: true } : s.handler(args);
         });
       }
@@ -244,9 +249,13 @@ function httpEndpoint(): Promise<string> {
       await server.connect(transport);
       await transport.handleRequest(req, res);
     });
-    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve, reject) => {
+      srv.once('error', reject);
+      srv.listen(0, '127.0.0.1', resolve);
+    });
+    srv.unref();
     return `http://127.0.0.1:${(srv.address() as AddressInfo).port}/mcp`;
-  })();
+  })().catch((err) => { endpoint = null; throw err; });
   return endpoint;
 }
 
@@ -257,10 +266,11 @@ export interface AppTools {
 }
 
 // Resolves { url, token, close() } for one Codex turn.
-async function openHttpTurn(ctx: ToolCtx): Promise<AppTools> {
+async function openHttpTurn(ctx: HttpToolCtx): Promise<AppTools> {
+  const url = await httpEndpoint();
   const token = crypto.randomBytes(24).toString('hex');
   turns.set(token, ctx);
-  return { url: await httpEndpoint(), token, close: () => turns.delete(token) };
+  return { url, token, close: () => turns.delete(token) };
 }
 
 export { buildServer, openHttpTurn, listFiles, inside, runnable };

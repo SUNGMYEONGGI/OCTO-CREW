@@ -49,7 +49,7 @@ Everything a Bot does to your computer or to a connected app passes through one 
 | [Claude Agent SDK](https://docs.claude.com/en/docs/agent-sdk/overview) (`@anthropic-ai/claude-agent-sdk`) | Claude Bots, conversation summaries | The Claude Code login on this Mac (subscription), or an Anthropic API key, or any Anthropic-compatible endpoint |
 | [Codex SDK](https://github.com/openai/codex) (`@openai/codex-sdk`) | ChatGPT Bots, image generation, profile icons | The Codex (ChatGPT) login, kept in an app-private `CODEX_HOME` |
 
-Both engines see the same app tools (`ask_user`, `remember`, `message_bot`, ...). Claude Bots get them from an in-process MCP server; Codex Bots get them from a loopback streamable-HTTP MCP server that opens for one turn, on a random port, behind a per-turn bearer token.
+Both engines see the same app tools (`ask_user`, `remember`, `message_bot`, ...). Claude Bots use an in-process MCP server. Codex Bots share one loopback HTTP listener on a random port. Each turn has its own bearer token, which expires when the turn ends.
 
 ## Requirements
 
@@ -189,16 +189,16 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 
 ## Security model
 
-- **One gateway**: every tool call, including those of subagents, passes a single `PreToolUse` hook. The decision is `allow`, `ask` or `deny`; anything the hook does not approve is refused by the SDK's permission callback.
+- **Tool approval.** Claude tools, including subagent calls, go through a `PreToolUse` hook. The SDK refuses calls that the hook did not approve. Codex uses the same review for OCTO CREW tools. Its own shell and file operations use the Codex sandbox.
 - **Rules, deny first**: your rules match on tool name (glob), Bot, and a regular expression over the arguments. `deny` is evaluated before `allow`, then `ask`. A broken pattern never widens access.
-- **Natural-language review rules**: "ask me before anything that sends email" and the like, judged per call; when rules disagree, asking wins.
+- **Natural-language review rules**: "ask me before anything that sends email" and the like, evaluated per call. Conflicts and failed reviews require confirmation. The app caches up to 500 results using hashed keys and clears them when you edit the rules.
 - **Outside apps ask before writing**: a connected app's tool that is not a read (`list`, `get`, `search`, `read`, ...) asks first by default.
 - **Account writes are blocked** (`blockAccountWrites`, on by default): writes to apps tied to your own accounts (claude.ai connectors and remote OAuth MCP servers, such as Slack or Gmail) are refused outright, whatever the rules say.
 - **Nobody watching means no**: in a scheduled run, `ask` fails closed.
 - **Codex Bots are fenced in**: an app-private `CODEX_HOME`, with apps, plugins, computer use and the browser switched off. Only the app's own tools are mounted.
 - **Your Claude setup stays out**: Bots run with `settingSources: []`, so your `~/.claude` hooks, `CLAUDE.md` and plugins never reach them.
 - **Secrets encrypted at rest**: OAuth tokens, API keys and MCP secrets live in `secrets.bin`, encrypted with Electron `safeStorage` (the macOS Keychain), and show only masked in the UI.
-- **Loopback only**: the webhook server and the per-turn MCP endpoint bind to `127.0.0.1`.
+- **Loopback only**: the webhook server and the shared MCP listener bind to `127.0.0.1`.
 - **A readable trail**: the activity log keeps the last 1,000 decisions with the rule that caused each.
 
 > **What it does not stop.** The account-write block covers MCP tools of claude.ai connectors and of any server signed in as you (remote/OAuth, or given a token), treating a tool as a write unless its name clearly reads. In Claude Bots' shell it also refuses AppleScript (`osascript`, Shortcuts), `gh` commands that change GitHub, and `curl`/`wget` calls that send data. It does not cover `git push`, other CLIs or ChatGPT Bots' shell. A Bot can still reach an outside API through HTTP, or through the shell if you set 설정 › 컴퓨터 › 이 컴퓨터에서 실행 to 항상 허용, for example a brokerage or exchange. Do not keep keys to accounts that move money in a Bot's workspace, keep 이 컴퓨터에서 실행 on 먼저 묻기 (the default), and add `deny` rules for such hosts.
@@ -264,8 +264,8 @@ The code is TypeScript in strict mode. `tsc` only type-checks; [esbuild](https:/
 | `src/main/main.ts` | App state and every renderer action (`Actions`), Bot turns, delegation, summaries, routines, notifications. |
 | `src/main/agent.ts` | One Claude turn on the Agent SDK; Haiku summaries; plan usage and model list. |
 | `src/main/imagegen.ts` | One Codex turn; image and profile icon generation; Codex login status and usage. |
-| `src/main/tools.ts` | The app's tools as an in-process MCP server and as a per-turn loopback HTTP MCP server. |
-| `src/main/gateway.ts` | Rule matching, default effects, the account-write check. |
+| `src/main/tools.ts` | The app's tools as an in-process MCP server and over a shared loopback HTTP listener with a token per turn. |
+| `src/main/gateway.ts`, `review.ts` | Rule matching, approval order, review cache and account-write checks. |
 | `src/main/routines.ts` | Schedule validation, next run, limits. |
 | `src/main/triggers.ts` | Webhook, folder and GitHub triggers. |
 | `src/main/providers.ts` | Claude login, API key and custom endpoint providers. |

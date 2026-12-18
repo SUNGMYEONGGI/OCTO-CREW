@@ -115,11 +115,17 @@ Action: tool "${call.name}" with input ${JSON.stringify(call.args).slice(0, 2000
 Which rules does this action fall under? Reply with only JSON like {"matches":[1,3]} or {"matches":[]}.`;
   let text = '';
   for await (const m of query(agentSdk, { prompt, options: { model: 'haiku', tools: [], settingSources: [], maxTurns: 1, env, systemPrompt: 'Reply with JSON only.' } })) {
-    if (m.type === 'result' && m.subtype === 'success') text = m.result;
+    if (m.type === 'result' && m.subtype === 'success' && !m.is_error) text = m.result;
   }
-  const json = text.match(/\{[\s\S]*\}/);
-  const matches = json ? JSON.parse(json[0]).matches || [] : [];
-  return (matches as number[]).map((n) => n - 1).filter((i) => rules[i]);
+  return parseReview(text, rules.length);
+}
+
+export function parseReview(text: string, count: number): number[] {
+  const matches: unknown = JSON.parse(text)?.matches;
+  if (!Array.isArray(matches) || !matches.every((n) => Number.isInteger(n) && n >= 1 && n <= count)) {
+    throw new Error('자동 검토 결과를 확인할 수 없어요');
+  }
+  return matches.map((n) => n - 1);
 }
 
 // Condenses older chat history so a fresh session doesn't replay all of it.
