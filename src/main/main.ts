@@ -1,10 +1,11 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Notification, nativeTheme, nativeImage, systemPreferences } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, clipboard, Notification, nativeTheme, nativeImage, systemPreferences } from 'electron';
 import fs from 'node:fs';
-import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { execFileSync, execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import * as store from './store';
+import { SecretStorage, type SecretStore } from './secrets';
 import * as agent from './agent';
 import * as mcp from './mcp';
 import * as tools from './tools';
@@ -36,14 +37,6 @@ import type { NewBot, ToolCtx } from './tools';
 import { readXlsx, type Sheet } from './xlsx';
 import type { Prompt } from './transcript';
 
-// The app's own entries in secrets.bin sit beside the user's ${NAME} secrets.
-interface SecretStore {
-  [name: string]: unknown;
-  __oauth?: Record<string, OauthRecord>;
-  __google_client?: { client_id: string; client_secret?: string };
-  __clients?: Record<string, { client_id: string; client_secret?: string }>; // provider -> the user's own OAuth app
-  __webhooks?: Record<string, string>; // routine id -> bearer token
-}
 type Tag = { threadOf?: string; viaBotId?: string };
 type ApprovalDone = (decision: 'allow' | 'deny' | 'always', args?: Record<string, unknown>) => void;
 
@@ -77,7 +70,6 @@ if (process.platform !== 'win32') {
 
 const dataDir = () => app.getPath('userData');
 const stateFile = () => path.join(dataDir(), 'state.json');
-const secretsFile = () => path.join(dataDir(), 'secrets.bin');
 const workspace = (botId: string): string => {
   const dir = path.join(workspacesDir(), botId);
   fs.mkdirSync(dir, { recursive: true });
@@ -134,7 +126,7 @@ function broadcast() {
       runtime: { pending: runtime.pending, running: [...runtime.running.keys()], active: runtime.active, started: runtime.started, history: runtime.history },
       mcpStatus: mcp.status(),
       secretNames: Object.keys(userSecretsFrom(secrets)),
-      legacySecrets: fs.existsSync(legacySecretsFile()) ? (importingLegacy ? 'importing' : 'failed') : null,
+      legacySecrets: secretStorage.legacyStatus,
       oauthConnected: Object.entries(secrets.__oauth || {}).filter(([, rec]) => rec.tokens).map(([id]) => id),
       hasGoogleClient: Boolean(secrets.__google_client),
       appUpdate: state.settings.updateCheck ? appUpdate : null,
@@ -150,66 +142,20 @@ function broadcast() {
 
 // ---------- secrets (encrypted with the OS keychain) ----------
 
-// A secrets.bin this build can't decrypt (PixelBot and CharacterBot used their
-// own Keychain items) is set aside, so new secrets never overwrite it, and imported
-// in the background by importLegacySecrets.
-const legacySecretsFile = () => `${secretsFile()}.legacy`;
-// Before v0.4.1 the set-aside file was named after CharacterBot.
-try {
-  const old = `${secretsFile()}.${rename.LEGACY_NAME}`;
-  if (fs.existsSync(old) && !fs.existsSync(legacySecretsFile())) fs.renameSync(old, legacySecretsFile());
-} catch {}
-function readSecrets(): SecretStore {
-  let blob: Buffer;
-  try {
-    blob = fs.readFileSync(secretsFile());
-  } catch {
-    return {};
-  }
-  try {
-    return JSON.parse(safeStorage.decryptString(blob));
-  } catch {}
-  try {
-    if (!fs.existsSync(legacySecretsFile())) fs.renameSync(secretsFile(), legacySecretsFile());
-  } catch {}
-  return {};
-}
-
-async function mergeLegacySecrets(): Promise<boolean> {
-  const blob = fs.readFileSync(legacySecretsFile());
-  let text: string | null = null;
-  try {
-    text = safeStorage.decryptString(blob);
-  } catch {
-    for (const name of rename.LEGACY_NAMES) {
-      text = rename.decryptLegacy(blob, await rename.legacyPassword(name));
-      if (text != null) break;
-    }
-  }
-  if (text == null) return false;
-  const old = JSON.parse(text) as SecretStore;
-  const current = readSecrets();
-  writeSecrets({ ...old, ...current, __oauth: { ...old.__oauth, ...current.__oauth } });
-  fs.rmSync(legacySecretsFile());
-  return true;
-}
-
-// Merges the set-aside file back (secrets saved since win). False while it
-// still can't be read; 설정 › 컴퓨터 › 환경 변수 offers to try again.
-let importingLegacy: Promise<boolean> | null = null;
-function importLegacySecrets(): Promise<boolean> {
-  readSecrets(); // sets an unreadable file aside
-  if (!fs.existsSync(legacySecretsFile())) return Promise.resolve(true);
-  importingLegacy ||= mergeLegacySecrets().catch(() => false).finally(() => { importingLegacy = null; broadcast(); });
-  return importingLegacy;
-}
-
-function writeSecrets(secrets: SecretStore): void {
-  if (!safeStorage.isEncryptionAvailable()) throw new Error('OS 암호화 저장소를 사용할 수 없습니다');
-  fs.writeFileSync(secretsFile(), safeStorage.encryptString(JSON.stringify(secrets)), { mode: 0o600 });
-  fs.chmodSync(secretsFile(), 0o600);
-  syncMcp();
+const secretStorage = new SecretStorage(path.join(dataDir(), 'secrets.bin'), safeStorage, () => {
+  void syncMcp();
   broadcast();
+});
+const readSecrets = () => secretStorage.read();
+
+async function importLegacySecrets(): Promise<boolean> {
+  const pending = secretStorage.importLegacy();
+  broadcast();
+  const ok = await pending;
+  if (ok) void refreshModels();
+  await syncTriggers();
+  broadcast();
+  return ok;
 }
 
 // Keys starting with "__" are the app's own (OAuth tokens, provider keys).
@@ -222,11 +168,7 @@ const providerKey = (secrets: SecretStore, id: string | undefined): string | und
 
 // ---------- OAuth sign-in for remote apps ----------
 
-const oauthRecord = (secrets: SecretStore, id: string): OauthRecord => ({ ...secrets.__oauth?.[id] });
-const saveOauth = (id: string, rec: OauthRecord) => () => {
-  const secrets = readSecrets();
-  writeSecrets({ ...secrets, __oauth: { ...secrets.__oauth, [id]: rec } });
-};
+const oauthRecord = (secrets: SecretStore, id: string): OauthRecord => structuredClone(secrets.__oauth?.[id] || {});
 // Hosts that only take registered apps (Google, Slack, GitHub, …) use the user's own
 // OAuth app, else the one built into OCTO CREW; the rest register themselves.
 // The provider comes from the built-in host table, never from an imported config.
@@ -237,11 +179,12 @@ const oauthClient = (server: McpServer, secrets: SecretStore): OauthClient => {
 };
 
 // server id -> access token for every signed-in OAuth server (refreshed as needed).
-async function oauthTokens(secrets = readSecrets()): Promise<Record<string, string>> {
+async function oauthTokens(): Promise<Record<string, string>> {
+  const secrets = readSecrets();
   const out: Record<string, string> = {};
   await Promise.all(state.mcpServers.filter((s) => s.oauth).map(async (s) => {
     const rec = oauthRecord(secrets, s.id);
-    const token = await oauth.accessToken(s, rec, saveOauth(s.id, rec), oauthClient(s, secrets));
+    const token = await oauth.accessToken(s, rec, secretStorage.oauthSaver(s.id, rec), oauthClient(s, secrets));
     if (token) out[s.id] = token;
   }));
   return out;
@@ -409,14 +352,19 @@ function askApproval(conv: Conv, bot: Bot, call: Call, signal: AbortSignal): Pro
   });
 }
 
-function createRoutine(conv: Conv, bot: Bot, args: ScheduleInput & { prompt: string }): Routine {
+async function createRoutine(conv: Conv, bot: Bot, args: ScheduleInput & { prompt: string }): Promise<Routine> {
   if (state.routines.filter((r) => r.enabled).length >= routines.MAX_ENABLED) throw new Error(`활성 루틴은 최대 ${routines.MAX_ENABLED}개입니다`);
   const routine: Routine = {
     id: store.id('rtn'), convId: conv.id, botId: bot.id, prompt: args.prompt,
     schedule: routines.validateSchedule(args), enabled: true, createdAt: Date.now(), lastRun: 0, failures: 0,
   };
   state.routines.push(routine);
-  syncTriggers(); // webhook server / watcher up before the bot hands out the address
+  try {
+    await syncTriggers(routine.schedule.type === 'webhook' ? routine.id : undefined);
+  } catch (err) {
+    state.routines = state.routines.filter((r) => r.id !== routine.id);
+    throw err;
+  }
   return routine;
 }
 
@@ -684,7 +632,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       model,
       systemPrompt: systemPrompt(bot, conv),
       env: agentEnv(secrets),
-      mcpServers: mcp.toSdkConfig(servers, serverIds, userSecretsFrom(secrets), await oauthTokens(secrets)),
+      mcpServers: mcp.toSdkConfig(servers, serverIds, userSecretsFrom(secrets), await oauthTokens()),
       signal,
       gate,
       appServer: (agentSdk) => tools.buildServer(agentSdk, toolCtx),
@@ -1076,7 +1024,7 @@ function tickRoutines() {
     routine.pending = [];
     fireEvent(routine, events.join('\n\n---\n\n'));
   }
-  syncTriggers();
+  void syncTriggers();
 }
 
 // A routine is a proactive check: when the bot has nothing worth telling, it
@@ -1095,23 +1043,16 @@ function fireEvent(routine: Routine, event: string): void {
   runRoutine(routine, conv, event);
 }
 
-// Each webhook routine has a bearer token in secrets.bin (made on first use).
-function webhookTokens(): Record<string, string> {
-  const secrets = readSecrets();
-  const saved = (secrets.__webhooks || {}) as Record<string, string>;
+// A webhook can only use a token that was saved successfully.
+async function syncTriggers(rotate?: string) {
   const ids = state.routines.filter((r) => r.schedule.type === 'webhook').map((r) => r.id);
-  const tokens = Object.fromEntries(ids.map((id) => [id, saved[id] || crypto.randomBytes(24).toString('base64url')]));
-  if (JSON.stringify(tokens) === JSON.stringify(saved)) return tokens;
   try {
-    writeSecrets({ ...secrets, __webhooks: tokens });
-    return tokens;
-  } catch {
-    return saved; // can't store a new token: that webhook stays shut (401) rather than open
+    await secretStorage.syncWebhooks(ids, rotate);
+  } catch (err) {
+    if (rotate) throw err;
+    // Keep existing hooks live. Missing tokens fail closed (401).
   }
-}
-
-function syncTriggers() {
-  triggers.sync(state.routines, fireEvent, webhookTokens());
+  triggers.sync(state.routines, fireEvent, readSecrets().__webhooks);
 }
 
 async function runRoutine(routine: Routine, conv: Conv, event: string | null = null): Promise<void> {
@@ -1364,6 +1305,7 @@ const actions = {
     state.convs = state.convs.filter((c) => !(c.kind === 'dm' && c.botIds[0] === id));
     for (const c of state.convs) c.botIds = c.botIds.filter((b) => b !== id);
     state.routines = state.routines.filter((r) => r.botId !== id);
+    return syncTriggers();
   },
   createGroup(name: string, botIds: string[]): string {
     if (botIds.length < 2) throw new Error('그룹 채팅에는 Bot이 2개 이상 필요합니다');
@@ -1400,6 +1342,7 @@ const actions = {
     runtime.running.get(id)?.abort();
     state.convs = state.convs.filter((c) => c.id !== id);
     state.routines = state.routines.filter((r) => r.convId !== id);
+    return syncTriggers();
   },
   addMemory(botId: string, text: string) {
     getBot(botId).memories.push({ id: store.id('mem'), text, ts: Date.now() });
@@ -1471,23 +1414,23 @@ const actions = {
     state.settings.provider = state.settings.providers.find((p) => p.kind === 'claude')?.id || 'claude';
     refreshModels();
   },
-  addProvider({ kind, name, baseUrl, key }: { kind: Provider['kind']; name?: string; baseUrl?: string; key: string }) {
-    if (!key) throw new Error('키를 입력하세요');
+  async addProvider({ kind, name, baseUrl, key }: { kind: Provider['kind']; name?: string; baseUrl?: string; key: string }) {
+    if (typeof key !== 'string' || !key) throw new Error('키를 입력하세요');
     if (kind === 'custom' && !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$))/.test(baseUrl || '')) throw new Error('Base URL은 https:// 로 시작해야 해요 (localhost만 http 허용)');
     const provider: Provider = { id: store.id('prov'), kind, name: name || providers.KINDS[kind].title, ...(kind === 'custom' ? { baseUrl } : {}) };
+    await secretStorage.update((s) => { s[`__provider_${provider.id}`] = key; });
     state.settings.providers.push(provider);
-    writeSecrets({ ...readSecrets(), [`__provider_${provider.id}`]: key });
     state.settings.provider = provider.id;
     refreshModels();
+    return true;
   },
   setProvider(id: string) {
     state.settings.provider = id;
     refreshModels();
   },
-  removeProvider(id: string) {
+  async removeProvider(id: string) {
+    await secretStorage.update((s) => { delete s[`__provider_${id}`]; });
     state.settings.providers = state.settings.providers.filter((p) => p.id !== id);
-    const { [`__provider_${id}`]: _, ...rest } = readSecrets();
-    writeSecrets(rest);
     if (state.settings.provider === id) state.settings.provider = state.settings.providers[0]?.id || '';
     refreshModels();
   },
@@ -1577,23 +1520,21 @@ const actions = {
     const secrets = readSecrets();
     const client = oauthClient(server, secrets);
     const rec: OauthRecord = {};
-    await oauth.connect(server, rec, saveOauth(id, rec), client, (url) => shell.openExternal(url));
+    await oauth.connect(server, rec, secretStorage.oauthSaver(id, rec), client, (url) => shell.openExternal(url));
     syncMcp();
     return true;
   },
   disconnectMcp(id: string) {
-    const secrets = readSecrets();
-    const { [id]: _, ...rest } = secrets.__oauth || {};
-    writeSecrets({ ...secrets, __oauth: rest });
+    return secretStorage.update((s) => { delete s.__oauth?.[id]; });
   },
   // GitHub's MCP server only takes pre-registered OAuth apps, so reuse the
   // GitHub CLI's sign-in when the user has one. False when gh is missing or signed out.
   // id: the GitHub server to switch from OAuth to that token.
-  githubFromCli(id?: string): boolean {
+  async githubFromCli(id?: string): Promise<boolean> {
     let token = '';
-    try { token = execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', timeout: 5000 }).trim(); } catch { return false; }
+    try { token = (await promisify(execFile)('gh', ['auth', 'token'], { timeout: 5000 })).stdout.trim(); } catch { return false; }
     if (!token) return false;
-    actions.setSecret('GITHUB_TOKEN', token);
+    await actions.setSecret('GITHUB_TOKEN', token);
     if (id) {
       const server = findIn(state.mcpServers, id);
       server.headers = { ...server.headers, Authorization: 'Bearer ${GITHUB_TOKEN}' };
@@ -1602,37 +1543,40 @@ const actions = {
     }
     return true;
   },
-  setOauthClient(provider: string, clientId: string, clientSecret: string): boolean {
+  async setOauthClient(provider: string, clientId: string, clientSecret: string): Promise<boolean> {
     if (provider === 'google') return actions.setGoogleClient(clientId, clientSecret);
     if (!clientId.trim()) throw new Error('클라이언트 ID를 입력하세요');
-    const secrets = readSecrets();
-    writeSecrets({ ...secrets, __clients: { ...secrets.__clients, [provider]: { client_id: clientId.trim(), client_secret: clientSecret.trim() || undefined } } });
+    await secretStorage.update((s) => {
+      s.__clients = { ...s.__clients, [provider]: { client_id: clientId.trim(), client_secret: clientSecret.trim() || undefined } };
+    });
     return true;
   },
   // Reads the client_secret_*.json file the Google Cloud console downloads.
   async importGoogleClient(): Promise<boolean> {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow(), { title: 'Google OAuth 클라이언트 JSON', filters: [{ name: 'JSON', extensions: ['json'] }] });
     if (canceled) return false;
-    const json = JSON.parse(fs.readFileSync(filePaths[0], 'utf8'));
-    const c = json.web || json.installed;
-    if (!c?.client_id) throw new Error('Google OAuth 클라이언트 JSON 파일이 아니에요');
+    const json = await fs.promises.readFile(filePaths[0], 'utf8').then((text) => JSON.parse(text)).catch(() => null);
+    const c = json?.web || json?.installed;
+    if (typeof c?.client_id !== 'string' || (c.client_secret != null && typeof c.client_secret !== 'string')) throw new Error('Google OAuth 클라이언트 JSON 파일이 아니에요');
     return actions.setGoogleClient(c.client_id, c.client_secret || '');
   },
-  setGoogleClient(clientId: string, clientSecret: string): boolean {
+  async setGoogleClient(clientId: string, clientSecret: string): Promise<boolean> {
     if (!clientId.trim()) throw new Error('클라이언트 ID를 입력하세요');
-    writeSecrets({ ...readSecrets(), __google_client: { client_id: clientId.trim(), client_secret: clientSecret.trim() || undefined } });
+    await secretStorage.update((s) => { s.__google_client = { client_id: clientId.trim(), client_secret: clientSecret.trim() || undefined }; });
     return true;
   },
   retryLegacySecrets(): Promise<boolean> {
     return importLegacySecrets();
   },
-  setSecret(name: string, value: string) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error('시크릿 이름은 영문, 숫자, _만 쓸 수 있습니다');
-    writeSecrets({ ...readSecrets(), [name]: value });
+  async setSecret(name: string, value: string) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name.startsWith('__')) throw new Error('시크릿 이름에는 영문, 숫자, _만 쓸 수 있고 __로 시작할 수 없어요');
+    if (typeof value !== 'string') throw new Error('시크릿 값을 확인해 주세요');
+    await secretStorage.update((s) => { s[name] = value; });
+    return true;
   },
   deleteSecret(name: string) {
-    const { [name]: _, ...rest } = readSecrets();
-    writeSecrets(rest);
+    if (name.startsWith('__')) throw new Error('앱에서 관리하는 키는 삭제할 수 없어요');
+    return secretStorage.update((s) => { delete s[name]; });
   },
   // Accepts Claude-desktop style `{ "mcpServers": { name: {...} } }` JSON.
   async addMcpJson(text: string): Promise<boolean> {
@@ -1672,32 +1616,36 @@ const actions = {
     const routine = findIn(state.routines, id);
     if (enabled && state.routines.filter((r) => r.enabled).length >= routines.MAX_ENABLED) throw new Error(`활성 루틴은 최대 ${routines.MAX_ENABLED}개입니다`);
     Object.assign(routine, { enabled, failures: 0 });
+    return syncTriggers();
   },
   // An assistant template: the bot plus the routines that make it proactive.
-  createAssistant(name: string, look: Partial<Bot>, routineList: (ScheduleInput & { prompt: string })[] = []): string {
+  async createAssistant(name: string, look: Partial<Bot>, routineList: (ScheduleInput & { prompt: string })[] = []): Promise<string> {
     const convId = actions.createBot(name, look);
     const conv = findConv(convId);
-    for (const r of routineList) createRoutine(conv, getBot(conv.botIds[0]), r);
+    for (const r of routineList) await createRoutine(conv, getBot(conv.botIds[0]), r);
     return convId;
   },
   deleteRoutine(id: string) {
     state.routines = state.routines.filter((r) => r.id !== id);
-    syncTriggers(); // drops its webhook token
+    return syncTriggers(); // drops its webhook token
   },
-  // A ready-to-run curl line for a webhook routine (the token never goes to the model).
-  webhookCommand(id: string): string {
+  // Copy here so the bearer token never crosses IPC.
+  async webhookCommand(id: string): Promise<boolean> {
     const routine = findIn(state.routines, id);
     if (routine.schedule.type !== 'webhook') throw new Error('웹훅 루틴이 아니에요');
-    const token = webhookTokens()[id];
+    await syncTriggers();
+    const token = readSecrets().__webhooks?.[id];
     if (!token) throw new Error('웹훅 토큰을 저장하지 못했어요. macOS 키체인을 쓸 수 있는지 확인해 주세요');
-    return `curl -X POST -H 'Authorization: Bearer ${token}' -H 'Content-Type: text/plain' --data '내용' ${triggers.webhookUrl(routine.schedule.key)}`;
+    try {
+      clipboard.writeText(`curl -X POST -H 'Authorization: Bearer ${token}' -H 'Content-Type: text/plain' --data '내용' ${triggers.webhookUrl(routine.schedule.key)}`);
+    } catch {
+      throw new Error('웹훅 호출 명령을 복사하지 못했어요');
+    }
+    return true;
   },
-  // New token; the old one stops working at once.
-  rotateWebhookToken(id: string) {
-    findIn(state.routines, id);
-    const secrets = readSecrets();
-    writeSecrets({ ...secrets, __webhooks: { ...(secrets.__webhooks as Record<string, string> || {}), [id]: crypto.randomBytes(24).toString('base64url') } });
-    syncTriggers();
+  async rotateWebhookToken(id: string) {
+    if (findIn(state.routines, id).schedule.type !== 'webhook') throw new Error('웹훅 루틴이 아니에요');
+    await syncTriggers(id);
     return true;
   },
   runRoutineNow(id: string) {
@@ -1839,7 +1787,7 @@ ipcMain.handle('act', async (e, name: keyof Actions, ...args: unknown[]) => {
   const fn = actions[name] as (...a: unknown[]) => unknown;
   if (typeof fn !== 'function') throw new Error(`알 수 없는 동작: ${String(name)}`);
   const result = await fn(...args);
-  if (!QUERIES.has(name)) { broadcast(); syncTriggers(); }
+  if (!QUERIES.has(name)) broadcast();
   return result;
 });
 ipcMain.handle('init', (e) => {
@@ -1871,9 +1819,10 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault());
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   const legacy = path.join(dataDir(), 'agents.json');
   state = store.load(fs.existsSync(stateFile()) || !fs.existsSync(legacy) ? stateFile() : legacy);
+  await secretStorage.load();
   nativeTheme.themeSource = state.settings.theme;
   state.sections ||= [];
   for (const bot of state.bots) if (bot.image) bot.color = imageColor(bot.image) || bot.color;
@@ -1882,14 +1831,25 @@ app.whenReady().then(() => {
   refreshChatgpt();
   refreshModels();
   createWindow();
-  void importLegacySecrets();
+  if (secretStorage.needsLegacyImport) {
+    triggers.sync(state.routines, fireEvent, readSecrets().__webhooks);
+    void importLegacySecrets();
+  } else void syncTriggers();
   setInterval(tickRoutines, 30_000);
   void checkAppUpdate();
   setInterval(checkAppUpdate, 24 * 60 * 60_000);
-  syncTriggers();
 });
-app.on('before-quit', () => {
+let waitingForSecrets = false;
+app.on('before-quit', (event) => {
+  if (secretStorage.pending) {
+    event.preventDefault();
+    if (!waitingForSecrets) {
+      waitingForSecrets = true;
+      void secretStorage.pending.then(() => { waitingForSecrets = false; app.quit(); });
+    }
+    return;
+  }
   clearTimeout(saveTimer);
-  store.save(stateFile(), state);
+  if (state) store.save(stateFile(), state);
 });
 app.on('window-all-closed', () => app.quit());

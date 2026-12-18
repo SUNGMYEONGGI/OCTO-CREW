@@ -84,7 +84,7 @@ export interface ToolCtx {
   state: State;
   messageBot: (name: string, message: string, files?: string[]) => Promise<string>;
   messageBots: (names: string[], message: string, files?: string[]) => Promise<string>;
-  createRoutine: (args: ScheduleInput & { prompt: string }) => Routine;
+  createRoutine: (args: ScheduleInput & { prompt: string }) => Promise<Routine>;
   webhookUrl: (key: string) => string;
   cancelRoutine: (id: string) => void;
   models: () => { value: string; name: string }[];
@@ -150,7 +150,7 @@ function specs(ctx: ToolCtx): Spec[] {
       prompt: z.string(), every_minutes: z.number().optional(), daily_time: z.string().optional(),
       webhook: z.boolean().optional(), watch_path: z.string().optional(), github_repo: z.string().optional(),
     }, async (args) => {
-      const r = ctx.createRoutine(args);
+      const r = await ctx.createRoutine(args);
       return `루틴을 만들었습니다 (${r.id})${r.schedule.type === 'webhook' ? `. 웹훅 주소: ${ctx.webhookUrl(r.schedule.key)} (이 컴퓨터에서만 POST로 호출 가능, 인증 토큰은 사용자가 채팅 오른쪽 루틴 목록에서 복사합니다)` : ''}`;
     }),
     spec('message_bot', '다른 Bot에게 DM을 보내 일을 맡기거나 묻고, 그 Bot의 답을 받아옵니다.', {

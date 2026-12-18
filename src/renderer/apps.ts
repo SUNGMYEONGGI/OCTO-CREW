@@ -213,7 +213,7 @@ function secretPage(item: CatalogItem & { secret: string }): [Child, Child] {
     h('div', { class: 'btns' },
       h('button', { class: 'btn primary', onclick: async () => {
         if (!input.value) return;
-        await act('setSecret', item.secret, input.value);
+        if (!await act('setSecret', item.secret, input.value)) return;
         await act('addMcpServer', { name: item.name, ...item.cfg });
         back();
       } }, '연결'),
