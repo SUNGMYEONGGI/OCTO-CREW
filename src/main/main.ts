@@ -6,6 +6,7 @@ import { execFileSync, execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import * as store from './store';
 import { SecretStorage, type SecretStore } from './secrets';
+import { memoryActions, memoryPrompt } from './memory';
 import * as agent from './agent';
 import * as mcp from './mcp';
 import * as tools from './tools';
@@ -270,6 +271,7 @@ function cleanLook<T extends Partial<Bot>>(patch: T): T {
   if (p.image != null && !/^data:image\/(png|jpeg|webp|gif);base64,/.test(String(p.image))) delete p.image;
   if (p.model !== undefined && !MODEL_ID.test(String(p.model))) delete p.model;
   delete (p as Partial<Bot>).id;
+  delete p.memories; // Only the memory actions can change facts.
   return p;
 }
 const withImageColor = <T extends Partial<Bot>>(patch: T): T => {
@@ -329,8 +331,7 @@ function systemPrompt(bot: Bot, conv: Conv): string {
   if (conv.tasks) parts.push(`이 대화의 작업 목록 (${APP_TOOLS}track_tasks로 갱신, 사용자가 직접 체크했을 수 있어요):\n목표: ${conv.tasks.goal}\n${conv.tasks.items.map((t) => `- [${t.status}] ${t.text}`).join('\n')}`);
   const skills = state.skills.filter((s) => bot.skillIds.includes(s.id) && !s.disabled);
   if (skills.length) parts.push(`사용 가능한 스킬 (use_skill로 전체 지침을 불러오세요):\n${skills.map((s) => `- ${s.name}: ${s.description}`).join('\n')}`);
-  if (bot.memories.length) parts.push(`기억하고 있는 사실:\n${bot.memories.map((m) => `- [${m.id}] ${m.text}`).join('\n')}`);
-  return parts.join('\n\n');
+  return parts.join('\n\n') + memoryPrompt(bot.memories);
 }
 
 function askApproval(conv: Conv, bot: Bot, call: Call, signal: AbortSignal): Promise<{ decision: 'allow' | 'deny' | 'always'; args?: Record<string, unknown> }> {
@@ -1344,9 +1345,7 @@ const actions = {
     state.routines = state.routines.filter((r) => r.convId !== id);
     return syncTriggers();
   },
-  addMemory(botId: string, text: string) {
-    getBot(botId).memories.push({ id: store.id('mem'), text, ts: Date.now() });
-  },
+  ...memoryActions(getBot),
   // CSV import: [{ name, role, label, model }]
   importBots(list: { name: string; role?: string; label?: string; model?: string }[]): number {
     for (const b of list.slice(0, 50)) {
@@ -1354,19 +1353,6 @@ const actions = {
       Object.assign(bot, cleanLook({ ...(b.role ? { systemPrompt: String(b.role) } : {}), ...(b.label ? { label: String(b.label) } : {}), ...(b.model ? { model: String(b.model) } : {}) }));
     }
     return Math.min(list.length, 50);
-  },
-  addMemories(botId: string, texts: string[]): number {
-    const bot = getBot(botId);
-    for (const text of texts.slice(0, 200)) bot.memories.push({ id: store.id('mem'), text, ts: Date.now() });
-    return Math.min(texts.length, 200);
-  },
-  updateMemory(botId: string, memId: string, text: string) {
-    const mem = getBot(botId).memories.find((m) => m.id === memId);
-    if (mem) Object.assign(mem, { text, ts: Date.now() });
-  },
-  deleteMemory(botId: string, memId: string) {
-    const bot = getBot(botId);
-    bot.memories = bot.memories.filter((m) => m.id !== memId);
   },
   // Only known keys with the right type (providers and review rules have their
   // own actions with checks). Changes that loosen safety are

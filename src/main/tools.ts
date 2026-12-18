@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { searchMessages } from '../shared/search';
 import { APP_SERVER, type Bot, type Routine, type State, type Task } from '../shared/types';
 import type { AgentSdk } from './agent';
+import { forget, remember } from './memory';
 import type { ScheduleInput } from './routines';
 
 export interface NewBot { name: string; role: string; instructions?: string; model?: string; color?: string; shape?: number; greeting?: string }
@@ -130,12 +131,10 @@ function specs(ctx: ToolCtx): Spec[] {
       options: z.array(z.string()).describe('2~5개의 선택지'),
     }, async () => '질문 카드를 보여줬습니다. 턴을 끝내고 사용자의 답을 기다리세요.'),
     spec('remember', '사용자에 대해 오래 기억할 사실을 메모리에 저장합니다.', { text: z.string() }, async ({ text: t }) => {
-      const memory = { id: `mem_${Date.now().toString(36)}`, text: t, ts: Date.now() };
-      ctx.bot.memories.push(memory);
-      return `기억함 (${memory.id})`;
+      return `기억함 (${remember(ctx.bot, t)})`;
     }),
     spec('forget', '메모리 항목을 지웁니다.', { id: z.string() }, async ({ id }) => {
-      ctx.bot.memories = ctx.bot.memories.filter((m) => m.id !== id);
+      forget(ctx.bot, id);
       return '지웠습니다';
     }),
     spec('use_skill', '스킬의 전체 지침을 불러옵니다.', { name: z.string() }, async ({ name }) => {

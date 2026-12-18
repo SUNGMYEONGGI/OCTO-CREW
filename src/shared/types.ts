@@ -18,6 +18,8 @@ export const UNATTENDED: readonly Initiator[] = ['routine', 'routine-bot', 'even
 // Runs that started from untrusted outside text.
 export const UNTRUSTED: readonly Initiator[] = ['event', 'event-bot'];
 
+export const MEMORY_LIMITS = { count: 500, chars: 2000, batch: 200 } as const;
+
 export interface Memory {
   id: string;
   text: string;

@@ -4,8 +4,9 @@ import { APP_SERVER, APP_TOOLS } from '../shared/types';
 import type { ActiveRun, Approval, AuditEntry, Bot, Broadcast, Conv, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
 import { openSettings, renderSettings, planUsage, refreshUsage, confirmLogout, SETTINGS_TABS } from './settings';
 import { openApps, renderApps, serverTile } from './apps';
+import { memorySection, openMemoryImport } from './memory';
 import {
-  h, fill, $, act, icon, avatar, avatarSvg, userAvatar, editing, toast, openModal, closeModal, modalOpen,
+  h, fill, $, act, icon, avatar, avatarSvg, userAvatar, editing, toast, dialog, openModal, closeModal, modalOpen,
   toggle, popover, relativeDay, shapeOf, shapeMask, SHAPE_COUNT, CREW_COLORS, modelName, modelOptions, setAvatarState,
   type Child, type MenuItem,
 } from './ui';
@@ -76,7 +77,7 @@ function renderSidebar() {
     { icon: 'download', label: '가져오기', chevron: true, onclick: () => popover(plus, [
       { icon: 'download', label: 'Bot 템플릿 가져오기', onclick: async () => select(await act('importBot')) },
       { icon: 'file', label: 'CSV에서 Bot 가져오기', onclick: importBotsCsv },
-      { icon: 'list', label: '메모리 가져오기', onclick: () => openMemoryImport() },
+      { icon: 'list', label: '메모리 가져오기', onclick: () => openMemoryImport(S.bots, botById(conv()?.botIds[0]) || S.bots[0]) },
     ]) },
   ]) }, icon('plus', 20));
   const busy = S.runtime.running.length + S.runtime.pending.length;
@@ -1039,21 +1040,9 @@ function routinesSection(c: Conv): Child[] {
 }
 
 function detailsTab(c: Conv, bot: Bot | null | undefined): Child[] {
-  const memories = bot ? [
-    h('div', { class: 'section-title' }, `기억${bot.memories.length ? ` ${bot.memories.length}` : ''}`),
-    h('div', { class: 'list' },
-      // Edit in place: Enter or leaving the field saves, Esc reverts.
-      bot.memories.map((m) => h('div', { class: 'row small' },
-        h('input', { class: 'field grow memory-text', value: m.text, title: new Date(m.ts).toLocaleString('ko-KR'),
-          onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) e.target.blur(); if (e.key === 'Escape') { e.target.value = m.text; e.target.blur(); } },
-          onblur: (e) => { const v = e.target.value.trim(); if (!v) e.target.value = m.text; else if (v !== m.text) act('updateMemory', bot.id, m.id, v); } }),
-        h('button', { class: 'x', onclick: () => act('deleteMemory', bot.id, m.id) }, '×'))),
-      h('button', { class: 'btn ghost', style: 'margin:4px 8px', onclick: () => openMemoryImport(bot) }, icon('download', 14), ' 다른 AI에서 가져오기'),
-      h('input', { class: 'field', style: 'border:0;padding:10px 14px', placeholder: '메모리 추가 (Enter)', onkeydown: (e) => { if (e.key === 'Enter' && e.target.value.trim() && !e.isComposing) { act('addMemory', bot.id, e.target.value.trim()); e.target.value = ''; } } })),
-  ] : [];
   return [
     ...routinesSection(c),
-    ...memories,
+    ...(bot ? memorySection(bot, S.bots) : []),
     bot ? h('div', { class: 'btns', style: 'justify-content:center;margin-top:20px' }, h('button', { class: 'btn', onclick: () => openConfigure(bot) }, icon('gear', 15), ' Bot 설정')) : null,
   ];
 }
@@ -1189,13 +1178,6 @@ async function renderPanel(force = false) {
 }
 
 // ---------- dialogs ----------
-
-function dialog(title: string, body: Child, foot?: Child, cls = ''): HTMLElement {
-  return h('div', { class: `modal dialog ${cls}` },
-    h('div', { class: 'dialog-head row' }, h('span', { class: 'grow' }, title), h('button', { class: 'muted', onclick: closeModal }, icon('close', 18))),
-    h('div', { class: 'dialog-body' }, body),
-    foot ? h('div', { class: 'dialog-foot' }, foot) : null);
-}
 
 function confirmThen(title: string, text: string, fn: () => void, label = '삭제'): void {
   openModal(dialog(title, h('div', { class: 'muted' }, text), [
@@ -1374,7 +1356,7 @@ function openNewMessage() {
   openModal(dialog('새 메시지', [h('div', { class: 'muted small' }, '받는 사람 — Bot을 2개 이상 고르면 그룹 채팅이 돼요.'), h('div', {}, rows), name], [h('button', { class: 'btn', onclick: closeModal }, '취소'), go]));
 }
 
-// ---------- import: bots from CSV, memories from another assistant ----------
+// ---------- import: bots from CSV ----------
 
 // CSV columns (header row, Korean or English): name/이름, role/역할, label/라벨, model/모델.
 function importBotsCsv() {
@@ -1396,24 +1378,6 @@ function importBotsCsv() {
     } }, '가져오기')]));
   };
   file.click();
-}
-
-// Memory import: copy a prompt into the other assistant, paste its answer back.
-const MEMORY_EXPORT_PROMPT = '지금까지 나에 대해 기억하거나 알고 있는 사실(이름, 직업, 프로젝트, 선호, 자주 쓰는 도구, 진행 중인 일 등)을 빠짐없이 한 줄에 하나씩 "- "로 시작하는 목록으로만 출력해 줘. 설명이나 머리말은 쓰지 마.';
-function openMemoryImport(bot: Bot | undefined = botById(conv()?.botIds[0]) || S.bots[0]) {
-  const pick = h('select', { class: 'select' }, S.bots.map((b) => h('option', { value: b.id, selected: b.id === bot?.id ? true : null }, b.name)));
-  const pasted = h('textarea', { class: 'field', style: 'min-height:150px', placeholder: '다른 AI가 출력한 목록을 여기에 붙여 넣으세요' });
-  const lines = () => pasted.value.split('\n').map((l) => l.replace(/^\s*([-*•]|\d+[.)])\s*/, '').trim()).filter((l) => l.length > 2);
-  const go = h('button', { class: 'btn primary', disabled: true }, '메모리에 추가');
-  pasted.oninput = () => { const n = lines().length; go.disabled = !n; go.textContent = n ? `메모리 ${n}개 추가` : '메모리에 추가'; };
-  go.onclick = async () => { const n = await act('addMemories', pick.value, lines()); closeModal(); toast(`${botById(pick.value)?.name}에 메모리 ${n}개를 추가했어요`); };
-  openModal(dialog('메모리 가져오기', [
-    h('div', { class: 'muted small' }, '1. 아래 프롬프트를 복사해 ChatGPT·Claude 같은 다른 AI에 보내세요.'),
-    h('div', { class: 'row' }, h('div', { class: 'field grow small', style: 'white-space:normal' }, MEMORY_EXPORT_PROMPT),
-      h('button', { class: 'btn ghost', onclick: () => { navigator.clipboard.writeText(MEMORY_EXPORT_PROMPT); toast('프롬프트를 복사했어요'); } }, icon('copy', 14), ' 복사')),
-    h('div', { class: 'muted small' }, '2. 받은 답을 붙여 넣으세요. 한 줄이 메모리 하나가 돼요.'), pasted,
-    h('div', { class: 'row' }, h('span', { class: 'grow' }, '받을 Bot'), pick),
-  ], [h('button', { class: 'btn', onclick: closeModal }, '취소'), go]));
 }
 
 // ---------- background tasks: what every bot is doing, plus recent runs ----------
