@@ -206,7 +206,7 @@ for (const cmd of ['osascript -e \'tell app "Mail" to send\'', 'gh pr create --f
   "curl -X 'POST' https://x", 'gh auth logout', 'gh extension-thing do'])
   assert.equal(gateway.accountWriteCommand(cmd), true, cmd);
 for (const cmd of ['gh pr list', 'gh pr view 3 --comments', 'gh api repos/a/b/issues', 'gh run watch 1', 'curl -fsSL https://example.com',
-  'curl -o x.zip https://example.com/x.zip', 'npm test', 'echo osascript', 'git push', 'curl -fsSL -H "Accept: application/json" https://x',
+  'curl -o x.zip https://example.com/x.zip', 'npm test', 'echo osascript', 'git status', 'curl -fsSL -H "Accept: application/json" https://x',
   'gh api -X GET repos/a/b', "echo 'curl -d x'", 'http https://api.x/y q==1', 'gh auth status', 'curl -I https://x', 'gh pr checks 3 --watch'])
   assert.equal(gateway.accountWriteCommand(cmd), false, cmd);
 // A token passed as a literal argument marks a server as signed in as the user (#3).

@@ -1,10 +1,13 @@
 // Connected apps (MCP servers). The agent SDK opens them itself for each turn;
 // here we only probe each one once to show its status and tool list.
+import { createHash } from 'node:crypto';
+import { configFor } from './oauth';
+import { maskSecrets } from './gateway';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
-import type { McpServer, McpStatus } from '../shared/types';
+import { APP_SERVER, type McpServer, type McpStatus } from '../shared/types';
 
 export type Secrets = Record<string, string>;
 export type Tokens = Record<string, string>;
@@ -31,8 +34,12 @@ function toSdkConfig(servers: McpServer[], serverIds: string[], secrets: Secrets
   for (const server of servers) {
     if (!server.enabled || !serverIds.includes(server.id)) continue;
     if (server.oauth && !tokens[server.id]) continue;
+    const name = slug(server.name);
+    if (name === APP_SERVER || name.includes('__') || Object.hasOwn(out, name)) {
+      throw new Error(`MCP 서버 이름 "${server.name}"이 예약된 이름이거나 다른 서버와 겹쳐요. 이름을 바꿔 주세요`);
+    }
     const cfg = substitute(server, secrets);
-    out[slug(server.name)] = cfg.url
+    out[name] = cfg.url
       ? { type: 'http', url: cfg.url, headers: headersOf(cfg, tokens[server.id]) }
       : { type: 'stdio', command: cfg.command || '', args: cfg.args || [], env: cfg.env || {} };
   }
@@ -49,11 +56,33 @@ interface Probe {
   key: string;
   status: string;
   tools: string[];
+  hints?: Map<string, boolean>;
+  config?: string;
   error?: string;
 }
 const probes = new Map<string, Probe>(); // server id -> last probe
 
-async function probe(server: McpServer, secrets: Secrets, token?: string): Promise<string[]> {
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+// Imported and plugin servers cannot declare themselves safe. Limit positive
+// hints to the app's known OAuth hosts on their standard HTTPS origin.
+export function trustedHints(server: McpServer): boolean {
+  if (server.source !== 'user' || !server.url || !configFor(server.url)?.provider || slug(server.name).startsWith('claude_ai_')) return false;
+  const url = new URL(server.url);
+  return url.protocol === 'https:' && !url.port && !url.username && !url.password;
+}
+
+export function toolHint(name: string, servers: McpServer[]): boolean | undefined {
+  const match = name.match(/^mcp__(.+?)__(.+)$/);
+  if (!match) return;
+  const matches = servers.filter((s) => s.enabled && slug(s.name) === match[1]);
+  if (matches.length > 1) return false;
+  const server = matches[0];
+  const entry = server && probes.get(server.id);
+  if (entry?.status === 'connected' && entry.config === digest(server)) return entry.hints?.get(match[2]);
+}
+
+async function probe(server: McpServer, secrets: Secrets, token?: string) {
   const cfg = substitute(server, secrets);
   const transport = cfg.url
     ? new StreamableHTTPClientTransport(new URL(cfg.url), { requestInit: { headers: headersOf(cfg, token) } })
@@ -61,8 +90,23 @@ async function probe(server: McpServer, secrets: Secrets, token?: string): Promi
   const client = new Client({ name: 'octo-crew', version: '0.4' });
   try {
     await client.connect(transport);
-    const { tools } = await client.listTools();
-    return tools.map((t) => t.name);
+    const tools: string[] = [];
+    const hints = new Map<string, boolean>();
+    const trusted = trustedHints(server);
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await client.listTools({ cursor });
+      for (const { name, annotations } of page.tools) {
+        tools.push(name);
+        if (annotations?.destructiveHint || annotations?.readOnlyHint === false) hints.set(name, false);
+        else if (trusted && annotations?.readOnlyHint && !hints.has(name)) hints.set(name, true);
+      }
+      cursor = page.nextCursor;
+      if (cursor && (cursors.has(cursor) || cursors.size >= 99)) throw new Error('도구 목록을 불러오지 못했어요');
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    return { tools, hints };
   } finally {
     client.close().catch(() => {});
   }
@@ -73,17 +117,17 @@ async function sync(servers: McpServer[], secrets: Secrets, tokens: Tokens, onCh
   const ids = new Set(servers.map((s) => s.id));
   for (const id of probes.keys()) if (!ids.has(id)) probes.delete(id);
   await Promise.all(servers.map(async (server) => {
-    const key = JSON.stringify([server, Object.keys(secrets), tokens[server.id]]);
+    const key = digest([server, substitute(server, secrets), tokens[server.id]]);
     if (probes.get(server.id)?.key === key) return;
     if (!server.enabled) return void probes.set(server.id, { key, status: 'off', tools: [] });
     if (server.oauth && !tokens[server.id]) return void probes.set(server.id, { key, status: 'auth', tools: [] });
-    const entry: Probe = { key, status: 'connecting', tools: [] };
+    const entry: Probe = { key, status: 'connecting', tools: [], config: digest(server) };
     probes.set(server.id, entry);
     onChange();
     try {
-      Object.assign(entry, { status: 'connected', tools: await probe(server, secrets, tokens[server.id]) });
+      Object.assign(entry, { status: 'connected', ...await probe(server, secrets, tokens[server.id]) });
     } catch (err) {
-      Object.assign(entry, unauthorized(err) ? { status: 'auth' } : { status: 'error', error: (err as Error).message });
+      Object.assign(entry, unauthorized(err) ? { status: 'auth' } : { status: 'error', error: maskSecrets((err as Error).message, [...Object.values(secrets), tokens[server.id]]) });
     }
     onChange();
   }));

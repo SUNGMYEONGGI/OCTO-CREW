@@ -201,9 +201,13 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 - **Loopback only**: the webhook server and the shared MCP listener bind to `127.0.0.1`.
 - **A readable trail**: the activity log keeps the last 1,000 decisions with the rule that caused each.
 
-> **What it does not stop.** The account-write block covers MCP tools of claude.ai connectors and of any server signed in as you (remote/OAuth, or given a token), treating a tool as a write unless its name clearly reads. In Claude Bots' shell it also refuses AppleScript (`osascript`, Shortcuts), `gh` commands that change GitHub, and `curl`/`wget` calls that send data. It does not cover `git push`, other CLIs or ChatGPT Bots' shell. A Bot can still reach an outside API through HTTP, or through the shell if you set 설정 › 컴퓨터 › 이 컴퓨터에서 실행 to 항상 허용, for example a brokerage or exchange. Do not keep keys to accounts that move money in a Bot's workspace, keep 이 컴퓨터에서 실행 on 먼저 묻기 (the default), and add `deny` rules for such hosts.
-
-> **Runs started from outside.** A routine fired by a webhook, folder change or pull request reads text someone else wrote, so it never runs shell commands, and neither do the Bots it asks for help. ChatGPT Bots never get Codex full access: 항상 허용 lets them write in their workspace with the network on, 먼저 묻기 the same with the network off, and outside-triggered runs only read.
+> **Scope of the block.** OCTO CREW checks claude.ai connectors and MCP servers with a URL, environment, headers or credentials in arguments. A write verb, an explicit `readOnlyHint: false` or a destructive hint counts as a write. Only a user-added HTTPS server on a recognized OAuth host can identify an ambiguous tool as read-only. The app ignores positive hints from plugins, JSON imports and claude.ai connectors. Use unique server names without `__`, which separates the server and tool names.
+>
+> In Claude's shell the block catches common writes such as `git push`, AppleScript, GitHub CLI changes and HTTP uploads. Aliases, scripts and other clients can still send requests. Keep command approval on and keep credentials out of Bot workspaces.
+>
+> **Codex commands.** Network access requires both 항상 허용 and switching off 내 계정 앱에 쓰기 차단. Changing either setting to restrict the network cancels Codex turns that have this access. 먼저 묻기 permits workspace writes without networking. 허용 안 함 limits Codex to reads. Web search and the local app tools operate separately.
+>
+> **Outside triggers.** Webhooks, watched folders and pull requests can supply untrusted text. These runs and their helpers cannot use Claude's Bash. Codex runs them read-only without shell networking.
 
 ## Configuration
 
@@ -225,8 +229,8 @@ Settings worth knowing:
 | --- | --- | --- |
 | Provider and model | 설정 › 일반 | Claude subscription, default model |
 | 이 컴퓨터에서 실행 | 설정 › 컴퓨터 (first-run setup asks) | 먼저 묻기 (`ask`) |
-| Automatic review | 설정 › 컴퓨터 | On |
-| `blockAccountWrites` | `state.json` › `settings` | `true` |
+| Automatic review | 설정 › 일반 | On |
+| `blockAccountWrites` | 설정 › 컴퓨터 | `true` |
 | Notifications, theme, accent, spellcheck, time zone, hardware acceleration | 설정 › 일반 | On, system, Bot color, on, auto, on |
 
 ## Architecture

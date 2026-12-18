@@ -3,12 +3,13 @@ import { APP_TOOLS, type Effect, type ReviewRule, type State } from '../shared/t
 import type { GateResult } from './agent';
 import * as gateway from './gateway';
 import type { Call, Decision, Where } from './gateway';
-import { slug } from './mcp';
+import { slug, toolHint } from './mcp';
 import { id } from './store';
 
 interface Context {
   state: State;
   where?: Where;
+  servers?: State['mcpServers'];
   judge: (rules: ReviewRule[]) => Promise<number[]>;
   skipDraft?: () => boolean;
   signal?: AbortSignal;
@@ -25,19 +26,22 @@ export function clearReviewCache() {
   cache = new Map();
 }
 
-function blocked(call: Call, { settings, mcpServers }: State): Decision | undefined {
+function blocked(call: Call, { state, servers = state.mcpServers }: Context): Decision | undefined {
+  const { settings } = state;
   if (gateway.untrustedShell(call)) return gateway.finalize('ask', null, call);
   if (call.name === 'Bash' && settings.computerAccess === 'deny') return { effect: 'deny', reason: '이 컴퓨터에서 명령 실행을 허용하지 않았어요' };
   if (settings.blockAccountWrites === false) return;
-  const accounts = mcpServers.filter((s) => s.url || Object.keys(s.env || {}).length || Object.keys(s.headers || {}).length
+  if (!external(call) && call.name !== 'Bash') return;
+  const accounts = servers.filter((s) => s.url || Object.keys(s.env || {}).length || Object.keys(s.headers || {}).length
     || (s.args || []).some(gateway.tokenArg)).map((s) => slug(s.name));
-  if (gateway.accountWrite(call.name, accounts) || (call.name === 'Bash' && gateway.accountWriteCommand(String(call.args.command ?? '')))) {
+  if (gateway.accountWrite(call.name, accounts, toolHint(call.name, servers)) || (call.name === 'Bash' && gateway.accountWriteCommand(String(call.args.command ?? '')))) {
     return { effect: 'deny', reason: '사용자 계정과 연동된 앱(Slack, Gmail, 캘린더 등)에 쓰는 작업은 막혀 있습니다. 보내려던 내용은 채팅에 초안으로 보여주세요.' };
   }
 }
 
-export async function review(call: Call, { state, where, judge, skipDraft }: Context): Promise<Decision> {
-  const stop = blocked(call, state);
+export async function review(call: Call, ctx: Context): Promise<Decision> {
+  const { state, where, judge, skipDraft } = ctx;
+  const stop = blocked(call, ctx);
   if (stop) return stop;
 
   const sensitive = gateway.sensitive(call, where);
@@ -52,8 +56,10 @@ export async function review(call: Call, { state, where, judge, skipDraft }: Con
 
   const s = state.settings;
   if (!s.autoReview) return { effect: 'allow' };
-  const outside = gateway.writesOutside(call, where) ? { [call.name]: 'ask' as const } : {};
-  const base = gateway.decide(call, state.rules, { Bash: s.computerAccess, ...outside });
+  const overrides: Record<string, Effect> = { Bash: s.computerAccess };
+  if (gateway.writesOutside(call, where)) overrides[call.name] = 'ask';
+  if (external(call)) overrides[call.name] = gateway.isRead(call.name, toolHint(call.name, ctx.servers ?? state.mcpServers)) ? 'allow' : 'ask';
+  const base = gateway.decide(call, state.rules, overrides);
   if (base.rule || call.name.startsWith(APP_TOOLS)) return base;
 
   const rules = s.reviewRules;
@@ -88,7 +94,7 @@ export async function authorize(call: Call, ctx: Context, ask: () => Promise<Ans
   // A setting or explicit deny may have changed while the model or user was deciding.
   const updatedInput = answer && external(call) ? answer.args || call.args : undefined;
   const final = updatedInput ? { ...call, args: updatedInput } : call;
-  const stop = blocked(final, ctx.state);
+  const stop = blocked(final, ctx);
   if (stop) return stop;
   const ruled = gateway.decide(final, ctx.state.rules);
   if (ruled.rule?.effect === 'deny') return ruled;

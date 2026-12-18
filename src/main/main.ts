@@ -20,9 +20,9 @@ import * as imagegen from './imagegen';
 import * as update from './update';
 import { pendingPrompt, mentionedBots } from './transcript';
 import os from 'node:os';
-import type { SandboxMode, ThreadEvent, ThreadItem } from '@openai/codex-sdk';
+import type { ThreadEvent, ThreadItem } from '@openai/codex-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { APP_TOOLS, UNTRUSTED } from '../shared/types';
+import { APP_TOOLS } from '../shared/types';
 import type {
   ActiveRun, Approval, Attachment, Bot, Conv, Effect, Initiator, LoginStatus, McpServer, Message, ModelInfo,
   Provider, Routine, Rule, RunRecord, Section, Settings, Skill, State, Usage,
@@ -514,6 +514,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const quiet = initiator === 'routine' || initiator === 'event' ? `\n\n(정기 점검입니다. 사용자에게 먼저 알릴 만한 새 소식이나 할 일이 없으면 다른 말 없이 정확히 ${QUIET} 이라고만 답하세요. 있으면 바로 본론부터 알려 주세요.)` : '';
   const text = (tagged.length ? `${pending.text}\n\n(사용자가 ${tagged.map((sv) => `@${sv.name}`).join(', ')} 앱을 지목했어요. 이 앱의 도구(${tagged.map((sv) => `mcp__${mcp.slug(sv.name)}__*`).join(', ')})를 사용하세요.)` : pending.text) + threadNote + quiet;
   const serverIds = [...new Set([...bot.serverIds, ...tagged.map((sv) => sv.id)])];
+  const servers = structuredClone(state.mcpServers.filter((s) => s.enabled && serverIds.includes(s.id)));
   const ws = workspace(bot.id);
   const secrets = readSecrets();
   const secretValues = Object.values(userSecretsFrom(secrets));
@@ -573,9 +574,9 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
 
   // External-app writes come to the user as an editable draft (unless this bot's
   // drafts are off); what the user sends is what the tool gets.
-  const gate = async (call: Call & { id: string }): Promise<GateResult> => {
+  const gate = async (call: Call & { id: string }, toolSignal = signal): Promise<GateResult> => {
     const decision = await authorize({ ...call, botId: bot.id, initiator }, {
-      state, signal,
+      state, servers, signal: toolSignal,
       where: { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() },
       judge: (rules) => agent.judgeRules({ rules, call, env: agentEnv(secrets) }),
       skipDraft: () => {
@@ -587,7 +588,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         }
         return bot.drafts === false;
       },
-    }, () => askApproval(conv, bot, call, signal));
+    }, () => askApproval(conv, bot, call, toolSignal));
     const { effect, updatedInput } = decision;
     if (updatedInput) sent.set(call.id, updatedInput);
     decisions.set(call.id, effect);
@@ -683,7 +684,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       model,
       systemPrompt: systemPrompt(bot, conv),
       env: agentEnv(secrets),
-      mcpServers: mcp.toSdkConfig(state.mcpServers, serverIds, userSecretsFrom(secrets), await oauthTokens(secrets)),
+      mcpServers: mcp.toSdkConfig(servers, serverIds, userSecretsFrom(secrets), await oauthTokens(secrets)),
       signal,
       gate,
       appServer: (agentSdk) => tools.buildServer(agentSdk, toolCtx),
@@ -694,8 +695,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   }
 
   // ChatGPT turn: Codex runs its own shell, file and web tools inside the
-  // sandbox chosen by 컴퓨터 access; it has no MCP apps, so it can't write to
-  // the user's accounts. Its tool items become hidden tool entries (컴퓨터 tab).
+  // sandbox chosen by 컴퓨터 access. Only OCTO CREW tools use the gate below.
   async function codexTurn() {
     if (!state.settings.chatgpt || !chatgptStatus?.loggedIn) throw new Error('설정 › 모델에서 ChatGPT를 연결하세요');
     const inbox = path.join(dataDir(), 'codex-inbox');
@@ -747,33 +747,28 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       if (ev.type === 'item.completed') finishTool(conv, bot, toolMsg, t.out || '', t.failed, initiator, secretValues);
       broadcast();
     };
-    // Codex runs with approvalPolicy 'never', so the gateway can't ask before its
-    // commands: it never gets full access. 항상 허용 writes in the workspace with
-    // the network on; 먼저 묻기 the same without network; a run started by outside
-    // text (webhook, folder, PR) or 허용 안 함 only reads. In every mode commands
-    // can't read keys, browser data or the app's data folder (#105).
-    const access = UNTRUSTED.includes(initiator) ? 'deny' : state.settings.computerAccess;
-    const sandbox = ({ allow: 'workspace-write', ask: 'workspace-write', deny: 'read-only' } as const satisfies Record<Effect, SandboxMode>)[access] || 'read-only';
-    const network = access === 'allow';
+    const permissions = imagegen.commandPermissions(state.settings, initiator, signal);
     // Only the app tools (mcp__octocrew__*) come along; no account-linked apps.
     // Its app-tool calls go through the same check as a Claude turn's.
-    const appTools = await tools.openHttpTurn({
-      ...toolCtx,
-      review: async (name, args) => {
-        const r = await gate({ id: store.id('call'), name: `${APP_TOOLS}${name}`, args });
-        return r.effect === 'allow' ? null : r.reason || '거부됨';
-      },
-    });
+    let appTools: tools.AppTools | undefined;
     try {
+      appTools = await tools.openHttpTurn({
+        ...toolCtx,
+        review: async (name, args) => {
+          const r = await gate({ id: store.id('call'), name: `${APP_TOOLS}${name}`, args }, permissions.signal);
+          return r.effect === 'allow' ? null : r.reason || '거부됨';
+        },
+      });
+      permissions.signal.throwIfAborted();
       session.id = await imagegen.runTurn({
         home: codexHome(), threadId: session.id, prompt: text, images: files, cwd: ws, model: model.slice('openai:'.length),
         instructions: `${systemPrompt(bot, conv)}\n\n(이 실행 환경에서는 octocrew MCP 서버의 도구(ask_user, remember, message_bot 등)만 쓸 수 있고, 사용자 계정과 연동된 앱은 없습니다.)`,
-        sandbox, network, additionalDirectories: conv.kind === 'group' ? conv.botIds.filter((id) => id !== bot.id && findBot(id)).map((id) => workspace(id)) : [],
+        ...permissions, additionalDirectories: conv.kind === 'group' ? conv.botIds.filter((id) => id !== bot.id && findBot(id)).map((id) => workspace(id)) : [],
         denyRead: gateway.secretPaths(os.homedir(), dataDir()),
-        appTools, signal, on,
+        appTools, on,
       });
     } finally {
-      appTools.close();
+      appTools?.close();
       for (const f of files) fs.rmSync(f, { force: true });
     }
   }
@@ -1442,7 +1437,7 @@ const actions = {
     if (clean.computerAccess && !['allow', 'ask', 'deny'].includes(clean.computerAccess)) delete clean.computerAccess;
     const risky = [
       clean.blockAccountWrites === false && cur.blockAccountWrites !== false ? '계정과 연동된 앱(Slack, Gmail 등)에 쓰기 허용' : '',
-      clean.autoReview === false && cur.autoReview ? '자동 검토 끄기 (모든 작업을 묻지 않고 실행)' : '',
+      clean.autoReview === false && cur.autoReview ? '자동 검토 끄기 (기본 보호 항목 외에는 묻지 않고 실행)' : '',
       clean.computerAccess === 'allow' && cur.computerAccess !== 'allow' ? 'Bot이 이 Mac에서 명령을 묻지 않고 실행' : '',
     ].filter(Boolean);
     if (risky.length) {
@@ -1453,6 +1448,7 @@ const actions = {
       if (response !== 0) for (const k of ['blockAccountWrites', 'autoReview', 'computerAccess'] as const) delete clean[k];
     }
     Object.assign(state.settings, clean);
+    if (clean.blockAccountWrites || clean.computerAccess === 'ask' || clean.computerAccess === 'deny') imagegen.revokeNetwork();
     if (clean.updateCheck) void checkAppUpdate();
     if (clean.theme) nativeTheme.themeSource = clean.theme; // native menus, scrollbars, dialogs
   },
@@ -1643,7 +1639,7 @@ const actions = {
     const parsed = JSON.parse(text);
     const servers = serverList((parsed.mcpServers || parsed) as Record<string, ServerInput>);
     const run = await confirmRun(servers, '', true);
-    for (const cfg of servers) addServer(cfg, 'user', run || !needsOk(cfg));
+    for (const cfg of servers) addServer(cfg, 'import', run || !needsOk(cfg));
     syncMcp();
     return true;
   },

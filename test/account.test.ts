@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import * as gateway from '../src/main/gateway';
+import * as mcp from '../src/main/mcp';
+import { commandPermissions, revokeNetwork } from '../src/main/imagegen';
+import { defaultState } from '../src/main/store';
+import { authorize } from '../src/main/review';
+import type { McpServer } from '../src/shared/types';
+
+test('account protection covers Git remote writes with global options and wrappers', () => {
+  for (const command of ['git push', '/usr/bin/git -C "my repo" push --tags', 'git -c color.ui=false push origin main',
+    'git --git-dir=.git --work-tree=. push', 'git send-pack origin', 'git send-email patch', 'git lfs push origin main',
+    'git-lfs push origin main', 'env LANG=C git push', 'sh -lc "git push"', 'git status && git push', 'git -Crepo push']) {
+    assert.equal(gateway.accountWriteCommand(command), true, command);
+  }
+  for (const command of ['git status', 'git remote -v', 'git -C repo log', 'git log --grep push', 'git branch push', 'echo "git push"']) {
+    assert.equal(gateway.accountWriteCommand(command), false, command);
+  }
+});
+
+test('Codex shell networking requires both permissions and a trusted initiator', () => {
+  const { settings } = defaultState();
+  const controller = new AbortController();
+  for (const computerAccess of ['allow', 'ask', 'deny'] as const) {
+    for (const blockAccountWrites of [true, false]) {
+      for (const initiator of ['event', 'event-bot', 'user', 'routine', 'bot', 'routine-bot'] as const) {
+        const { sandbox, network } = commandPermissions({ ...settings, computerAccess, blockAccountWrites }, initiator, controller.signal);
+        const outside = initiator.startsWith('event');
+        assert.equal(network, !outside && computerAccess === 'allow' && !blockAccountWrites);
+        assert.equal(sandbox, outside || computerAccess === 'deny' ? 'read-only' : 'workspace-write');
+      }
+    }
+  }
+});
+
+test('revoking network access stops only connected turns, including their pending approvals', () => {
+  const { settings } = defaultState();
+  const controller = new AbortController();
+  settings.computerAccess = 'allow';
+  settings.blockAccountWrites = false;
+  const allowed = () => commandPermissions(settings, 'user', controller.signal);
+  const a = allowed(), b = allowed(), offline = commandPermissions(settings, 'event', controller.signal);
+  revokeNetwork();
+  assert.ok(a.signal.aborted && b.signal.aborted);
+  assert.equal(offline.signal.aborted, false);
+  const next = allowed();
+  assert.equal(next.signal.aborted, false);
+  controller.abort();
+  assert.ok(next.signal.aborted);
+});
+
+test('read-only hints never override explicit writes or a claude.ai tool name', () => {
+  assert.equal(gateway.accountWrite('mcp__mail__get_messages', ['mail'], false), true);
+  assert.equal(gateway.accountWrite('mcp__mail__summarize_messages', ['mail'], true), false);
+  assert.equal(gateway.accountWrite('mcp__mail__send_message', ['mail'], true), true);
+  assert.equal(gateway.accountWrite('mcp__claude_ai_mail__unknown', [], true), true);
+  assert.equal(gateway.accountWrite('mcp__mail__getOrCreate', ['mail']), true);
+});
+
+test('only a user-configured known HTTPS provider can label an ambiguous tool read-only', () => {
+  const server: McpServer = { id: 's', enabled: true, name: 'mail', source: 'user', url: 'https://mcp.slack.com/mcp' };
+  assert.equal(mcp.trustedHints(server), true);
+  assert.equal(mcp.trustedHints({ ...server, source: 'plugin' }), false);
+  assert.equal(mcp.trustedHints({ ...server, url: 'http://mcp.slack.com/mcp' }), false);
+  assert.equal(mcp.trustedHints({ ...server, url: 'https://example.org/mcp' }), false);
+  assert.equal(mcp.trustedHints({ ...server, name: 'claude_ai_slack' }), false);
+});
+
+test('a real probe keeps writes private to the gate and cannot lend an allow to a different server', async (t) => {
+  const script = `
+    const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
+    const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
+    const server = new McpServer({name:'fixture', version:'1'});
+    for (const [name, annotations] of Object.entries({
+      get_messages:{readOnlyHint:false}, list_users:{destructiveHint:true, readOnlyHint:true}, unknown:{readOnlyHint:true}, lookup:{}
+    })) server.registerTool(name, {annotations}, async () => ({content:[]}));
+    server.connect(new StdioServerTransport());
+  `;
+  const state = defaultState();
+  const server: McpServer = { id: 'mail1', name: 'mail', source: 'user', command: process.execPath, args: ['-e', script], env: { TEST: 'demo' }, enabled: true };
+  state.mcpServers = [server];
+  const sync = () => mcp.sync(state.mcpServers, {}, {}, () => {});
+  t.after(() => mcp.sync([], {}, {}, () => {}));
+  await sync();
+  const status = mcp.status()[server.id];
+  assert.equal(status.status, 'connected', status.error);
+  assert.deepEqual(Object.keys(status).sort(), ['error', 'status', 'tools']);
+  assert.ok(status.tools.includes('get_messages'));
+  const never = (): never => assert.fail('should not prompt');
+  const gate = async (name: string) => (await authorize({ name: 'mcp__mail__' + name, args: {} }, { state, judge: never }, never)).effect;
+  assert.equal(await gate('get_messages'), 'deny');
+  assert.equal(await gate('list_users'), 'deny');
+  assert.equal(await gate('unknown'), 'deny');
+  assert.equal(await gate('lookup'), 'allow');
+  state.mcpServers.push({ ...server, id: 'mail2' });
+  assert.equal(await gate('get_messages'), 'deny');
+  state.mcpServers = [];
+  await sync();
+  assert.equal(mcp.status()[server.id], undefined);
+});
+
+test('ambiguous server names cannot be mounted as app tools or shadow other servers', () => {
+  const server: McpServer = { id: '1', name: 'octocrew__other', enabled: true, source: 'user', url: 'https://example.org' };
+  for (const name of ['octocrew', 'octocrew__other', 'mail__secondary', '__proto__']) {
+    assert.throws(() => mcp.toSdkConfig([{ ...server, name }], ['1'], {}), name);
+  }
+  assert.throws(() => mcp.toSdkConfig([{ ...server, name: 'my app' }, { ...server, id: '2', name: 'my_app' }], ['1', '2'], {}));
+});
+
+test('a connected server stays subject to the block until its turn ends', async () => {
+  const state = defaultState();
+  const server: McpServer = { id: 'mail', name: 'mail', source: 'user', url: 'https://example.org', enabled: true };
+  const unused = (): never => assert.fail('expected a hard denial');
+  const ctx = { state, servers: [server], judge: unused, skipDraft: () => true };
+  const result = await authorize({ name: 'mcp__mail__send_message', args: {} }, ctx, unused);
+  assert.equal(result.effect, 'deny');
+});
