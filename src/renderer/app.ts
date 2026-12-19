@@ -8,7 +8,7 @@ import { memorySection, openMemoryImport } from './memory';
 import {
   h, fill, $, act, icon, avatar, avatarSvg, userAvatar, editing, toast, dialog, openModal, closeModal, modalOpen,
   toggle, popover, relativeDay, shapeOf, shapeMask, SHAPE_COUNT, CREW_COLORS, modelName, modelOptions, setAvatarState,
-  type Child, type MenuItem,
+  outcomeLabel, type Child, type MenuItem,
 } from './ui';
 import { applyPatch } from '../shared/state-patch';
 import { searchMessages } from '../shared/search';
@@ -298,16 +298,21 @@ function sentLine(m: Message): HTMLElement {
   const parts = appOf(m.name || '') || ['', '', ''];
   const a = (m.args || {}) as Record<string, unknown>;
   const gist = String(a.text || a.message || a.body || a.content || a.title || a.subject || a.summary || '').replace(/\s+/g, ' ').slice(0, 80);
-  if (m.content.startsWith('Error')) return h('div', { class: 'sent-line danger' }, `${appLabel(parts[1])}에 보내지 못했어요`);
-  return h('div', { class: 'sent-line' }, icon('check', 14), m.content ? `${appLabel(parts[1])}(으)로 보냄${gist ? ` — “${gist}”` : ''}` : '보내는 중…');
+  if (m.outcome === 'error' || (!m.outcome && m.content.startsWith('Error'))) return h('div', { class: 'sent-line danger' }, `${appLabel(parts[1])}에 보내지 못했어요`);
+  if (!m.outcome && !m.content) return h('div', { class: 'sent-line' }, '보내는 중…');
+  return h('div', { class: 'sent-line' }, icon('check', 14), `${appLabel(parts[1])}(으)로 보냄${gist ? ` — “${gist}”` : ''}`);
 }
 
 function toolItem(c: Conv, m: Message): HTMLElement | null {
+  if (m.outcome === 'interrupted' || m.outcome === 'unknown') {
+    return h('div', { class: 'sent-line' }, shortTool(m.name || ''), outcomeLabel[m.outcome]);
+  }
+  if (m.effect === 'deny') return null;
   const { card } = m;
   if (card?.type === 'question') return questionCard(c, { ...m, card });
   if (card?.type === 'skill') return skillCard(c, { ...m, card });
   if (card?.type === 'meeting') return meetingCard(c, { ...m, card });
-  if (m.sent && m.effect !== 'deny') return sentLine(m);
+  if (m.sent) return sentLine(m);
   return teamLine(m);
 }
 
@@ -1087,7 +1092,7 @@ function computerTab(c: Conv, bot: Bot): Child[] {
   const running = isRunning(c.id);
   const lastTool = c.messages.findLast((m) => m.role === 'tool' && m.botId === bot.id);
   const screen = running && lastTool
-    ? h('div', { class: 'screen' }, h('pre', {}, `$ ${stepLabel(lastTool)}\n\n${(lastTool.content || '실행 중…').slice(-1500)}`))
+    ? h('div', { class: 'screen' }, h('pre', {}, `$ ${stepLabel(lastTool)}\n\n${lastTool.content.slice(-1500) || (lastTool.outcome ? outcomeLabel[lastTool.outcome] : '실행 중…')}`))
     : h('div', { class: 'screen' }, h('div', { class: 'zz' }, 'z z'), h('span', { class: 'avatar', html: avatarSvg(0, '#8e8e8e', 34, { sleeping: true }) }), h('div', { style: 'font-weight:500;font-size:14px' }, '컴퓨터가 잠들어 있어요'));
   const mine = S.audit.filter((a) => a.botId === bot.id);
   // A sub-agent's steps nest under the Task call that started it; while it
@@ -1101,7 +1106,7 @@ function computerTab(c: Conv, bot: Bot): Child[] {
   const entry = (a: AuditEntry): HTMLElement => {
     const steps = (a.callId && kids.get(a.callId)) || [];
     return h('details', {},
-      h('summary', { class: 'row small' }, h('span', { class: `badge ${a.outcome}` }, a.outcome), h('span', { class: 'grow ellipsis' }, stepLabel({ name: a.tool, args: a.args } as Message)),
+      h('summary', { class: 'row small' }, h('span', { class: `badge ${a.outcome}` }, outcomeLabel[a.outcome]), h('span', { class: 'grow ellipsis' }, stepLabel({ name: a.tool, args: a.args } as Message)),
         steps.length ? h('span', { class: 'muted' }, `하위 에이전트 · ${steps.length}단계`) : null, h('span', { class: 'muted' }, time(a.ts))),
       steps.length ? h('div', { class: 'list activity sub' }, steps.map(entry)) : null,
       h('pre', {}, a.output));

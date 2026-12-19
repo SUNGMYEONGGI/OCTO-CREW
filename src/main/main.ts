@@ -383,27 +383,6 @@ function agentEnv(secrets: SecretStore): NodeJS.ProcessEnv {
   return providers.env(process.env, provider, providerKey(secrets, provider?.id), Object.keys(userSecretsFrom(secrets)));
 }
 
-// Records one finished tool call: transcript entry content, cards and audit row.
-function finishTool(conv: Conv, bot: Bot, toolMsg: Message, output: string, isError: boolean, initiator: Initiator, secretValues: string[]): void {
-  const name = toolMsg.name || '';
-  const args = (toolMsg.args || {}) as Record<string, string>;
-  toolMsg.content = gateway.maskSecrets(output, secretValues);
-  if (isError && toolMsg.effect !== 'deny' && !toolMsg.content.startsWith('Error:')) toolMsg.content = `Error: ${toolMsg.content}`;
-  const short = (name.startsWith(APP_TOOLS) ? name.slice(APP_TOOLS.length) : name);
-  if (!isError && short === 'ask_user') toolMsg.card = { type: 'question', question: args.question, options: (toolMsg.args?.options as string[]) || [] };
-  if (!isError && short === 'request_meeting_approval') toolMsg.card = { ...args, type: 'meeting', title: args.title };
-  if (!isError && short === 'propose_skill') toolMsg.card = { type: 'skill', name: args.name, description: args.description, body: args.body };
-  state.audit.push({
-    id: store.id('aud'), ts: Date.now(), botId: bot.id, convId: conv.id, tool: name, initiator,
-    args: JSON.parse(gateway.maskSecrets(JSON.stringify(toolMsg.args), secretValues)),
-    effect: toolMsg.effect || 'allow', outcome: toolMsg.effect === 'deny' ? 'refused' : isError ? 'error' : 'ok',
-    output: toolMsg.content.slice(0, 4000),
-    ...(toolMsg.toolCallId ? { callId: toolMsg.toolCallId } : {}), ...(toolMsg.parent ? { parent: toolMsg.parent } : {}),
-  });
-  sync.edit(conv, toolMsg);
-  if (state.audit.length > 1000) state.audit.splice(0, state.audit.length - 1000);
-}
-
 const promptOpts = () => ({ bots: state.bots, userName: state.settings.userName, skills: state.skills });
 
 // A new session gets the whole chat. Past COMPACT_CHARS, everything but the
@@ -548,18 +527,47 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       judge: (rules) => runChild(toolSignal, (abortController) => agent.judgeRules({ rules, call, env: agentEnv(secrets), abortController })),
       skipDraft: () => (initiator === 'user' && useMeetingReply(bot.id, conv.id, call, servers)) || bot.drafts === false,
     }, () => askApproval(conv, bot, call, toolSignal));
+    if (toolSignal.aborted) return { effect: 'deny' };
     if (state.rules.length !== before) sync.change();
     const { effect, updatedInput } = decision;
     if (updatedInput) sent.set(call.id, updatedInput);
     decisions.set(call.id, effect);
     const msg = toolMsgs.get(call.id);
-    if (msg) {
+    if (msg && !msg.outcome) {
       Object.assign(msg, { effect }, sent.has(call.id) ? { args: sent.get(call.id), sent: true } : {});
-      sync.edit(conv, msg);
+      if (!msg.parent) sync.edit(conv, msg);
     }
     const edited = updatedInput && JSON.stringify(updatedInput) !== JSON.stringify(call.args);
     const note = edited ? `사용자가 초안을 고쳐서 보냈습니다. 실제로 보낸 내용: ${JSON.stringify(updatedInput)}` : undefined;
     return { effect, updatedInput, note, reason: effect === 'deny' ? decision.reason || '사용자 또는 자동 검토 규칙이 거부했습니다' : undefined };
+  };
+
+  // No result is different from a successful call that returned an empty string.
+  const finishTool = (msg: Message, output?: string, error = false) => {
+    if (msg.outcome) return;
+    const name = msg.name || '';
+    const args = (msg.args || {}) as Record<string, string>;
+    const missing = output === undefined;
+    if (msg.effect === 'deny') msg.outcome = 'refused';
+    else if (missing) msg.outcome = sender.signal.aborted ? 'interrupted' : 'unknown';
+    else msg.outcome = error ? 'error' : 'ok';
+    msg.content = gateway.maskSecrets(output, secretValues);
+    if (msg.outcome === 'error' && !msg.content.startsWith('Error:')) msg.content = `Error: ${msg.content}`;
+    if (msg.outcome === 'ok') {
+      const short = name.startsWith(APP_TOOLS) ? name.slice(APP_TOOLS.length) : name;
+      if (short === 'ask_user') msg.card = { type: 'question', question: args.question, options: (msg.args?.options as string[]) || [] };
+      if (short === 'request_meeting_approval') msg.card = { ...args, type: 'meeting', title: args.title };
+      if (short === 'propose_skill') msg.card = { type: 'skill', name: args.name, description: args.description, body: args.body };
+    }
+    state.audit.push({
+      id: store.id('aud'), ts: Date.now(), botId: bot.id, convId: conv.id, tool: name, initiator,
+      args: missing ? {} : gateway.maskArgs(args, secretValues),
+      effect: msg.effect ?? (missing ? undefined : 'allow'), outcome: msg.outcome, output: msg.content.slice(0, 4000),
+      callId: msg.toolCallId, ...(msg.parent ? { parent: msg.parent } : {}),
+    });
+    if (state.audit.length > 1000) state.audit.splice(0, state.audit.length - 1000);
+    if (msg.parent) sync.change();
+    else sync.edit(conv, msg);
   };
 
   // The SDK streams deltas, then sends one snapshot per content block; both are
@@ -574,24 +582,27 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   // the audit log, nested under the Task call (컴퓨터 tab).
   const subs = new Set<string>(); // Task calls whose sub-agent is working
   const countSubs = () => { const a = runtime.active[conv.id]; if (a?.botId === bot.id) { a.subagents = subs.size; sync.refresh(); } };
-  const onSubagent = (m: SDKMessage, parent: string) => {
-    if (!subs.has(parent) && !toolMsgs.get(parent)?.content) { subs.add(parent); countSubs(); }
-    if (m.type === 'assistant') {
-      for (const b of m.message.content) {
-        if (b.type !== 'tool_use') continue;
-        toolMsgs.set(b.id, { id: store.id('msg'), role: 'tool', botId: bot.id, toolCallId: b.id, name: b.name, args: (b.input || {}) as Record<string, unknown>, content: '', ts: Date.now(), effect: decisions.get(b.id), parent });
-      }
+  const onMessage = (m: SDKMessage) => {
+    if (signal.aborted || ('isReplay' in m && m.isReplay)) return;
+    const parent = 'parent_tool_use_id' in m && m.parent_tool_use_id;
+    if (parent && !subs.has(parent) && !toolMsgs.get(parent)?.outcome) { subs.add(parent); countSubs(); }
+    if (m.type === 'system' && m.subtype === 'permission_denied') {
+      decisions.set(m.tool_use_id, 'deny');
+      const msg = toolMsgs.get(m.tool_use_id);
+      if (msg && !msg.outcome) msg.effect = 'deny';
     }
     if (m.type === 'user' && Array.isArray(m.message?.content)) {
+      const result = m.tool_use_result;
+      if (result && typeof result === 'object' && 'detachedToolCall' in result && result.detachedToolCall) return;
       for (const b of m.message.content) {
         if (typeof b === 'string' || b.type !== 'tool_result') continue;
-        const toolMsg = toolMsgs.get(b.tool_use_id);
-        if (toolMsg) finishTool(conv, bot, toolMsg, agent.resultText(b.content), Boolean(b.is_error), initiator, secretValues);
+        const msg = toolMsgs.get(b.tool_use_id);
+        if (msg) finishTool(msg, agent.resultText(b.content), Boolean(b.is_error));
+        if (subs.delete(b.tool_use_id)) countSubs();
       }
+      return;
     }
-  };
-  const onMessage = (m: SDKMessage) => {
-    if ('parent_tool_use_id' in m && m.parent_tool_use_id) return onSubagent(m, m.parent_tool_use_id);
+    if (parent && m.type !== 'assistant') return;
     if (m.type === 'system' && m.subtype === 'init') session.id = m.session_id;
     if (m.type === 'stream_event') {
       const ev = m.event;
@@ -601,30 +612,25 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       }
     }
     if (m.type === 'assistant') {
-      const msg = entryFor(m.message.id);
-      sync.edit(conv, msg);
       const blocks = m.message.content;
-      const text = blocks.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n\n');
-      if (text && !msg.content.includes(text)) msg.content += (msg.content ? '\n\n' : '') + text;
-      const uses = blocks.flatMap((b) => (b.type === 'tool_use' ? [b] : []));
-      if (uses.length) setPhase('working');
-      for (const b of uses) {
+      const msg = parent ? null : entryFor(m.message.id);
+      if (msg) {
+        const text = blocks.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n\n');
+        if (text && !msg.content.includes(text)) msg.content += (msg.content ? '\n\n' : '') + text;
+        sync.edit(conv, msg);
+        touch(conv);
+      }
+      for (const b of blocks) {
+        if (b.type !== 'tool_use' || toolMsgs.has(b.id)) continue;
         const input = (b.input || {}) as Record<string, unknown>;
-        (msg.toolCalls ||= []).push({ id: b.id, name: b.name, args: input });
-        const toolMsg: Message = { id: store.id('msg'), role: 'tool', botId: bot.id, toolCallId: b.id, name: b.name, args: sent.get(b.id) || input, content: '', ts: Date.now(), effect: decisions.get(b.id), ...(sent.has(b.id) ? { sent: true } : {}), ...tag };
+        const toolMsg: Message = { id: store.id('msg'), role: 'tool', botId: bot.id, toolCallId: b.id, name: b.name, args: sent.get(b.id) || input, content: '', ts: Date.now(), effect: decisions.get(b.id), ...(sent.has(b.id) ? { sent: true } : {}), ...(parent ? { parent } : tag) };
         toolMsgs.set(b.id, toolMsg);
-        conv.messages.push(toolMsg);
+        if (msg) {
+          setPhase('working');
+          (msg.toolCalls ||= []).push({ id: b.id, name: b.name, args: input });
+          conv.messages.push(toolMsg);
+        }
       }
-      touch(conv);
-    }
-    if (m.type === 'user' && Array.isArray(m.message?.content)) {
-      for (const b of m.message.content) {
-        if (typeof b === 'string' || b.type !== 'tool_result') continue;
-        const toolMsg = toolMsgs.get(b.tool_use_id);
-        if (toolMsg) finishTool(conv, bot, toolMsg, agent.resultText(b.content), Boolean(b.is_error), initiator, secretValues);
-        if (subs.delete(b.tool_use_id)) countSubs();
-      }
-      sync.change();
     }
     if (m.type === 'result') {
       session.id = m.session_id;
@@ -635,11 +641,17 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     }
   };
 
+  let unconfirmed = false;
   try {
     if (engine === 'codex') await codexTurn();
     else await claudeTurn();
   } catch (err) {
     failure = err instanceof Error ? err.message : String(err);
+  } finally {
+    for (const msg of toolMsgs.values()) {
+      if (!msg.outcome) finishTool(msg);
+      if (msg.outcome === 'unknown' || msg.outcome === 'interrupted') unconfirmed = true;
+    }
   }
 
   async function claudeTurn() {
@@ -677,7 +689,6 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       fs.writeFileSync(file, Buffer.from(img.data, 'base64'));
       return file;
     });
-    const items = new Map<string, Message>(); // Codex item id -> transcript entry
     const asTool = (it: ThreadItem): { name: string; args: Record<string, unknown>; out: string; failed: boolean } | null => {
       switch (it.type) {
         case 'command_execution': return { name: 'Bash', args: { command: it.command }, out: it.aggregated_output, failed: it.status === 'failed' || (it.exit_code ?? 0) !== 0 };
@@ -688,6 +699,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       }
     };
     const on = (ev: ThreadEvent) => {
+      if (sender.signal.aborted) return;
       if (ev.type === 'turn.started') setPhase('thinking');
       if (ev.type === 'turn.failed') failure = ev.error.message;
       if (ev.type === 'error') failure = ev.message;
@@ -697,8 +709,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       if (!('item' in ev)) return;
       const it = ev.item;
       if (it.type === 'agent_message') {
-        let msg = items.get(it.id);
-        if (!msg) items.set(it.id, (msg = newAssistant()));
+        const msg = entryFor(it.id);
         if (it.text.startsWith(msg.content) && it.text.length > msg.content.length) {
           sync.stream(conv.id, msg, it.text.slice(msg.content.length));
         } else if (it.text !== msg.content) {
@@ -711,15 +722,18 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       const t = asTool(it);
       if (!t) return;
       setPhase('working');
-      let toolMsg = items.get(it.id);
+      let toolMsg = toolMsgs.get(it.id);
+      if (toolMsg?.outcome) return;
       if (!toolMsg) {
-        toolMsg = { id: store.id('msg'), role: 'tool', botId: bot.id, toolCallId: it.id, name: t.name, args: t.args, content: '', ts: Date.now(), effect: 'allow', ...tag } as Message;
-        items.set(it.id, toolMsg);
+        toolMsg = { id: store.id('msg'), role: 'tool', botId: bot.id, toolCallId: it.id, name: t.name, args: t.args, content: '', ts: Date.now(), ...tag };
+        toolMsgs.set(it.id, toolMsg);
         conv.messages.push(toolMsg);
       }
-      if (ev.type === 'item.completed') {
-        if (it.type === 'mcp_tool_call' && tools.deniedByApp(it)) toolMsg.effect = 'deny';
-        finishTool(conv, bot, toolMsg, t.out || '', t.failed || toolMsg.effect === 'deny', initiator, secretValues);
+      // The CLI can close outstanding items with their last in_progress snapshot.
+      const status: string | undefined = 'status' in it ? it.status : undefined;
+      if (ev.type === 'item.completed' && status !== 'in_progress') {
+        toolMsg.effect = status === 'declined' || (it.type === 'mcp_tool_call' && tools.deniedByApp(it)) ? 'deny' : 'allow';
+        finishTool(toolMsg, t.out, t.failed);
       }
       sync.change();
     };
@@ -763,7 +777,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const seen = conv.messages.findIndex((m) => m.id === seenId);
   session.cursor = seenId && seen >= 0 ? seen + 1 : seenId ? conv.messages.length : 0;
   // A model that couldn't run never read the prompt: the retry sends it again.
-  const down = Boolean(failed && agent.modelDown(failed));
+  // Do not automatically repeat a write whose result never arrived.
+  const down = Boolean(failed && !unconfirmed && agent.modelDown(failed));
   if (down && session.engine === (model.startsWith('openai:') ? 'codex' : 'claude')) session.cursor = Math.min(cursorBefore, session.cursor);
   conv.sessions[bot.id] = session;
   if (failed) {
@@ -776,7 +791,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   }
   touch(conv);
   sync.change();
-  return !failed;
+  return !failed && !unconfirmed;
 }
 
 function notify(bot: Bot, body: string | undefined): void {

@@ -1,6 +1,10 @@
 // DOM helpers, icons and bot avatars shared by every view.
 import type { Actions } from '../main/main';
-import type { Bot, ModelInfo } from '../shared/types';
+import type { AuditEntry, Bot, ModelInfo } from '../shared/types';
+
+export const outcomeLabel: Record<AuditEntry['outcome'], string> = {
+  ok: '완료', refused: '거부됨', error: '오류', interrupted: '응답 중단 · 결과 미확인', unknown: '결과 미확인',
+};
 
 // The app's own markup (index.html) always has these nodes.
 export const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => document.querySelector(sel) as T;

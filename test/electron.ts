@@ -68,6 +68,15 @@ async function smoke() {
     assert.deepEqual(actual, [name, name, reply]);
   }
 
+  async function expectPage(expression: string, message: string) {
+    const deadline = Date.now() + 5_000;
+    while (!await page.executeJavaScript(expression)) {
+      assert.deepEqual(errors, []);
+      assert.ok(Date.now() < deadline, message);
+      await delay(25);
+    }
+  }
+
   await win.loadFile(path.join(out, 'renderer/index.html'));
   await expectView('Demo');
   await page.executeJavaScript(`(() => {
@@ -87,12 +96,8 @@ async function smoke() {
   for (const busy of [true, false]) {
     view.runtime.running = busy ? [chat.id] : [];
     sync.refresh();
-    const until = Date.now() + 5_000;
-    while (!await page.executeJavaScript(`[...document.querySelectorAll('#panel button')].find(b => b.innerText === '지금 실행')?.disabled === ${busy}`)) {
-      assert.deepEqual(errors, []);
-      assert.ok(Date.now() < until, `Expected routine button disabled=${busy}`);
-      await delay(25);
-    }
+    await expectPage(`[...document.querySelectorAll('#panel button')].find(b => b.innerText === '지금 실행')?.disabled === ${busy}`,
+      `Expected routine button disabled=${busy}`);
   }
   const reply: Message = { id: 'reply', role: 'assistant', botId: state.bots[0].id, content: '작업', ts: Date.now() };
   chat.messages.push(reply);
@@ -114,15 +119,21 @@ async function smoke() {
   // Exercise the lazy diagram bundle and math renderer under the app's CSP, offline.
   reply.content = '$x^2$\n\n```mermaid\nflowchart LR\n A[Start] --> B[Finish]\n```';
   sync.edit(chat, reply);
-  const deadline = Date.now() + 5_000;
-  while (!await page.executeJavaScript(`(() => {
+  await expectPage(`(() => {
     const bubble = document.querySelector('#chat [data-msg="reply"]');
     return !!bubble?.querySelector('.katex math') && bubble.querySelector('.diagram svg')?.textContent.includes('Finish');
-  })()`)) {
-    assert.deepEqual(errors, []);
-    assert.ok(Date.now() < deadline, 'Expected a typeset equation and a Mermaid SVG');
-    await delay(25);
-  }
+  })()`, 'Expected a typeset equation and a Mermaid SVG');
+  const draft: Message = { id: 'draft', role: 'tool', botId: chat.botIds[0], name: 'mcp__Mail__send', sent: true, ts: Date.now(), content: '', outcome: 'unknown' };
+  chat.messages.push(draft, { ...draft, id: 'sent', outcome: 'ok' });
+  state.audit.push({ id: 'audit', ts: draft.ts, botId: chat.botIds[0], convId: chat.id, tool: 'Read',
+    initiator: 'user', args: {}, effect: 'allow', outcome: 'interrupted', output: '' });
+  sync.change();
+  await expectPage(`(() => {
+    const lines = [...document.querySelectorAll('#chat .sent-line')];
+    return lines.length === 2 && lines[0].innerText.includes('결과 미확인') && lines[1].innerText.includes('보냄');
+  })()`, 'Expected distinct statuses for unconfirmed and successful empty replies');
+  await page.executeJavaScript(`[...document.querySelectorAll('#panel .tab')].find(b => b.innerText === '컴퓨터').click()`);
+  await expectPage(`document.querySelector('#panel .badge.interrupted')?.innerText.includes('중단')`, 'Expected interrupted audit entry');
   assert.deepEqual(errors, []);
   assert.ok(sync.flush());
   assert.deepEqual(store.load(file), state);

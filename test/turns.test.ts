@@ -10,6 +10,8 @@ import { transformSync } from 'esbuild';
 import type { Actions } from '../src/main/main';
 import type { StateSync } from '../src/main/state-sync';
 import type { TurnOptions } from '../src/main/agent';
+import type { CodexTurn } from '../src/main/imagegen';
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Broadcast, Routine, State } from '../src/shared/types';
 
 // Exercise the main process before app.whenReady, with no login shell, account or keychain.
@@ -21,6 +23,7 @@ const load = compileFunction(transformSync(source, { loader: 'ts', format: 'cjs'
 
 function setup(t: TestContext, sdk: {
   claude?: (turn: TurnOptions) => void | Promise<void>;
+  codex?: (turn: CodexTurn) => Promise<string | null>;
   summarize?: typeof import('../src/main/agent').summarize;
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-turn-'));
@@ -35,6 +38,8 @@ function setup(t: TestContext, sdk: {
     electron: { app, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail } },
     'node:child_process': { execFileSync: () => '', execFile: assert.fail },
     './rename': { LEGACY_NAMES: [], moveWorkspaces() {}, recoverSessions() {} },
+    './tools': { ...local('./tools'), openHttpTurn: async () => ({ close() {} }) },
+    './imagegen': { ...local('./imagegen'), status: async () => ({ loggedIn: true }), models: () => [], runTurn: sdk.codex ?? assert.fail },
     './agent': {
       ...local('./agent'), summarize: sdk.summarize ?? assert.fail,
       runTurn: async (o: TurnOptions) => { calls.push(o); await sdk.claude?.(o); },
@@ -73,7 +78,7 @@ test('manual routine rejects a second start without adding messages or disabling
 
 test('fresh sessions replay own answers in order while a resumed session only gets new input', async (t) => {
   const { actions, state, chat, bot, calls } = setup(t, { claude: ({ onMessage }) => {
-    onMessage({ type: 'system', subtype: 'init', session_id: 'session' } as Parameters<typeof onMessage>[0]);
+    onMessage({ type: 'system', subtype: 'init', session_id: 'session' } as SDKMessage);
   } });
   state.mcpServers.push({ id: 'app', name: 'Mail', command: 'mock', source: 'user', enabled: true });
   chat.messages.push(
@@ -131,7 +136,7 @@ test('quoted thread text, attachments and skills do not add MCP servers to a res
 
 test('a team shares the original app selection, not an app named by its first responder', async (t) => {
   const { actions, state, bot, chat, calls } = setup(t, { claude: ({ onMessage }) => {
-    onMessage({ type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: 'see @Files' }] } } as Parameters<typeof onMessage>[0]);
+    onMessage({ type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: 'see @Files' }] } } as SDKMessage);
   } });
   state.mcpServers.push(...['Mail', 'MailPro', 'Files'].map(name => ({ id: name, name, command: 'mock', enabled: true, source: 'user' })));
   state.bots.push({ ...bot, id: 'two', name: 'Second' });
@@ -141,4 +146,125 @@ test('a team shares the original app selection, not an app named by its first re
   await setImmediate();
   assert.deepEqual(calls.map(c => Object.keys(c.mcpServers)), [['MailPro'], ['MailPro']]);
   assert.match(calls[1].prompt, /\[Octo\]: see @Files/);
+});
+
+function use({ onMessage }: TurnOptions, id: string, name: string, parent?: string) {
+  const block = { type: 'tool_use', id, name, input: { text: 'draft' } };
+  onMessage({ type: 'assistant', parent_tool_use_id: parent ?? null, message: { id: 'msg-' + id, content: [block] } } as SDKMessage);
+}
+
+function result({ onMessage }: TurnOptions, id: string, content: string, error = false, parent?: string) {
+  const block = { type: 'tool_result', tool_use_id: id, content, is_error: error };
+  onMessage({ type: 'user', parent_tool_use_id: parent ?? null, message: { role: 'user', content: [block] } } as SDKMessage);
+}
+
+test('a stopped tool and subagent are recorded once without turning empty successes into interruptions', async (t) => {
+  const { actions, state, chat } = setup(t, { claude: turn => {
+    use(turn, 'empty', 'Read');
+    result(turn, 'empty', '');
+    use(turn, 'empty', 'Read');
+    result(turn, 'empty', 'duplicate');
+    use(turn, 'task', 'Task');
+    use(turn, 'failed', 'Read', 'task');
+    result(turn, 'failed', 'missing', true, 'task');
+    use(turn, 'child', 'Edit', 'task');
+    use(turn, 'question', 'mcp__octocrew__ask_user');
+    actions.stop(chat.id);
+  } });
+  actions.send(chat.id, 'start');
+  await setImmediate();
+  assert.deepEqual(state.audit.map(a => [a.callId, a.outcome, a.parent]), [
+    ['empty', 'ok', undefined], ['failed', 'error', 'task'], ['task', 'interrupted', undefined],
+    ['child', 'interrupted', 'task'], ['question', 'interrupted', undefined],
+  ]);
+  assert.equal(state.audit[0].output, '');
+  assert.deepEqual(state.audit.at(-1)?.args, {});
+  assert.equal(chat.messages.filter(m => m.role === 'tool').length, 3);
+  assert.equal(chat.messages.some(m => m.card), false);
+  assert.equal(chat.messages.at(-1)?.error, '중지됨');
+});
+
+test('an unconfirmed external action blocks automatic fallback after stream loss', async (t) => {
+  const { actions, state, chat, bot, calls } = setup(t, { claude: turn => {
+    use(turn, 'write', 'mcp__Mail__send');
+    throw new Error('quota exceeded');
+  } });
+  bot.fallbackModel = 'backup';
+  actions.send(chat.id, 'send');
+  await setImmediate();
+  assert.equal(calls.length, 1);
+  assert.equal(state.audit[0]?.outcome, 'unknown');
+  assert.equal(chat.messages.at(-1)?.modelDown, undefined);
+});
+
+test('a refusal and a stop during approval have different outcomes even without tool results', async (t) => {
+  const { actions, state, chat, runtime } = setup(t, { claude: async turn => {
+    use(turn, 'id', 'Bash');
+    await turn.gate({ id: 'id', name: 'Bash', args: { command: 'echo test' } });
+  } });
+  for (const decision of ['deny', 'stop'] as const) {
+    actions.send(chat.id, 'start');
+    await setImmediate();
+    assert.equal(runtime.pending.length, 1);
+    if (decision === 'deny') actions.resolveApproval(runtime.pending[0].id, 'deny');
+    else actions.stop(chat.id);
+    await setImmediate();
+    assert.equal(runtime.pending.length, 0);
+  }
+  assert.deepEqual(state.audit.map(a => a.outcome), ['refused', 'interrupted']);
+});
+
+async function codexSetup(t: TestContext, codex: (turn: CodexTurn) => Promise<string | null>) {
+  const ctx = setup(t, { codex });
+  ctx.state.settings.chatgpt = true;
+  ctx.bot.model = 'openai:test';
+  await ctx.actions.refreshChatgpt();
+  return ctx;
+}
+
+test('Codex preserves empty command results, ignores duplicates and reports unfinished items', async (t) => {
+  const { actions, chat, state } = await codexSetup(t, async ({ on }) => {
+    const item = { type: 'command_execution' as const, command: 'test', aggregated_output: '', status: 'completed' as const, id: 'ok' };
+    on({ type: 'item.completed', item });
+    on({ type: 'item.completed', item });
+    on({ type: 'item.completed', item: { ...item, id: 'failed', exit_code: 1 } });
+    on({ type: 'item.started', item: { ...item, id: 'pending', status: 'in_progress' } });
+    on({ type: 'item.completed', item: { ...item, id: 'pending', status: 'in_progress' } });
+    on({ type: 'item.started', item: { id: 'write', type: 'mcp_tool_call', server: 'octocrew', tool: 'create_bot', arguments: {}, status: 'in_progress' } });
+    actions.stop(chat.id);
+    return 'thread';
+  });
+  actions.send(chat.id, 'run');
+  await setImmediate();
+  assert.deepEqual(state.audit.map(a => [a.callId, a.outcome]), [
+    ['ok', 'ok'], ['failed', 'error'], ['pending', 'interrupted'], ['write', 'interrupted'],
+  ]);
+});
+
+test('a detached result is unconfirmed and a final permission denial stays refused', async (t) => {
+  const { actions, chat, state } = setup(t, { claude: turn => {
+    use(turn, 'denied', 'Write');
+    turn.onMessage({ type: 'system', subtype: 'permission_denied', tool_use_id: 'denied', tool_name: 'Write' } as SDKMessage);
+    result(turn, 'denied', 'no', true);
+    use(turn, 'web', 'WebSearch');
+    turn.onMessage({ type: 'user', parent_tool_use_id: null, tool_use_result: { detachedToolCall: true },
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'web', content: 'waiting' }] } } as SDKMessage);
+  } });
+  actions.send(chat.id, 'run');
+  await setImmediate();
+  assert.deepEqual(state.audit.map(a => a.outcome), ['refused', 'unknown']);
+});
+
+test('the Codex MCP refusal survives an abort and no late item becomes a success', async (t) => {
+  const { actions, chat, state } = await codexSetup(t, async ({ on }) => {
+    const item = { id: '1', type: 'mcp_tool_call' as const, server: 'octocrew', tool: 'message_bot', arguments: {} };
+    on({ type: 'item.completed', item: { ...item, status: 'failed', error: { message: 'OCTO CREW에서 실행을 거부했어요.' } } });
+    on({ type: 'item.started', item: { ...item, id: '2', status: 'in_progress' } });
+    actions.stop(chat.id);
+    on({ type: 'item.completed', item: { ...item, id: '2', status: 'completed' } });
+    return 'thread';
+  });
+  actions.send(chat.id, 'run');
+  await setImmediate();
+  assert.deepEqual(state.audit.map(a => a.outcome), ['refused', 'interrupted']);
 });
