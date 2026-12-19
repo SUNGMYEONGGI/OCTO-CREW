@@ -1,8 +1,6 @@
 name: Release
 
-# Every push to main that touches the app becomes a new release. The version is
-# package.json's major.minor plus the number of releases already made for it
-# (v0.2.0, v0.2.1, ...), so only a new minor needs a bump in package.json.
+# Release and hotfix branches set the version before merging into main.
 on:
   push:
     branches: [main]
@@ -34,18 +32,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Check package version and remote tags
+        id: version
+        run: node_modules/.bin/tsx scripts/release.ts check >> "$GITHUB_OUTPUT"
       - run: npm run typecheck
       - run: npm test
-      - name: Set version
-        id: version
-        run: |
-          base=$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')")
-          n=$(gh release list --limit 1000 --json tagName -q "[.[] | select(.tagName | startswith(\"v$base.\"))] | length")
-          version="$base.$n"
-          npm version "$version" --no-git-tag-version --allow-same-version
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build
         run: |
           # Unset secrets that aren't configured: electron-builder reads an empty
@@ -71,14 +62,7 @@ jobs:
             dist/OCTO-CREW-arm64.dmg
             dist/*.zip
       - name: Publish release
-        run: |
-          # PixelBot-arm64.dmg is the same file under the old name, so links and
-          # install.sh copies from before the OCTO CREW rename keep working.
-          cd dist
-          cp OCTO-CREW-arm64.dmg PixelBot-arm64.dmg
-          for f in OCTO-CREW-arm64.dmg PixelBot-arm64.dmg; do shasum -a 256 "$f" > "$f.sha256"; done
-          gh release create "v${{ steps.version.outputs.version }}" \
-            OCTO-CREW-arm64.dmg OCTO-CREW-arm64.dmg.sha256 PixelBot-arm64.dmg PixelBot-arm64.dmg.sha256 *.zip *.blockmap latest-mac.yml \
-            --target "$GITHUB_SHA" --title "OCTO CREW ${{ steps.version.outputs.version }}" --generate-notes --latest
+        run: node_modules/.bin/tsx scripts/release.ts publish
         env:
+          VERSION: ${{ steps.version.outputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

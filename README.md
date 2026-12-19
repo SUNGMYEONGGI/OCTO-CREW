@@ -317,14 +317,15 @@ npm run dist       # build, then dist/OCTO-CREW-arm64.dmg and OCTO-CREW-<version
 
 ### Releasing
 
-Releases are continuous. Every push to `main` that changes the app runs `.github/workflows/release.yml` on `macos-15`:
+On a release or hotfix branch, run `npm version <major.minor.patch> --no-git-tag-version` with the planned version. Commit both `package.json` and `package-lock.json`. After `npm ci`, run `node_modules/.bin/tsx scripts/release.ts check` to check the version against the remote tags without publishing.
 
-1. type-check, test and build,
-2. set the version to `<major>.<minor>.<run number>` from `package.json` (for example `0.1.7`), so you never bump it by hand,
-3. package the `.dmg` and `.zip`,
-4. publish them as GitHub Release `v<version>` with notes generated from the commits, marked latest.
+App changes merged into `main` trigger [Release](.github/workflows/release.yml) on `macos-15`. You can also start it from Actions. Site or Markdown changes alone skip the release. CI and Release each have a 20-minute job limit. A new commit to a PR cancels its previous CI run. An active release keeps running.
 
-The download button on the website and in this README links to `releases/latest/download/OCTO-CREW-arm64.dmg`, so it always serves the newest build. Each release also carries the same DMG as `PixelBot-arm64.dmg`, so download links from before the rename keep working. Changes to `site/` or Markdown files alone don't cut a release. To start a new minor line, change `version` in `package.json` (for example to `0.2.0`). You can also run the workflow by hand from the Actions tab.
+1. The workflow reads the exact package version. A mismatched lockfile, a failed tag lookup, an existing `v<version>` or a newer stable tag stops the run.
+2. It type-checks, tests, builds the DMG and ZIP, and signs their build provenance.
+3. It checks the version and artifacts again, creates the tag at the workflow commit, then publishes the release as latest. The download link stays at `releases/latest/download/OCTO-CREW-arm64.dmg`. The same file ships as `PixelBot-arm64.dmg` for older links.
+
+If a run fails before creating the tag, fix the cause and retry while that version is still current. If the tag exists, inspect its commit, any draft and uploaded assets in GitHub Releases. Finish a matching draft only after checking the artifacts, or prepare a new patch version. Reruns never move or delete a tag.
 
 ### Website
 

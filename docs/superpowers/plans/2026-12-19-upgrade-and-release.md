@@ -29,6 +29,6 @@
 
 ### Task 3: #112 릴리스 버전과 태그
 
-- [ ] `test/release.test.ts`에서 임시 Git 원격과 가짜 게시 명령으로 새 버전, 중복, 원격 오류, 잘못된 버전, 게시 직전 충돌을 확인한다.
-- [ ] `release.yml`과 `scripts/`에서 패키지 버전을 그대로 사용하고 기존 태그에 게시하지 않는다. `README.md`에 버전 변경과 재실행 절차를 명시한다.
-- [ ] `npm test`와 actionlint를 실행하고 커밋한다. 전체 빌드 및 독립 리뷰 결과를 [TODO.md](../../../TODO.md)에 기록한다.
+- [x] `test/release.test.ts`에서 임시 Git 원격과 가짜 게시 명령으로 새 버전, 중복, 원격 오류, 잘못된 버전, 게시 직전 충돌을 확인한다.
+- [x] `release.yml`과 `scripts/`에서 패키지 버전을 그대로 사용하고 기존 태그에 게시하지 않는다. `README.md`에 버전 변경과 재실행 절차를 명시한다.
+- [x] `npm test`와 actionlint를 실행하고 커밋한다. 전체 빌드 및 독립 리뷰 결과를 [TODO.md](../../../TODO.md)에 기록한다.
