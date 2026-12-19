@@ -15,8 +15,21 @@ export const LEGACY_NAMES = ['PixelBot', LEGACY_NAME];
 // non-alphanumeric character turned into "-">.
 const projectKey = (dir: string): string => dir.replace(/[^a-zA-Z0-9]/g, '-');
 
-const esc = (p: string) => JSON.stringify(p).slice(1, -1);
 const profileData = (name: string) => /^(state\.json|agents\.json|secrets\.bin)(\.|$)|^(workspaces|codex|icons)$/i.test(name);
+
+// Only update absolute paths, never quotations in chat, prompts or saved memories.
+function movePaths(text: string, from: string, to: string, moved?: (relative: string) => boolean): string {
+  const prefix = from + path.sep;
+  let changed = false;
+  const data = JSON.parse(text, (key, value) => {
+    if (typeof value !== 'string' || !value.startsWith(prefix) || ['content', 'text', 'output', 'prompt', 'systemPrompt'].includes(key)) return value;
+    const relative = value.slice(prefix.length);
+    if (moved && !moved(relative)) return value;
+    changed = true;
+    return to + path.sep + relative;
+  });
+  return changed ? JSON.stringify(data) : text;
+}
 
 // Migrate a legacy profile once, including paths and Claude session keys.
 export function moveDataDir(from: string, to: string, claudeProjects = path.join(os.homedir(), '.claude', 'projects')): boolean {
@@ -29,7 +42,7 @@ export function moveDataDir(from: string, to: string, claudeProjects = path.join
   if (backup) fs.renameSync(to, backup);
   try {
     fs.renameSync(from, to);
-    if (saved) writeStateFile(path.join(to, saved.name), saved.text.split(esc(from) + esc(path.sep)).join(esc(to) + esc(path.sep)));
+    if (saved) writeStateFile(path.join(to, saved.name), movePaths(saved.text, from, to));
   } catch (err) {
     if (!fs.existsSync(from)) fs.renameSync(to, from);
     if (backup) fs.renameSync(backup, to);
@@ -73,11 +86,13 @@ export function moveWorkspaces(dataDir: string, to: string, claudeProjects = pat
   }
   // Include folders moved before an interrupted write. Leave the old root for retries.
   if (saved) {
-    let text = saved.text;
-    for (const name of fs.readdirSync(to)) {
-      if (fs.existsSync(path.join(from, name))) continue;
-      for (const tail of [esc(path.sep), '"']) text = text.split(esc(path.join(from, name)) + tail).join(esc(path.join(to, name)) + tail);
-    }
+    const text = movePaths(saved.text, from, to, (relative) => {
+      const [bot, entry] = relative.split(path.sep, 2);
+      if (!bot || bot === '..' || entry === '..') return false;
+      if (!fs.existsSync(path.join(from, bot))) return fs.existsSync(path.join(to, bot));
+      // A conflict kept this Bot's folder. Other entries may already have moved.
+      return !!entry && !fs.existsSync(path.join(from, bot, entry)) && fs.existsSync(path.join(to, bot, entry));
+    });
     if (text !== saved.text) writeStateFile(path.join(dataDir, saved.name), text);
   }
   try { fs.rmdirSync(from); } catch {} // left in place if anything couldn't move

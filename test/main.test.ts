@@ -682,12 +682,29 @@ test('rename merges workspace folders without overwriting conflicts', (t) => {
   fs.mkdirSync(path.join(to, 'bot_a'), { recursive: true }); // empty, from an earlier run
   fs.mkdirSync(path.join(to, 'bot_b'), { recursive: true });
   fs.writeFileSync(path.join(to, 'bot_b', 'same.md'), 'new');
-  fs.writeFileSync(path.join(data, 'state.json'), JSON.stringify({ a: path.join(data, 'workspaces', 'bot_a'), b: path.join(data, 'workspaces', 'bot_b', 'same.md') }));
-  rename.moveWorkspaces(data, to, path.join(tmp, 'merge-ws', 'projects'));
+  const before = path.join(data, 'workspaces', 'bot_b', 'watch');
+  const after = path.join(to, 'bot_b', 'watch');
+  fs.mkdirSync(path.join(before, 'sub'), { recursive: true });
+  const file = path.join(data, 'state.json');
+  const saved = {
+    a: path.join(data, 'workspaces', 'bot_a'), b: path.join(data, 'workspaces', 'bot_b', 'same.md'),
+    routines: [{ schedule: { type: 'file', path: path.join(before, 'sub') } }],
+    convs: [{ id: 'c', messages: [{ role: 'user', content: before }] }],
+  };
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const move = () => rename.moveWorkspaces(data, to, path.join(tmp, 'merge-ws', 'projects'));
+  fs.mkdirSync(file + '.tmp');
+  assert.throws(move);
+  fs.rmdirSync(file + '.tmp');
+  move();
+  move();
   assert.equal(fs.readFileSync(path.join(to, 'bot_a', 'a.md'), 'utf8'), 'old');
   assert.equal(fs.readFileSync(path.join(to, 'bot_b', 'same.md'), 'utf8'), 'new');
   assert.equal(fs.readFileSync(path.join(data, 'workspaces', 'bot_b', 'same.md'), 'utf8'), 'old');
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')), { a: path.join(to, 'bot_a'), b: path.join(data, 'workspaces', 'bot_b', 'same.md') });
+  assert.ok(fs.existsSync(path.join(after, 'sub')));
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {
+    ...saved, a: path.join(to, 'bot_a'), routines: [{ schedule: { type: 'file', path: path.join(after, 'sub') } }],
+  });
 });
 
 test('search matches every word, newest first, excluding tool entries and briefs', () => {
