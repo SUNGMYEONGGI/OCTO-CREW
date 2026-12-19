@@ -155,7 +155,8 @@ function specs(ctx: ToolCtx): Spec[] {
       webhook: z.boolean().optional(), watch_path: z.string().optional(), github_repo: z.string().optional(),
     }, async (args) => {
       const r = await ctx.createRoutine(args);
-      const next = isEvent(r.schedule) ? '' : ` · 다음 실행 ${new Date(nextRun(r)).toLocaleString('ko-KR')}`;
+      const next = ctx.state.routinePause ? ' · 일시정지 중이에요. 다시 시작한 뒤 다음 일정이나 새 이벤트부터 실행해요.'
+        : isEvent(r.schedule) ? '' : ` · 다음 실행 ${new Date(nextRun(r)).toLocaleString('ko-KR')}`;
       return `루틴을 만들었습니다 (${r.id})${next}${r.schedule.type === 'webhook' ? `. 웹훅 주소: ${ctx.webhookUrl(r.schedule.key)} (이 컴퓨터에서만 POST로 호출 가능, 인증 토큰은 사용자가 채팅 오른쪽 루틴 목록에서 복사합니다)` : ''}`;
     }),
     spec('message_bot', '다른 Bot에게 DM을 보내 일을 맡기거나 묻고, 그 Bot의 답을 받아옵니다.', {

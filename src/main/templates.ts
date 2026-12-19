@@ -11,7 +11,7 @@ const tooLarge = 'Bot 템플릿은 2 MiB까지 열 수 있어요';
 // The same allowlist applies to files, pasted codes, saved copies and creation.
 const format = z.object({
   octocrewTemplate: z.literal(1).optional(), characterbotTemplate: z.literal(1).optional(),
-  name: z.string().trim().min(1), label: z.string().default(''),
+  name: z.string().trim().min(1).regex(/^[^\r\n\u2028\u2029]+$/), label: z.string().default(''),
   color: z.string().regex(HEX_COLOR).optional(), shape: z.number().int().min(0).max(3).optional(),
   systemPrompt: z.string().default(''), model: z.string().regex(MODEL_ID).default(''),
   skills: z.array(z.object({

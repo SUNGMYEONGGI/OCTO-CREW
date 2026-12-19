@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { defaultState } from '../src/main/store';
 import { buildServer, type ToolCtx } from '../src/main/tools';
 import { describe, isDue, nextRun, validateSchedule, type ScheduleInput } from '../src/main/routines';
 import type { Routine } from '../src/shared/types';
@@ -73,8 +74,10 @@ test('DST skips missing wall times and fires only once during the repeated hour'
 });
 
 test('schedule_routine sends each schedule through the real MCP schema and reports the next run', async t => {
+  const state = defaultState();
   const seen: ScheduleInput[] = [];
   const { instance } = buildServer(await import('@anthropic-ai/claude-agent-sdk'), {
+    state,
     createRoutine: async ({ prompt, ...input }) => {
       const r = make(input, Date.now());
       seen.push(input);
@@ -95,4 +98,8 @@ test('schedule_routine sends each schedule through the real MCP schema and repor
   }
   assert.ok((await schedule({ cron: '* * * * *' })).isError);
   assert.deepEqual(seen, inputs);
+  state.routinePause = { id: 'pause', notified: true };
+  const paused = await schedule(inputs[0]);
+  assert.match(JSON.stringify(paused.content), /다시 시작/);
+  assert.doesNotMatch(JSON.stringify(paused.content), /다음 실행/);
 });

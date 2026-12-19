@@ -44,6 +44,7 @@ export interface Bot {
   skillIds: string[];
   serverIds: string[];
   memories: Memory[];
+  fromTemplate?: boolean; // keep imported instructions out of the main Bot's team list
   drafts?: boolean; // false: outside-app writes skip the approval card
   fallbackModel?: string; // tried once when the model is out of quota, rate limited or gone
 }
@@ -124,6 +125,7 @@ export interface Message {
 export interface Session {
   id: string | null;
   cursor: number;
+  skillIds?: string[];
   engine?: 'claude' | 'codex';
   codexUsage?: Pick<Usage, 'inputTokens' | 'outputTokens'>; // last totals for this thread
 }
@@ -141,7 +143,7 @@ export interface Conv {
   messages: Message[];
   sessions: Record<string, Session>;
   updatedAt: number;
-  summary?: { upto: number; text: string; ts: number } | null;
+  summary?: { upto: number; text: string; ts: number; excludesSkills?: boolean } | null;
   sectionId?: string;
   pinned?: boolean;
   unread?: boolean;
@@ -334,16 +336,21 @@ export interface Handoff {
   state: 'waiting' | 'running' | 'done' | 'error' | 'stopped';
 }
 
+export interface BotStatus {
+  phase: 'thinking' | 'working';
+  subject?: string;
+  verb?: string;
+  subagents?: number; // sub-agents (Task calls) still working
+}
+
 export interface ActiveRun {
   botId: string;
-  phase: 'thinking' | 'working';
   queue: string[];
   delegates?: string[];
-  subagents?: number; // sub-agents (Task calls) still working
   plans?: Record<string, { done: number; total: number }>; // live Codex counts by Bot, separate from Conv.tasks
   threadOf?: string;
   viaBotId?: string;
-  statuses?: Record<string, { subject: string; verb: string }>;
+  statuses: Record<string, BotStatus>;
   handoffs?: Handoff[];
 }
 

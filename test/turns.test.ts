@@ -388,6 +388,7 @@ test('parallel Codex teammates keep independent counts when one finishes first',
     const id = ctx.bot.id;
     if (id === bot.id) await ctx.messageTeam('Team', 'check');
     else {
+      if (id === 'one') turn.on({ type: 'item.started', item: { type: 'command_execution', id: 'cmd', command: 'check', aggregated_output: '', status: 'in_progress' } });
       plan(turn, 'item.started', [id === 'one', false]);
       await new Promise<void>(resolve => { finish[id] = resolve; });
     }
@@ -398,8 +399,12 @@ test('parallel Codex teammates keep independent counts when one finishes first',
   actions.send(chat.id, 'delegate');
   await setImmediate();
   assert.deepEqual(runtime.active.team.plans, { one: { done: 1, total: 2 }, two: { done: 0, total: 2 } });
+  assert.equal(runtime.active.team.statuses?.one?.phase, 'working');
+  assert.equal(runtime.active.team.statuses?.two?.phase, 'thinking');
   finish.one();
   await setImmediate();
+  assert.equal(runtime.active.team.statuses?.two?.phase, 'thinking');
+  assert.equal(runtime.active.team.statuses?.one, undefined);
   assert.deepEqual(runtime.active.team.plans, { two: { done: 0, total: 2 } });
   finish.two();
   await setImmediate();
@@ -648,6 +653,7 @@ test('reject malformed or excessive template input before changing state', async
   const tpl = actions.botTemplate(bot.id);
   const before = structuredClone(state);
   for (const raw of ['{}', '{', 'null', 'x'.repeat(2 * 1024 * 1024 + 1)]) await assert.rejects(actions.previewTemplate(raw), /템플릿/);
+  assert.throws(() => actions.createTemplateBot({ ...tpl, name: 'Reviewer\nSecond line' }), /템플릿/);
   for (const skills of [[{name: 'x'}, { name: '  '}], [{name: 'x'}, {name:'x'}], [{name: 'x', body: {}}]]) {
     await assert.rejects(actions.previewTemplate(JSON.stringify({ ...tpl, skills })), /템플릿/);
     assert.throws(() => actions.createTemplateBot({ ...tpl, skills } as typeof tpl), /템플릿/);
@@ -807,7 +813,9 @@ test('idle pause is opt-in, respects the exact threshold and requires a single e
   await actions.updateSettings({ pauseRoutinesWhenIdle: true, routineIdleHours: 1 });
   tickRoutines();
   assert.equal(state.routinePause, null);
+  off.schedule = { type: 'file', path: 'test' };
   const disabled = structuredClone(off);
+  off.pending = ['event queued just before automatic disable'];
   timer.createdAt = 1;
   hook.pending = ['stale'];
   setIdle(3600);
@@ -821,6 +829,7 @@ test('idle pause is opt-in, respects the exact threshold and requires a single e
   assert.ok(timer.enabled && hook.enabled);
   assert.equal(chat.messages.length, 0);
   assert.ok(!hook.pending?.length);
+  assert.deepEqual(off, disabled);
   sync.change();
   const paused = quit();
   assert.ok(paused.routinePause);
@@ -927,4 +936,119 @@ test('an active quiet check finishes before the return notice, which stays out o
   assert.equal(chat.messages[0].routineNotice, true);
   const { pendingPrompt } = await import('../src/main/transcript');
   assert.equal(pendingPrompt(chat, null, { bots: state.bots, userName: 'test' }).text, '');
+});
+
+test('the main Bot sees shared teammate names and short labels, never their private instructions', async t => {
+  const { actions, calls, chat, state } = setup(t);
+  const make = (name: string, label = '') => actions.createTemplateBot({
+    octocrewTemplate: 1, name, label, skills: [], model: '', systemPrompt: 'PRIVATE TEMPLATE INSTRUCTIONS',
+  });
+  const dm = make('Researcher');
+  make('Reviewer', 'Review papers\nPRIVATE LABEL LINE');
+  actions.createBot('Local', { systemPrompt: 'Existing local role\nprivate' });
+  actions.send(chat.id, 'team');
+  await setImmediate();
+  assert.match(calls[0].systemPrompt, /Researcher/);
+  assert.match(calls[0].systemPrompt, /Reviewer: Review papers/);
+  assert.match(calls[0].systemPrompt, /Local: Existing local role/);
+  assert.doesNotMatch(calls[0].systemPrompt, /PRIVATE/);
+  actions.send(dm, 'start');
+  await setImmediate();
+  assert.match(calls[1].systemPrompt, /PRIVATE TEMPLATE INSTRUCTIONS/);
+  assert.equal(state.bots.length, 4);
+});
+
+test('stopping the recipient team marks even the queued fourth handoff as stopped', async t => {
+  const started: string[] = [];
+  const { actions, state, runtime, bot, chat } = await codexSetup(t, async turn => {
+    const { ctx } = turn.appTools as AppTools & { ctx: ToolCtx };
+    if (ctx.bot === bot) await ctx.messageTeam('reviewers', 'check');
+    else {
+      started.push(ctx.bot.name);
+      await new Promise<void>(done => turn.signal.addEventListener('abort', () => done(), { once: true }));
+    }
+    return 'thread-' + ctx.bot.id;
+  });
+  for (const name of ['Drop', 'Gem', 'Fold', 'Scout']) actions.createBot(name, { model: bot.model });
+  const team = actions.createGroup('reviewers', state.bots.map(b => b.id));
+  actions.send(chat.id, 'delegate');
+  await setImmediate();
+  const rows = runtime.active[chat.id].handoffs!;
+  assert.deepEqual(rows.map(r => r.state), ['running', 'running', 'running', 'waiting']);
+  actions.stop(team);
+  await setImmediate();
+  assert.deepEqual(started, ['Drop', 'Gem', 'Fold']);
+  assert.deepEqual(rows.map(r => r.state), Array(4).fill('stopped'));
+  assert.deepEqual(runtime.active, {});
+});
+
+test('a legacy shared summary containing a skill is rebuilt without the old body or summary', async t => {
+  const inputs: (string | undefined)[] = [];
+  const { actions, state, chat, calls, bot } = setup(t, { summarize: async ({ text, previous }) => {
+    inputs.push(previous, text);
+    return 'clean summary';
+  } });
+  const id = actions.saveSkill({ name: 'old', description: '', body: 'OLD SKILL BODY' });
+  state.skills[0].disabled = true;
+  chat.messages.push({ id: 'first', ts: 1, role: 'user', skillId: id, content: 'old request ' + 'a'.repeat(42000) });
+  for (let i = 1; i < 42; i++) chat.messages.push({ id: String(i), ts: i, role: 'assistant', botId: bot.id, content: 'reply ' + i });
+  chat.summary = { upto: 22, ts: 1, text: 'OLD SKILL BODY' };
+  actions.send(chat.id, 'continue');
+  await setImmediate();
+  assert.match(calls[0].prompt, /clean summary/);
+  assert.doesNotMatch(calls[0].prompt, /OLD SKILL BODY/);
+  assert.equal(inputs[0], undefined);
+  assert.match(inputs[1]!, /old request/);
+  assert.doesNotMatch(inputs[1]!, /OLD SKILL BODY/);
+  actions.compactConv(chat.id);
+  actions.send(chat.id, 'continue 2');
+  await setImmediate();
+  assert.equal(inputs.length, 2);
+});
+
+test('revoking a skill avoids resuming a model session that could still hold its instructions', async t => {
+  const { actions, chat, state, calls, bot } = setup(t, { claude: ({ onMessage }) => {
+    onMessage({ type: 'system', subtype: 'init', session_id: 'session' } as SDKMessage);
+  } });
+  const id = actions.saveSkill({ name: 'brief', description: '', body: 'PRIVATE BRIEF' });
+  actions.send(chat.id, 'first', [], id);
+  await setImmediate();
+  state.skills[0].disabled = true;
+  actions.send(chat.id, 'new');
+  await setImmediate();
+  assert.equal(calls[1].sessionId, null);
+  assert.doesNotMatch(calls[1].prompt, /PRIVATE BRIEF/);
+  actions.send(chat.id, 'again');
+  await setImmediate();
+  assert.equal(calls[2].sessionId, 'session');
+  chat.sessions[bot.id] = { id: 'legacy', cursor: 1 };
+  actions.send(chat.id, 'from old profile');
+  await setImmediate();
+  assert.equal(calls[3].sessionId, null);
+  chat.sessions[bot.id] = { id: 'legacy-tool', cursor: 1 };
+  chat.messages = [{ id: 'tool', ts: 1, role: 'tool', botId: bot.id, name: 'mcp__octocrew__use_skill', content: 'PRIVATE BRIEF' }];
+  actions.send(chat.id, 'after tool');
+  await setImmediate();
+  assert.equal(calls[4].sessionId, null);
+  assert.doesNotMatch(calls[4].prompt, /PRIVATE BRIEF/);
+});
+
+test('removing a Bot skill grant resets its Codex thread once and preserves usage totals', async t => {
+  const turns: CodexTurn[] = [];
+  const { actions, chat, bot, state } = await codexSetup(t, async turn => {
+    turns.push(turn);
+    return complete(turn, turns.length === 1 ? 'original' : 'clean', turns.length === 3 ? 15 : 10, 2);
+  });
+  const id = actions.saveSkill({ name: 'report', description: '', body: 'PRIVATE REPORT' });
+  actions.send(chat.id, 'first', [], id);
+  await setImmediate();
+  actions.updateBot(bot.id, { skillIds: [] });
+  actions.send(chat.id, 'after removal');
+  await setImmediate();
+  actions.send(chat.id, 'continue');
+  await setImmediate();
+  assert.deepEqual(turns.map(t => t.threadId), [null, null, 'clean']);
+  assert.match(turns[0].prompt, /PRIVATE REPORT/);
+  assert.doesNotMatch(turns[1].prompt, /PRIVATE REPORT/);
+  assert.equal(state.usage.inputTokens, 25);
 });

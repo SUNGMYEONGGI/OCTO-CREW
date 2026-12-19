@@ -590,12 +590,11 @@ function doneFace(bot: Bot | undefined, size: number) {
 
 function activityText(convId: string, botId: string): string {
   if (S.runtime.pending.some(p => p.convId === convId && p.botId === botId)) return '승인 대기';
-  const active = S.runtime.active[convId];
-  const status = active?.statuses?.[botId];
-  const subs = active?.botId === botId && active.subagents;
-  if (status) return `${status.subject} ${status.verb}` + (subs ? ` · 하위 에이전트 ${subs}개 작업 중` : '');
+  const status = S.runtime.active[convId]?.statuses[botId];
+  const subs = status?.subagents;
+  if (status?.subject || status?.verb) return [status.subject, status.verb].filter(Boolean).join(' ') + (subs ? ` · 하위 에이전트 ${subs}개 작업 중` : '');
   if (subs) return `하위 에이전트 ${subs}개 작업 중`;
-  return active?.phase === 'working' ? '도구 실행 중' : '작업 중';
+  return status?.phase === 'working' ? '도구 실행 중' : '작업 중';
 }
 
 function handoffRows(rows?: Handoff[]) {
@@ -617,7 +616,7 @@ function activityRow(c: Conv, threadOf?: string): HTMLElement | null {
     const text = queued ? '응답 대기' : activityText(c.id, id);
     return h('div', { class: 'activity-row' }, avatar(bot, 24),
       h('span', {}, h('span', { class: 'lead' }, bot.name), ' · ',
-        h('span', { class: a.statuses?.[id] && text !== '승인 대기' ? 'verb' : '' }, text)));
+        h('span', { class: a.statuses[id]?.verb && text !== '승인 대기' ? 'verb' : '' }, text)));
   };
   return h('div', { class: 'crew-progress' }, [a.botId, ...(a.delegates || [])].map(id => line(id, false)),
     a.queue.map(id => line(id, true)), handoffRows(a.handoffs));
@@ -1159,7 +1158,7 @@ function computerTab(c: Conv, bot: Bot): Child[] {
       h('pre', {}, a.output));
   };
   // Steps whose Task never finished (the run stopped or failed) show as stopped.
-  const live = Object.values(S.runtime.active || {}).some((r) => r.botId === bot.id && (r.subagents || 0) > 0);
+  const live = Object.values(S.runtime.active || {}).some((r) => (r.statuses[bot.id]?.subagents || 0) > 0);
   const runningSubs = working.map((p) => h('details', { open: live },
     h('summary', { class: 'row small' }, live ? h('span', { class: 'badge running' }, '실행 중') : h('span', { class: 'badge' }, '중단됨'), h('span', { class: 'grow ellipsis' }, '하위 에이전트'), h('span', { class: 'muted' }, `${kids.get(p)?.length}단계`)),
     h('div', { class: 'list activity sub' }, (kids.get(p) || []).map(entry))));
@@ -1586,7 +1585,7 @@ function botState(botId: string): string {
     if (a?.botId !== botId && !a?.delegates?.includes(botId)) continue;
     if (S.runtime.pending.some((p) => p.convId === convId && p.botId === botId)) return 'blocked';
     if (Date.now() - (streamAt.get(botId) || 0) < 900) return 'streaming';
-    return a.phase || 'thinking';
+    return a.statuses[botId]?.phase || 'thinking';
   }
   return Date.now() - (finishedAt.get(botId) || 0) < 1500 ? 'finished' : 'idle';
 }

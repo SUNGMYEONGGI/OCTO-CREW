@@ -50,9 +50,11 @@ export function openRoutine(S: Broadcast, convId?: string, routine?: Routine, ba
   function update() {
     try {
       const schedule = timeSchedule(input());
-      const next = routine && JSON.stringify(schedule) === JSON.stringify(s) ? nextRun(routine) : nextRun({ schedule, createdAt: Date.now(), lastRun: 0 });
+      const now = Date.now();
+      const next = routine && JSON.stringify(schedule) === JSON.stringify(s) ? nextRun(routine)
+        : nextRun({ schedule, createdAt: now, lastRun: routine?.lastRun ?? 0, scheduleChangedAt: now });
       preview.classList.remove('danger');
-      preview.textContent = routine?.enabled === false ? '꺼진 상태로 저장해요' : S.routinePause ? '일시정지 중이에요. 다시 시작하면 실행돼요.' : nextLabel(next) + ' · 현지 시각';
+      preview.textContent = routine?.enabled === false ? '꺼진 상태로 저장해요' : S.routinePause ? '일시정지 중이에요. 다시 시작한 뒤 다음 일정부터 실행해요.' : nextLabel(next) + ' · 현지 시각';
       save.disabled = !prompt.value.trim() || target.selectedIndex < 0;
     } catch (error) {
       preview.classList.add('danger');

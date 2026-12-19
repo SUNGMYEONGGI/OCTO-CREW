@@ -205,7 +205,7 @@ async function smoke() {
   const chat = state.convs[0];
   state.routines.push({
     id: 'check', convId: chat.id, botId: chat.botIds[0], prompt: '점검', schedule: { type: 'interval', minutes: 15 },
-    enabled: true, failures: 0, createdAt: 1, lastRun: 0,
+    enabled: true, failures: 0, createdAt: 1, lastRun: Date.now() - 60_000,
   });
   view.routineInfo.check = { when: '15분마다', nextRun: Date.now() + 900000, url: null, error: null };
   sync.change();
@@ -227,6 +227,17 @@ async function smoke() {
   await clickButton('.dialog-foot button', '취소');
   await clickButton('#panel button', '편집');
   assert.equal(await page.executeJavaScript("document.querySelector('[name=minutes]').value"), '15');
+  await choose('cron');
+  const soon = new Date(Date.now() + 5 * 60_000);
+  const expression = `${soon.getMinutes()} ${soon.getHours()} * * *`;
+  await page.executeJavaScript(`(() => {
+    const field = document.querySelector('[name=cron]');
+    field.value = '${expression}'; field.dispatchEvent(new Event('input', { bubbles:true }));
+  })()`);
+  const actualNext = nextRun({ ...state.routines[0], schedule: { type: 'cron', expression }, scheduleChangedAt: Date.now() });
+  const expectedDay = new Date(actualNext).toLocaleDateString('ko-KR', { year: 'numeric', month: 'short', day: 'numeric' });
+  assert.ok((await page.executeJavaScript("document.querySelector('.routine-editor .preview').innerText")).includes(expectedDay),
+    'Preview should honor the same minimum spacing as the saved cron');
   await choose('weekly');
   await page.executeJavaScript(`(() => {
     document.querySelectorAll('[name=day]').forEach(el => el.checked = ['1','5'].includes(el.value));
@@ -266,7 +277,7 @@ async function smoke() {
   const routineDisabled = `[...document.querySelectorAll('#panel button')].find(b => b.innerText === '지금 실행')?.disabled`;
   view.runtime.running = [chat.id];
   const progress = { done: 0, total: 3 };
-  view.runtime.active[chat.id] = { botId, queue: [], phase: 'thinking', plans: { [botId]: progress } };
+  view.runtime.active[chat.id] = { botId, queue: [], statuses: {}, plans: { [botId]: progress } };
   sync.refresh();
   await expectPage(routineDisabled, 'Expected disabled routine button');
   await expectPage(`document.querySelector('#chat .codex-progress')?.innerText.includes('0/3')`, 'Expected a plan without a checklist');
@@ -288,8 +299,8 @@ async function smoke() {
     { botId: fold, convId: 'work', state: 'waiting' },
     { botId: gem, convId: 'work', state: 'done' },
   ];
-  view.runtime.active.work = { botId: drop, phase: 'thinking', queue: [], statuses: {
-    [drop]: { subject: '자료', verb: '검색 중' }, [fold]: { subject: '다른 요청', verb: '작성 중' },
+  view.runtime.active.work = { botId: drop, delegates: [fold], queue: [], statuses: {
+    [drop]: { phase: 'working', subject: '자료', verb: '검색 중' }, [fold]: { phase: 'thinking', subject: '다른 요청', verb: '작성 중' },
   } };
   chat.messages.push({ id: 'ask', ts: 1, role: 'tool', content: '', botId: fold, card: { type: 'question', question: '다음 단계는?', options: ['진행'] } });
   view.runtime.pending = [
@@ -307,6 +318,12 @@ async function smoke() {
       headers.length === 3 && headers.every(h => h.querySelector('.avatar')) &&
       ['Fold · 질문', 'Gem · 전송 승인', 'Orbit · 작업 승인'].every(s => headers.some(h => h.innerText.includes(s)));
   })()`, 'Expected per-Bot work, checkmarks and request type');
+  active.handoffs[1].state = 'running';
+  view.runtime.active.work.statuses = { [drop]: { phase: 'working' }, [fold]: { phase: 'thinking' } };
+  sync.refresh();
+  await expectPage(`document.querySelector('#chat .crew-progress')?.innerText.includes('Drop · 도구 실행 중') &&
+    document.querySelector('#chat .crew-progress')?.innerText.includes('Fold · 작업 중')`, 'Expected independent fallback states for teammates');
+  active.handoffs[1].state = 'waiting';
   await page.executeJavaScript("document.querySelector('.draft textarea').value = '사용자 편집'");
   state.settings.theme = 'dark';
   view.runtime.pending.push({ id: 'work', botId: drop, convId: 'work', tool: 'Read', args: {} });
