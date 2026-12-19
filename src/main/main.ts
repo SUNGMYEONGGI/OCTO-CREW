@@ -471,6 +471,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const text = (tagged.length ? `${pending.text}\n\n(사용자가 ${tagged.map((sv) => `@${sv.name}`).join(', ')} 앱을 지목했어요. 이 앱의 도구(${tagged.map((sv) => `mcp__${mcp.slug(sv.name)}__*`).join(', ')})를 사용하세요.)` : pending.text) + threadNote + quiet;
   const serverIds = [...new Set([...bot.serverIds, ...tagged.map((sv) => sv.id)])];
   const servers = structuredClone(state.mcpServers.filter((s) => s.enabled && serverIds.includes(s.id)));
+  let turnKeys: ReadonlyMap<string, string> | undefined;
   const ws = workspace(bot.id);
   const secrets = readSecrets();
   const secretValues = Object.values(userSecretsFrom(secrets));
@@ -533,7 +534,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const gate = async (call: Call & { id: string }, toolSignal = signal): Promise<GateResult> => {
     const before = state.rules.length;
     const decision = await authorize({ ...call, botId: bot.id, initiator }, {
-      state, servers, signal: toolSignal,
+      state, servers, turnKeys, signal: toolSignal,
       where: { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() },
       judge: (rules) => agent.judgeRules({ rules, call, env: agentEnv(secrets) }),
       skipDraft: () => {
@@ -635,7 +636,16 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
 
   try {
     if (engine === 'codex') await codexTurn();
-    else await agent.runTurn({
+    else await claudeTurn();
+  } catch (err) {
+    failure = signal.aborted ? '중지됨' : (err as Error).message;
+  }
+
+  async function claudeTurn() {
+    const tokens = await oauthTokens();
+    const values = userSecretsFrom(secrets);
+    turnKeys = mcp.turnKeys(servers, values, tokens);
+    await agent.runTurn({
       prompt: text,
       images,
       sessionId: session.id,
@@ -644,14 +654,12 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       model,
       systemPrompt: systemPrompt(bot, conv),
       env: agentEnv(secrets),
-      mcpServers: mcp.toSdkConfig(servers, serverIds, userSecretsFrom(secrets), await oauthTokens()),
+      mcpServers: mcp.toSdkConfig(servers, serverIds, values, tokens),
       signal,
       gate,
       appServer: (agentSdk) => tools.buildServer(agentSdk, toolCtx),
       onMessage,
     });
-  } catch (err) {
-    failure = signal.aborted ? '중지됨' : (err as Error).message;
   }
 
   // ChatGPT turn: Codex runs its own shell, file and web tools inside the

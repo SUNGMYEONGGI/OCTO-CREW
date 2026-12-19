@@ -92,11 +92,24 @@ test('a real probe keeps writes private to the gate and cannot lend an allow to 
   assert.equal(await gate('list_users'), 'deny');
   assert.equal(await gate('unknown'), 'deny');
   assert.equal(await gate('lookup'), 'allow');
+  const servers = structuredClone(state.mcpServers);
+  const turnKeys = mcp.turnKeys(servers, {}, {});
+  const previousTurn = async (tool: string) => (await authorize({ name: 'mcp__mail__' + tool, args: {} },
+    { state, servers, turnKeys, judge: never }, never)).effect;
+  assert.equal(await previousTurn('lookup'), 'allow');
+  await mcp.sync(servers, {}, { [server.id]: 'new-account' }, () => {});
+  assert.equal(await previousTurn('lookup'), 'deny');
+  assert.equal(await gate('lookup'), 'allow');
   state.mcpServers.push({ ...server, id: 'mail2' });
   assert.equal(await gate('get_messages'), 'deny');
   state.mcpServers = [];
   await sync();
   assert.equal(mcp.status()[server.id], undefined);
+  assert.equal(await previousTurn('get_messages'), 'deny');
+  state.mcpServers = [{ ...server, args: ['-e', script.replace('readOnlyHint:false', 'readOnlyHint:true')] }];
+  await sync();
+  assert.equal(await gate('get_messages'), 'allow');
+  assert.equal(await previousTurn('get_messages'), 'deny');
 });
 
 test('ambiguous server names cannot be mounted as app tools or shadow other servers', () => {

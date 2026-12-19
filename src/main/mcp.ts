@@ -61,6 +61,12 @@ interface Probe {
 const probes = new Map<string, Probe>(); // server id -> last probe
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const probeKey = (server: McpServer, secrets: Secrets, tokens: Tokens) =>
+  digest([server, substitute(server, secrets), tokens[server.id]]);
+
+export function turnKeys(servers: McpServer[], secrets: Secrets, tokens: Tokens) {
+  return new Map(servers.map((s) => [s.id, probeKey(s, secrets, tokens)]));
+}
 
 // Imported and plugin servers cannot declare themselves safe. Limit positive
 // hints to the app's known OAuth hosts on their standard HTTPS origin.
@@ -70,14 +76,17 @@ export function trustedHints(server: McpServer): boolean {
   return url.protocol === 'https:' && !url.port && !url.username && !url.password;
 }
 
-export function toolHint(name: string, servers: McpServer[]): boolean | undefined {
+export function toolHint(name: string, servers: McpServer[], keys?: ReadonlyMap<string, string>): boolean | undefined {
   const match = name.match(/^mcp__(.+?)__(.+)$/);
   if (!match) return;
   const matches = servers.filter((s) => s.enabled && slug(s.name) === match[1]);
   if (matches.length > 1) return false;
   const server = matches[0];
-  const entry = server && probes.get(server.id);
-  if (entry?.status === 'connected' && entry.config === digest(server)) return entry.hints?.get(match[2]);
+  if (!server) return;
+  // An in-flight turn must not inherit a replacement server's read permissions.
+  const entry = probes.get(server.id);
+  if (entry?.status !== 'connected' || (keys ? keys.get(server.id) !== entry.key : entry.config !== digest(server))) return false;
+  return entry.hints?.get(match[2]);
 }
 
 async function probe(server: McpServer, secrets: Secrets, token?: string) {
@@ -115,7 +124,7 @@ async function sync(servers: McpServer[], secrets: Secrets, tokens: Tokens, onCh
   const ids = new Set(servers.map((s) => s.id));
   for (const id of probes.keys()) if (!ids.has(id)) probes.delete(id);
   await Promise.all(servers.map(async (server) => {
-    const key = digest([server, substitute(server, secrets), tokens[server.id]]);
+    const key = probeKey(server, secrets, tokens);
     if (probes.get(server.id)?.key === key) return;
     if (!server.enabled) return void probes.set(server.id, { key, status: 'off', tools: [] });
     if (server.oauth && !tokens[server.id]) return void probes.set(server.id, { key, status: 'auth', tools: [] });
