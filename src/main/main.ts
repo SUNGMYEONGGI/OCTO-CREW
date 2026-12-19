@@ -669,7 +669,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       switch (it.type) {
         case 'command_execution': return { name: 'Bash', args: { command: it.command }, out: it.aggregated_output, failed: it.status === 'failed' || (it.exit_code ?? 0) !== 0 };
         case 'file_change': return { name: 'Edit', args: { file_path: it.changes.map((c) => `${c.kind} ${path.relative(ws, c.path)}`).join(', ') }, out: it.status, failed: it.status === 'failed' };
-        case 'mcp_tool_call': return { name: `mcp__${it.server}__${it.tool}`, args: (it.arguments || {}) as Record<string, unknown>, out: it.error?.message || agent.resultText(it.result?.content), failed: Boolean(it.error) };
+        case 'mcp_tool_call': return { name: `mcp__${it.server}__${it.tool}`, args: (it.arguments || {}) as Record<string, unknown>, out: it.error?.message || agent.resultText(it.result?.content), failed: it.status === 'failed' || Boolean(it.error) };
         case 'web_search': return { name: 'WebSearch', args: { query: it.query }, out: '', failed: false };
         default: return null;
       }
@@ -704,7 +704,10 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         items.set(it.id, toolMsg);
         conv.messages.push(toolMsg);
       }
-      if (ev.type === 'item.completed') finishTool(conv, bot, toolMsg, t.out || '', t.failed, initiator, secretValues);
+      if (ev.type === 'item.completed') {
+        if (it.type === 'mcp_tool_call' && tools.deniedByApp(it)) toolMsg.effect = 'deny';
+        finishTool(conv, bot, toolMsg, t.out || '', t.failed || toolMsg.effect === 'deny', initiator, secretValues);
+      }
       sync.change();
     };
     const permissions = imagegen.commandPermissions(state.settings, initiator, signal);

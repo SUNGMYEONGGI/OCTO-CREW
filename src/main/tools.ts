@@ -6,6 +6,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import type { McpToolCallItem } from '@openai/codex-sdk';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -229,6 +230,15 @@ function buildServer(agentSdk: AgentSdk, ctx: ToolCtx): McpSdkServerConfigWithIn
 const turns = new Map<string, HttpToolCtx>(); // token -> ctx
 let endpoint: Promise<string> | null = null;
 
+// Codex may forward a failed MCP call as just an error message.
+const refusal = 'OCTO CREW에서 실행을 거부했어요.';
+export function deniedByApp(item: McpToolCallItem): boolean {
+  if (item.server !== APP_SERVER) return false;
+  const meta = item.result?._meta;
+  return (!!meta && typeof meta === 'object' && 'octocrew/approval' in meta && meta['octocrew/approval'] === 'deny')
+    || !!item.error?.message.includes(refusal);
+}
+
 function httpEndpoint(): Promise<string> {
   endpoint ||= (async () => {
     const srv = http.createServer(async (req, res) => {
@@ -240,7 +250,7 @@ function httpEndpoint(): Promise<string> {
         server.registerTool(s.name, { description: s.description, inputSchema: s.shape }, async (args: Record<string, unknown>) => {
           const refused = await ctx.review(s.name, args);
           if (!turns.has(token)) return { ...text('Error: 종료된 실행입니다'), isError: true };
-          return refused ? { ...text(`Error: ${refused}`), isError: true } : s.handler(args);
+          return refused ? { ...text(`Error: ${refusal} ${refused}`), isError: true, _meta: { 'octocrew/approval': 'deny' } } : s.handler(args);
         });
       }
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined }); // stateless

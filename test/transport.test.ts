@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { openHttpTurn, type AppTools, type ToolCtx } from '../src/main/tools';
+import { deniedByApp, openHttpTurn, type AppTools, type ToolCtx } from '../src/main/tools';
 
 test('Codex shares a listener but only runs approved calls for an active bearer token', async (t) => {
   const calls: string[] = [];
@@ -26,7 +26,15 @@ test('Codex shares a listener but only runs approved calls for an active bearer 
       await client.close();
     }
   };
-  assert.equal((await invoke(first)).isError, true);
+  const refusal = await invoke(first);
+  assert.equal(refusal.isError, true);
+  assert.equal(refusal._meta?.['octocrew/approval'], 'deny');
+  const item = { type: 'mcp_tool_call', server: 'octocrew', tool: 'set_status', id: '1', arguments: {}, status: 'failed' } as const;
+  assert.ok(deniedByApp({ ...item, result: { content: [], structured_content: null, _meta: refusal._meta } }));
+  const message = (refusal.content as { text: string }[])[0].text;
+  assert.ok(deniedByApp({ ...item, error: { message } }));
+  assert.ok(!deniedByApp({ ...item, error: { message: 'connection lost' } }));
+  assert.ok(!deniedByApp({ ...item, server: 'another', error: { message } }));
   assert.deepEqual(calls, []);
   first.close();
   for (const authorization of ['Bearer ' + first.token, second.token, 'Bearer unknown']) {

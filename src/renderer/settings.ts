@@ -450,7 +450,7 @@ const VIEWS: Record<Tab, () => Child[]> = {
   activity() {
     const bot = (id: string) => S.bots.find((b) => b.id === id)?.name || '삭제된 Bot';
     return [
-      h('div', { class: 'row', style: 'margin:6px 0 12px' }, h('div', { class: 'muted small grow' }, 'Bot이 허용·거부·실패한 모든 작업 (최근 1000건). 시크릿 값은 가려져요.'), h('button', { class: 'btn', onclick: () => act('clearAudit') }, '비우기')),
+      h('div', { class: 'row', style: 'margin:6px 0 12px' }, h('div', { class: 'muted small grow' }, '작업 기록은 최대 1,000건을 보관하고 최근 200건을 표시해요. 시크릿 값은 가려져요.'), h('button', { class: 'btn', onclick: () => act('clearAudit') }, '비우기')),
       h('table', { class: 'audit' },
         h('tr', {}, h('th', {}, '시각'), h('th', {}, 'Bot'), h('th', {}, '작업'), h('th', {}, '결과'), h('th', {}, '입력')),
         [...S.audit].reverse().slice(0, 200).map((a) => h('tr', {},

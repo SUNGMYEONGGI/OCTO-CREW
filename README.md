@@ -199,7 +199,7 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 - **Your Claude setup stays out**: Bots run with `settingSources: []`, so your `~/.claude` hooks, `CLAUDE.md` and plugins never reach them.
 - **Secrets encrypted at rest**: OAuth tokens, API keys and MCP secrets live in `secrets.bin`, encrypted with Electron `safeStorage` (the macOS Keychain), and show only masked in the UI.
 - **Loopback only**: the webhook server and the shared MCP listener bind to `127.0.0.1`.
-- **A readable trail**: the activity log keeps the last 1,000 decisions with the rule that caused each.
+- **Activity log.** The app keeps up to 1,000 tool results. Open Settings to see the last 200, including refusals and errors.
 
 > **Scope of the block.** OCTO CREW checks claude.ai connectors and MCP servers with a URL, environment, headers or credentials in arguments. A write verb, an explicit `readOnlyHint: false` or a destructive hint counts as a write. Only a user-added HTTPS server on a recognized OAuth host can identify an ambiguous tool as read-only. The app ignores positive hints from plugins, JSON imports and claude.ai connectors. Korean names are supported. Server names must be unique after conversion to SDK keys. Avoid `__` and trailing underscores or spaces because `__` separates server and tool names.
 >
