@@ -7,6 +7,7 @@ import { StateSync } from '../src/main/state-sync';
 import * as store from '../src/main/store';
 import type { Message } from '../src/shared/types';
 import { snapshot } from './snapshot';
+import { describe, nextRun } from '../src/shared/schedule';
 
 async function smoke() {
   const out = path.resolve(__dirname, '../out');
@@ -48,7 +49,18 @@ async function smoke() {
     sync.init();
     return true;
   });
-  ipcMain.handle('act', (_event, name, id, patch, status) => {
+  let scheduleSaved = false;
+  ipcMain.handle('act', (_event, name, id, patch, status, routineId) => {
+    if (name === 'saveTimeRoutine') {
+      const r = state.routines[0];
+      assert.deepEqual([id, patch, status, routineId], [r.convId, r.botId, { prompt: '점검', weekly: { days: [1, 5], time: '17:00' } }, 'check']);
+      r.schedule = { type: 'weekly', ...status.weekly };
+      r.scheduleChangedAt = Date.now();
+      view.routineInfo.check = { when: describe(r.schedule), nextRun: nextRun(r), url: null, error: null };
+      scheduleSaved = true;
+      sync.change();
+      return r.id;
+    }
     if (name === 'createAssistant') {
       const i = ['Octo', 'Drop', 'Fold', 'Gem'].indexOf(id);
       assert.ok(i > 0);
@@ -143,6 +155,10 @@ async function smoke() {
     await clickButton('.dialog-foot button', '미리보기');
     await expectPage(`document.querySelector('.template-preview .skill-detail .skill-body')?.textContent.endsWith('<단계>')`, 'Expected untruncated template');
   }
+  await gallery();
+  await clickButton('.gallery-cats button', '팀 운영');
+  assert.ok(await page.executeJavaScript("document.querySelector('.gallery-detail').innerText.includes('매주 금 16:00')"));
+  await clickButton('.dialog-foot button', '닫기');
   await pasteExample();
   await clickButton('.template-preview button', '스킬 1개 보기');
   assert.equal(await page.executeJavaScript("document.querySelector('.template-preview .dialog-body').scrollTop > 0"), true);
@@ -180,12 +196,50 @@ async function smoke() {
     id: 'check', convId: chat.id, botId: chat.botIds[0], prompt: '점검', schedule: { type: 'interval', minutes: 15 },
     enabled: true, failures: 0, createdAt: 1, lastRun: 0,
   });
+  view.routineInfo.check = { when: '15분마다', nextRun: Date.now() + 900000, url: null, error: null };
   sync.change();
   const botId = chat.botIds[0];
+  await expectPage("document.querySelector('#panel').innerText.includes('점검')", 'Expected routine');
+  await clickButton('#panel button', '일정 추가');
+  async function choose(kind: string) {
+    await page.executeJavaScript(`(() => {
+      const select = document.querySelector('.routine-editor [name=repeat]');
+      select.value = '${kind}'; select.dispatchEvent(new Event('change'));
+    })()`);
+  }
+  await choose('cron');
+  await page.executeJavaScript(`(() => {
+    const cron = document.querySelector('[name=cron]');
+    cron.value = '* * * * *'; cron.dispatchEvent(new Event('input', { bubbles:true }));
+  })()`);
+  assert.ok(await page.executeJavaScript("document.querySelector('.routine-editor .preview').innerText.includes('15분') && document.querySelector('.routine-editor .primary').disabled"));
+  await clickButton('.dialog-foot button', '취소');
+  await clickButton('#panel button', '편집');
+  assert.equal(await page.executeJavaScript("document.querySelector('[name=minutes]').value"), '15');
+  await choose('weekly');
+  await page.executeJavaScript(`(() => {
+    document.querySelectorAll('[name=day]').forEach(el => el.checked = ['1','5'].includes(el.value));
+    const time = document.querySelector('[name=time]');
+    time.value = '17:00'; time.dispatchEvent(new Event('input', { bubbles:true }));
+  })()`);
+  assert.ok(await page.executeJavaScript("document.querySelector('.routine-editor .preview').innerText.includes('다음 실행')"));
+  await clickButton('.dialog-foot button', '저장');
+  await expectPage(`document.querySelector('#panel').innerText.includes('매주 월·금 17:00') && document.querySelector('#panel').innerText.includes('다음 실행')`, 'Expected saved weekly run');
+  assert.equal(scheduleSaved, true);
+  await page.executeJavaScript("document.querySelector('.user-chip').click()");
+  await clickButton('.popover button', '설정');
+  await clickButton('.settings nav button', '루틴');
+  assert.ok(await page.executeJavaScript("document.querySelector('.settings').innerText.includes('다음 실행')"));
+  await clickButton('.settings .srow button', '편집');
+  assert.deepEqual(await page.executeJavaScript("[...document.querySelectorAll('[name=day]:checked')].map(el=>el.value)"), ['1', '5']);
+  await choose('monthly');
+  await clickButton('.dialog-foot button', '취소');
+  await page.executeJavaScript("document.querySelector('.settings .close').click()");
   const routineDisabled = `[...document.querySelectorAll('#panel button')].find(b => b.innerText === '지금 실행')?.disabled`;
   view.runtime.running = [chat.id];
   const progress = { done: 0, total: 3 };
   view.runtime.active[chat.id] = { botId, queue: [], phase: 'thinking', plans: { [botId]: progress } };
+  sync.refresh();
   await expectPage(routineDisabled, 'Expected disabled routine button');
   await expectPage(`document.querySelector('#chat .codex-progress')?.innerText.includes('0/3')`, 'Expected a plan without a checklist');
   chat.tasks = { goal: '내 작업', items: [{ text: '목록 확인', status: 'todo' }] };

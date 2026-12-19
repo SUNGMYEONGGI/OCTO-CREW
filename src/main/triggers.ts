@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
-import type { Routine, Schedule } from '../shared/types';
+import type { Routine } from '../shared/types';
+import { isEvent } from '../shared/schedule';
 
 type Fire = (routine: Routine, event: string) => void;
 interface Watch {
@@ -27,7 +28,6 @@ interface Pr {
   url: string;
   author?: { login?: string };
 }
-const isEvent = (s: Schedule): boolean => s.type === 'webhook' || s.type === 'file' || s.type === 'github';
 
 const PORT = 47819; // webhooks: POST http://127.0.0.1:47819/hook/<key> with Authorization: Bearer <token>
 const DEBOUNCE_MS = 5000;

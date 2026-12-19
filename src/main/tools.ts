@@ -14,7 +14,7 @@ import { searchMessages } from '../shared/search';
 import { APP_SERVER, type Bot, type Routine, type State, type Task } from '../shared/types';
 import type { AgentSdk } from './agent';
 import { forget, remember } from './memory';
-import type { ScheduleInput } from './routines';
+import { isEvent, nextRun, type ScheduleInput } from './routines';
 
 export interface NewBot { name: string; role: string; instructions?: string; model?: string; color?: string; shape?: number; greeting?: string }
 
@@ -146,12 +146,17 @@ function specs(ctx: ToolCtx): Spec[] {
     spec('propose_skill', '새 스킬을 제안합니다. 사용자가 카드의 저장 버튼을 눌러야 저장됩니다.', {
       name: z.string(), description: z.string(), body: z.string().describe('스킬 지침(마크다운)'),
     }, async () => '스킬 제안 카드를 보여줬습니다.'),
-    spec('schedule_routine', '이 대화에서 반복 실행할 루틴을 만듭니다. 시간: every_minutes(최소 15) 또는 daily_time(HH:MM). 이벤트: webhook(true면 로컬 웹훅 주소가 생김), watch_path(이 폴더의 파일이 바뀔 때), github_repo(owner/name 저장소의 PR이 열리거나 업데이트될 때) 중 하나를 주세요.', {
+    spec('schedule_routine', '이 대화에서 반복 실행할 루틴을 만듭니다. 시간: every_minutes(최소 15분), daily_time 또는 weekdays(평일, HH:MM), weekly(days는 일 0~토 6 배열, time은 HH:MM), monthly(day 1~31, time은 HH:MM), cron(분 시 일 월 요일, 숫자와 * , - / 지원, 일과 요일 중 하나는 *, 최소 15분 간격). Mac 현지 시각 기준이고 없는 날짜·시각은 건너뜁니다. 이벤트: webhook(true면 로컬 웹훅 주소가 생김), watch_path(이 폴더의 파일이 바뀔 때), github_repo(owner/name 저장소의 PR이 열리거나 업데이트될 때) 중 하나를 주세요.', {
       prompt: z.string(), every_minutes: z.number().optional(), daily_time: z.string().optional(),
+      weekdays: z.string().optional(),
+      weekly: z.object({ days: z.array(z.number().int().min(0).max(6)).min(1).max(7), time: z.string() }).optional(),
+      monthly: z.object({ day: z.number().int().min(1).max(31), time: z.string() }).optional(),
+      cron: z.string().max(256).optional(),
       webhook: z.boolean().optional(), watch_path: z.string().optional(), github_repo: z.string().optional(),
     }, async (args) => {
       const r = await ctx.createRoutine(args);
-      return `루틴을 만들었습니다 (${r.id})${r.schedule.type === 'webhook' ? `. 웹훅 주소: ${ctx.webhookUrl(r.schedule.key)} (이 컴퓨터에서만 POST로 호출 가능, 인증 토큰은 사용자가 채팅 오른쪽 루틴 목록에서 복사합니다)` : ''}`;
+      const next = isEvent(r.schedule) ? '' : ` · 다음 실행 ${new Date(nextRun(r)).toLocaleString('ko-KR')}`;
+      return `루틴을 만들었습니다 (${r.id})${next}${r.schedule.type === 'webhook' ? `. 웹훅 주소: ${ctx.webhookUrl(r.schedule.key)} (이 컴퓨터에서만 POST로 호출 가능, 인증 토큰은 사용자가 채팅 오른쪽 루틴 목록에서 복사합니다)` : ''}`;
     }),
     spec('message_bot', '다른 Bot에게 DM을 보내 일을 맡기거나 묻고, 그 Bot의 답을 받아옵니다.', {
       bot_name: z.string(), message: z.string(), attachments,

@@ -722,3 +722,48 @@ test('legacy numeric shapes still share the matching crew silhouette', t => {
   bot.shape = 13;
   assert.equal(actions.botTemplate(bot.id).shape, 1);
 });
+
+test('time editor validates membership and preserves history, disabled routines and event keys', async t => {
+  const { actions, state, bot, chat, sync, quit } = setup(t);
+  const input = { prompt: '  report  ', weekdays: '10:00' };
+  const save = (args = input, id?: string) => actions.saveTimeRoutine(chat.id, bot.id, args, id);
+  assert.throws(() => actions.saveTimeRoutine(chat.id, 'outside', input));
+  assert.throws(() => save({ ...input, prompt: '   ' }));
+  assert.throws(() => save({ ...input, weekdays: '25:00' }));
+  const hook = { prompt: 'hook', webhook: true };
+  assert.throws(() => actions.saveTimeRoutine(chat.id, bot.id, hook));
+  assert.equal(state.routines.length, 0);
+  const id = save();
+  const r = state.routines[0];
+  assert.equal(r.id, id);
+  assert.equal(r.prompt, 'report');
+  Object.assign(r, { enabled: false, createdAt: 1, lastRun: 2, failures: 5 });
+  save({ ...input, prompt: 'rename' }, id);
+  assert.equal(r.scheduleChangedAt, undefined);
+  const before = structuredClone(r);
+  assert.throws(() => save({ ...input, weekdays: 'oops' }, id));
+  assert.deepEqual(r, before);
+  save({ ...input, weekdays: '14:00' }, id);
+  assert.ok(r.scheduleChangedAt! > r.lastRun);
+  assert.deepEqual([r.enabled, r.createdAt, r.lastRun, r.failures], [false, 1, 2, 5]);
+  const event: Routine = { ...r, id: 'hook', schedule: { type: 'webhook', key: 'keep' } };
+  state.routines.push(event);
+  assert.throws(() => save(input, event.id));
+  assert.deepEqual(event.schedule, { type: 'webhook', key: 'keep' });
+  sync.change();
+  assert.deepEqual(quit().routines, state.routines);
+});
+
+test('invalid template schedules and the active-routine cap cannot leave a partial assistant', async t => {
+  const { actions, state, bot, chat } = setup(t);
+  const initial = [state.bots.length, state.convs.length];
+  const input = { prompt: 'check', every_minutes: 30 };
+  await assert.rejects(async () => actions.createAssistant('bad', {}, [input, { ...input, every_minutes: 1 }]));
+  assert.equal(state.routines.length, 0);
+  for (let i = 0; i < 19; i++) actions.saveTimeRoutine(chat.id, bot.id, input);
+  await assert.rejects(async () => actions.createAssistant('excess', {}, [input, input]));
+  assert.deepEqual([state.bots.length, state.convs.length], initial);
+  assert.equal(state.routines.length, 19);
+  actions.saveTimeRoutine(chat.id, bot.id, input);
+  assert.throws(() => actions.saveTimeRoutine(chat.id, bot.id, input));
+});

@@ -1,7 +1,7 @@
 // Bot templates for the + menu's gallery, by category. "비서" templates are
 // proactive assistants (ASSISTANT_RULES); the first four are also the
 // first-run starter team.
-import type { ScheduleInput } from '../main/routines';
+import type { TimeInput } from '../shared/schedule';
 
 export type BotTemplate = {
   name: string;
@@ -9,7 +9,7 @@ export type BotTemplate = {
   category: string;
   description: string;
   prompt: string;
-  routines: (ScheduleInput & { prompt: string })[];
+  routines: (TimeInput & { prompt: string })[];
   apps: string[]; // apps it works best with (matched to connected apps by name)
 };
 
@@ -50,7 +50,7 @@ export const TEMPLATES: BotTemplate[] = [
     prompt: '당신은 리서치 분석가입니다. 주제를 웹에서 조사해 핵심 결론, 근거, 반대 의견, 아직 모르는 것을 나눠 정리하고, 모든 주장에 출처 링크를 답니다. 출처가 약한 내용은 그렇다고 밝힙니다.', routines: [] },
   { category: '리서치', name: '논문 요약가', description: '논문 PDF를 연구 질문·방법·결과·한계로 정리해요', apps: [],
     prompt: '당신은 논문 요약가입니다. 첨부된 논문을 연구 질문, 방법, 주요 결과(수치 포함), 기여, 한계, 후속 연구 아이디어로 정리합니다. 논문에 없는 내용은 추측하지 않습니다.', routines: [] },
-  { category: '리서치', name: '경쟁사 모니터', description: '정해 둔 회사들의 새 소식을 매주 모아 알려줘요', apps: [],
+  { category: '리서치', name: '경쟁사 모니터', description: '정해 둔 회사들의 새 소식을 매일 모아 알려줘요', apps: [],
     prompt: '당신은 경쟁사 모니터입니다. 사용자가 알려 준 회사들의 제품 발표, 가격 변경, 채용, 보도를 찾아 무엇이 바뀌었고 우리에게 어떤 의미인지 짧게 정리합니다. 회사 목록은 remember로 기억합니다.',
     routines: [{ daily_time: '09:30', prompt: '기억해 둔 회사들의 지난 하루 새 소식이 있으면 정리해줘. 없으면 조용히 넘어가.' }] },
   { category: '글쓰기', name: '문서 편집자', description: '초안을 읽기 쉽게 다듬고 바꾼 이유를 함께 알려줘요', apps: ['Notion', 'Google Drive'],
@@ -59,7 +59,7 @@ export const TEMPLATES: BotTemplate[] = [
     prompt: '당신은 회의록 담당자입니다. 회의 메모나 녹취를 결정 사항, 할 일(담당자·기한), 미결 질문, 다음 회의 안건으로 정리합니다. 누가 말했는지 불확실하면 표시합니다.', routines: [] },
   { category: '팀 운영', name: '주간 보고 작성', description: '한 주의 대화와 작업을 모아 금요일마다 보고서를 써요', apps: ['Slack', 'GitHub', 'Notion'],
     prompt: '당신은 주간 보고 작성자입니다. 한 주 동안 끝낸 일, 진행 중인 일, 막힌 일, 다음 주 계획을 연결된 앱과 지난 대화에서 찾아 정리합니다. 숫자와 링크로 근거를 붙입니다.',
-    routines: [{ daily_time: '16:00', prompt: '오늘이 금요일이면 이번 주 주간 보고를 작성해줘. 금요일이 아니면 조용히 넘어가.' }] },
+    routines: [{ weekly: { days: [5], time: '16:00' }, prompt: '이번 주 주간 보고를 작성해줘.' }] },
   { category: '팀 운영', name: '에이전트 오케스트레이터', description: '큰 일을 나눠 다른 Bot들에게 맡기고 결과를 합쳐요', apps: [],
     prompt: '당신은 에이전트 오케스트레이터입니다. 큰 요청을 독립적인 하위 작업으로 나누고, 알맞은 Bot이 없으면 create_bot으로 만들고, message_bots로 동시에 맡긴 뒤 결과를 검토해 하나로 합칩니다. track_tasks로 진행 상황을 보여 줍니다.', routines: [] },
 ];

@@ -11,6 +11,8 @@ import {
   outcomeLabel, type Child, type MenuItem,
 } from './ui';
 import { createTemplateButton, importTemplate, pasteTemplate, shareBot, shareButtons, templateDetails } from './share';
+import { describe, isEvent, timeSchedule } from '../shared/schedule';
+import { openRoutine, routineWhen } from './routines';
 import { applyPatch } from '../shared/state-patch';
 import { searchMessages } from '../shared/search';
 import { md, renderDiagrams, openViewer, voiceBubble, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
@@ -1069,13 +1071,15 @@ function buildComposer() {
 function routinesSection(c: Conv): Child[] {
   const url = (r: Routine) => S.routineInfo?.[r.id]?.url || '';
   const list = S.routines.filter((r) => r.convId === c.id);
-  if (!list.length) return [h('div', { class: 'hint' }, '루틴은 이 Bot이 일정이나 이벤트(웹훅, 폴더 변경, GitHub PR)에 따라 실행하는 작업입니다. 채팅으로 설정해 달라고 요청해 주세요.')];
   return [
-    h('div', { class: 'section-title' }, '루틴'),
-    h('div', { class: 'list' }, list.map((r) => h('div', {},
+    h('div', { class: 'section-title' }, '루틴', h('button', { class: 'btn ghost', onclick: () => openRoutine(S, c.id) }, '일정 추가')),
+    !list.length ? h('div', { class: 'hint' }, '정해진 시간에 Bot이 작업해요. 웹훅, 폴더 변경, GitHub PR은 채팅으로 요청할 수 있어요.') :
+    h('div', { class: 'list routine-list' }, list.map((r) => h('div', {},
       h('div', { class: 'row' }, h('span', { class: 'grow' }, r.prompt), toggle(r.enabled, (v) => act('setRoutineEnabled', r.id, v))),
       h('div', { class: 'row small muted' },
-        h('span', { class: 'grow' }, `${S.routineInfo?.[r.id]?.when || ''}${c.kind === 'group' ? ` · ${botById(r.botId)?.name}` : ''}${r.failures ? ` · 실패 ${r.failures}회` : ''}`, S.routineInfo?.[r.id]?.error ? h('span', { class: 'danger' }, ` · ${S.routineInfo[r.id].error}`) : null),
+        h('span', { class: 'grow' }, `${routineWhen(S, r)}${c.kind === 'group' ? ` · ${botById(r.botId)?.name}` : ''}${r.failures ? ` · 실패 ${r.failures}회` : ''}`, S.routineInfo?.[r.id]?.error ? h('span', { class: 'danger' }, ` · ${S.routineInfo[r.id].error}`) : null)),
+      h('div', { class: 'row routine-actions' },
+        !isEvent(r.schedule) && h('button', { class: 'btn ghost', onclick: () => openRoutine(S, c.id, r) }, '편집'),
         url(r) ? h('button', { class: 'btn ghost', title: `${url(r)}\nAuthorization: Bearer 토큰이 필요해요`, onclick: async () => {
           if (await act('webhookCommand', r.id)) toast('토큰이 들어간 curl 명령을 복사했어요');
         } }, icon('copy', 14), ' 호출 명령') : null,
@@ -1365,7 +1369,7 @@ function openGallery() {
     fill(detail, t ? [
       h('div', { style: 'font-weight:600;font-size:17px' }, t.name), h('div', { class: 'muted small' }, `${t.category} · ${t.description}`),
       h('div', { class: 'label' }, '지침'), h('div', { class: 'small' }, t.prompt),
-      t.routines.length ? [h('div', { class: 'label' }, '루틴'), t.routines.map((r) => h('div', { class: 'small' }, icon('clock', 13), ` ${r.daily_time ? `매일 ${r.daily_time}` : `${r.every_minutes}분마다`} · ${r.prompt}`))] : null,
+      t.routines.length ? [h('div', { class: 'label' }, '루틴'), t.routines.map((r) => h('div', { class: 'small' }, icon('clock', 13), ` ${describe(timeSchedule(r))} · ${r.prompt}`))] : null,
       t.apps.length ? [h('div', { class: 'label' }, '함께 쓰는 앱'), h('div', { class: 'attach-row from-bot', style: 'margin-left:0' }, t.apps.map((a) => h('span', { class: 'chip' }, a, connected(a) ? h('span', { class: 'muted' }, ' · 연결됨') : null)))] : null,
       h('div', { class: 'btns', style: 'margin-top:16px' }, h('button', { class: 'btn primary', onclick: () => createFromTemplate(t) }, '이 템플릿으로 만들기')),
     ] : null);

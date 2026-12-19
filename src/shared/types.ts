@@ -205,9 +205,14 @@ export interface Plugin {
   enabled: boolean;
 }
 
-export type Schedule =
+export type TimeSchedule =
   | { type: 'interval'; minutes: number }
   | { type: 'daily'; time: string }
+  | { type: 'weekly'; days: number[]; time: string }
+  | { type: 'monthly'; day: number; time: string }
+  | { type: 'cron'; expression: string };
+
+export type Schedule = TimeSchedule
   | { type: 'webhook'; key: string }
   | { type: 'file'; path: string }
   | { type: 'github'; repo: string };
@@ -221,6 +226,7 @@ export interface Routine {
   enabled: boolean;
   createdAt: number;
   lastRun: number;
+  scheduleChangedAt?: number;
   failures: number;
   pending?: string[];
 }
@@ -370,7 +376,7 @@ export interface McpStatus {
 }
 
 export interface Broadcast extends State {
-  routineInfo: Record<string, { when: string; url: string | null; error: string | null }>;
+  routineInfo: Record<string, { when: string; nextRun: number | null; url: string | null; error: string | null }>;
   runtime: {
     pending: Approval[];
     running: string[];

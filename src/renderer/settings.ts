@@ -3,6 +3,8 @@ import type { Actions } from '../main/main';
 import { APP_TOOLS, UNATTENDED } from '../shared/types';
 import type { Broadcast, Effect, Provider, Settings, Skill, Usage } from '../shared/types';
 import { h, fill, $, act, icon, editing, openModal, closeModal, userAvatar, toggle, avatar, popover, toast, modelName, modelOptions, outcomeLabel, dialog, skillDetail, type Child } from './ui';
+import { isEvent } from '../shared/schedule';
+import { openRoutine, routineWhen } from './routines';
 import { LOGOS } from './logos';
 
 type Tab = 'general' | 'computer' | 'usage' | 'update' | 'skills' | 'routines' | 'activity';
@@ -18,7 +20,7 @@ export const SETTINGS_TABS: [Tab, string, string, boolean?][] = [
   ['usage', '사용량 및 청구', 'chart'],
   ['update', '업데이트', 'update'],
   ['skills', '스킬', 'sparkle'],
-  ['routines', '루틴', 'clock', true],
+  ['routines', '루틴', 'clock'],
   ['activity', '활동 기록', 'list', true],
 ];
 
@@ -442,12 +444,15 @@ const VIEWS: Record<Tab, () => Child[]> = {
   routines() {
     const bot = (id: string) => S.bots.find((b) => b.id === id);
     const conv = (id: string) => S.convs.find((c) => c.id === id);
+    const edit = (r?: Broadcast['routines'][number]) => openRoutine(S, r?.convId, r, () => openSettings('routines'));
     return [
-      h('p', { class: 'muted small' }, '루틴은 Bot이 일정에 따라 실행하는 반복 작업이에요. 채팅으로 설정해 달라고 요청하세요. 최소 15분 간격, 최대 20개, 10번 연속 실패하면 자동으로 꺼져요.'),
-      h('div', { class: 'group' }, S.routines.length ? S.routines.map((r) => h('div', { class: 'srow' },
+      h('div', { class: 'row' }, h('p', { class: 'muted small grow' }, '최소 15분 간격으로 최대 20개까지 켤 수 있어요. 10번 연속 실패하면 자동으로 꺼져요.'),
+        h('button', { class: 'btn', onclick: () => edit() }, '일정 추가')),
+      h('div', { class: 'group routine-list' }, S.routines.length ? S.routines.map((r) => h('div', { class: 'srow' },
         avatar(bot(r.botId), 26),
         h('div', { class: 'grow' }, h('div', { class: 'label' }, r.prompt),
-          h('div', { class: 'desc' }, `${S.routineInfo[r.id]?.when || ''} · ${conv(r.convId)?.name || bot(r.botId)?.name || ''} · 마지막 실행 ${r.lastRun ? new Date(r.lastRun).toLocaleString() : '없음'}${r.failures ? ` · 연속 실패 ${r.failures}` : ''}`)),
+          h('div', { class: 'desc' }, `${routineWhen(S, r)} · ${conv(r.convId)?.name || bot(r.botId)?.name || ''} · 마지막 실행 ${r.lastRun ? new Date(r.lastRun).toLocaleString() : '없음'}${r.failures ? ` · 연속 실패 ${r.failures}` : ''}`)),
+        !isEvent(r.schedule) && h('button', { class: 'btn ghost', onclick: () => edit(r) }, '편집'),
         toggle(r.enabled, (v) => act('setRoutineEnabled', r.id, v)),
         h('button', { class: 'x', onclick: () => act('deleteRoutine', r.id) }, '×')))
         : h('div', { class: 'srow muted' }, '아직 루틴이 없어요')),

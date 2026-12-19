@@ -36,9 +36,9 @@ Superpowers의 executing-plans로 하나의 기능 브랜치에서 순서대로 
 
 ### Task 4: 시간 일정 편집
 
-- [ ] `test/routines.test.ts`에서 평일, 요일 조합, 31일, 윤년, DST, 사용자 지정 15분 하한을 검증한다. 기존 이벤트 및 실패 기록 보존을 확인한다.
-- [ ] `src/main/routines.ts`의 validateSchedule, nextRun, describe와 `src/main/tools.ts`의 schedule_routine을 함께 확장한다. 메인에서 변경한 시각을 기준으로 다음 실행을 계산한다.
-- [ ] 대화와 설정의 편집기 및 템플릿 요약을 Electron에서 확인한다. 공통 검사 후 #70을 커밋한다.
+- [x] `test/routines.test.ts`에서 평일, 요일 조합, 31일, 윤년, DST, 사용자 지정 15분 하한을 검증한다. 기존 이벤트 및 실패 기록 보존을 확인한다.
+- [x] `src/main/routines.ts`의 validateSchedule, nextRun, describe와 `src/main/tools.ts`의 schedule_routine을 함께 확장한다. 메인에서 변경한 시각을 기준으로 다음 실행을 계산한다.
+- [x] 대화와 설정의 편집기 및 템플릿 요약을 Electron에서 확인한다. 공통 검사 후 #70을 커밋한다.
 
 ### Task 5: 장기 부재 시 일시정지
 

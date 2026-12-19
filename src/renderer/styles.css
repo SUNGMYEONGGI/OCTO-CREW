@@ -211,6 +211,13 @@ pre, code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 1
 .list { border: 1px solid var(--stroke); border-radius: 14px; overflow: hidden; background: var(--pane); }
 .list > * { padding: 10px 14px; border-top: 1px solid var(--stroke); }
 .list > :first-child { border-top: 0; }
+.routine-list { overflow-wrap: anywhere; }
+.routine-actions { flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
+.routine-actions .btn, .section-title .btn { padding: 4px 7px; font-size: 13px; }
+.routine-editor .dialog-body > * { flex-shrink: 0; }
+.routine-editor .field { margin: 5px 0; }
+.schedule-fields .row { justify-content: space-between; flex-wrap: wrap; margin-bottom: 12px; }
+.schedule-fields .row label { cursor: pointer; display: flex; align-items: center; gap: 3px; }
 .list .empty-row { color: var(--muted); font-size: 14px; }
 .file { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; font-size: 14.5px; }
 .file:hover { background: var(--soft); }

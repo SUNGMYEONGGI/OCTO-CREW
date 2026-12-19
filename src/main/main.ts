@@ -127,7 +127,9 @@ function snapshot(): Broadcast {
   return {
     ...state,
     routineInfo: Object.fromEntries(state.routines.map((r) => [r.id, {
-      when: routines.describe(r.schedule), url: r.schedule.type === 'webhook' ? triggers.webhookUrl(r.schedule.key) : null, error: triggers.status(r),
+      when: routines.describe(r.schedule),
+      nextRun: r.enabled && !routines.isEvent(r.schedule) ? routines.nextRun(r) : null,
+      url: r.schedule.type === 'webhook' ? triggers.webhookUrl(r.schedule.key) : null, error: triggers.status(r),
     }])),
     runtime: { pending: runtime.pending, running: [...runtime.running.keys()], active: runtime.active, started: runtime.started, history: runtime.history },
     mcpStatus: mcp.status(),
@@ -359,15 +361,25 @@ function askApproval(conv: Conv, bot: Bot, call: Call, signal: AbortSignal): Pro
   });
 }
 
+function checkCapacity(count = 1) {
+  if (state.routines.filter(r => r.enabled).length + count > routines.MAX_ENABLED) throw new Error(`활성 루틴은 최대 ${routines.MAX_ENABLED}개입니다`);
+}
+
+function routinePrompt(value: string) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('루틴으로 실행할 작업을 입력해 주세요');
+  return value.trim();
+}
+
+function newRoutine(convId: string, botId: string, prompt: string, schedule: Routine['schedule']): Routine {
+  return { id: store.id('rtn'), convId, botId, prompt, schedule, enabled: true, createdAt: Date.now(), lastRun: 0, failures: 0 };
+}
+
 async function createRoutine(conv: Conv, bot: Bot, args: ScheduleInput & { prompt: string }): Promise<Routine> {
-  if (state.routines.filter((r) => r.enabled).length >= routines.MAX_ENABLED) throw new Error(`활성 루틴은 최대 ${routines.MAX_ENABLED}개입니다`);
-  const routine: Routine = {
-    id: store.id('rtn'), convId: conv.id, botId: bot.id, prompt: args.prompt,
-    schedule: routines.validateSchedule(args), enabled: true, createdAt: Date.now(), lastRun: 0, failures: 0,
-  };
+  checkCapacity();
+  const routine = newRoutine(conv.id, bot.id, routinePrompt(args.prompt), routines.validateSchedule(args));
   state.routines.push(routine);
   try {
-    await syncTriggers(routine.schedule.type === 'webhook' ? routine.id : undefined);
+    if (routines.isEvent(routine.schedule)) await syncTriggers(routine.schedule.type === 'webhook' ? routine.id : undefined);
     sync.change();
   } catch (err) {
     state.routines = state.routines.filter((r) => r.id !== routine.id);
@@ -1771,18 +1783,36 @@ const actions = {
   },
   setPluginEnabled,
   removePlugin,
+  saveTimeRoutine(convId: string, botId: string, input: routines.TimeInput & { prompt: string }, id?: string): string {
+    const conv = findConv(convId);
+    if (!conv.botIds.includes(botId) || !findBot(botId)) throw new Error('대화에 참여한 Bot을 골라 주세요');
+    const prompt = routinePrompt(input.prompt);
+    const schedule = routines.timeSchedule(input);
+    if (id !== undefined) {
+      const r = findIn(state.routines, id);
+      if (r.convId !== convId || r.botId !== botId || routines.isEvent(r.schedule)) throw new Error('이 시간 루틴을 편집할 수 없어요');
+      if (!isDeepStrictEqual(schedule, r.schedule)) r.scheduleChangedAt = Date.now();
+      Object.assign(r, { prompt, schedule });
+      return r.id;
+    }
+    checkCapacity();
+    const r = newRoutine(convId, botId, prompt, schedule);
+    state.routines.push(r);
+    return r.id;
+  },
   setRoutineEnabled(id: string, enabled: boolean) {
     const routine = findIn(state.routines, id);
-    if (enabled && state.routines.filter((r) => r.enabled).length >= routines.MAX_ENABLED) throw new Error(`활성 루틴은 최대 ${routines.MAX_ENABLED}개입니다`);
+    if (enabled && !routine.enabled) checkCapacity();
     Object.assign(routine, { enabled, failures: 0 });
     return syncTriggers();
   },
   // An assistant template: the bot plus the routines that make it proactive.
-  async createAssistant(name: string, look: Partial<Bot>, routineList: (ScheduleInput & { prompt: string })[] = []): Promise<string> {
-    const convId = actions.createBot(name, look);
-    const conv = findConv(convId);
-    for (const r of routineList) await createRoutine(conv, getBot(conv.botIds[0]), r);
-    return convId;
+  async createAssistant(name: string, look: Partial<Bot>, routineList: (routines.TimeInput & { prompt: string })[] = []): Promise<string> {
+    checkCapacity(routineList.length);
+    const drafts = routineList.map(r => ({ prompt: routinePrompt(r.prompt), schedule: routines.timeSchedule(r) }));
+    const conv = findConv(actions.createBot(name, look));
+    for (const r of drafts) state.routines.push(newRoutine(conv.id, conv.botIds[0], r.prompt, r.schedule));
+    return conv.id;
   },
   deleteRoutine(id: string) {
     state.routines = state.routines.filter((r) => r.id !== id);
