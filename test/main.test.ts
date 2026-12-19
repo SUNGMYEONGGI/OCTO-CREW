@@ -8,7 +8,7 @@ import * as gateway from '../src/main/gateway';
 import * as routines from '../src/main/routines';
 import * as tools from '../src/main/tools';
 import * as plugins from '../src/main/plugins';
-import { pendingPrompt, mentionedBots } from '../src/main/transcript';
+import { pendingPrompt, mentionedIds } from '../src/main/transcript';
 import { substitute, toSdkConfig } from '../src/main/mcp';
 import * as providers from '../src/main/providers';
 import * as rename from '../src/main/rename';
@@ -244,8 +244,8 @@ test('transcript points to handed-off files in the receiving workspace', () => {
 
 test('transcript resolves overlapping bot mentions', () => {
   const bots = makeBots();
-  assert.deepEqual(mentionedBots('@RO 그리고 @RO Agent 확인', bots), ['b2', 'b1']);
-  assert.deepEqual(mentionedBots('@ro agent만', bots), ['b1']);
+  assert.deepEqual(mentionedIds('@RO 그리고 @RO Agent 확인', bots), ['b2', 'b1']);
+  assert.deepEqual(mentionedIds('@ro agent만', bots), ['b1']);
 });
 
 test('plugins read Claude Code manifests, MCP paths and skill frontmatter', (t) => {

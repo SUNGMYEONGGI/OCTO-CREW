@@ -50,20 +50,20 @@ function pendingPrompt(
   return { text: parts.join('\n\n'), images };
 }
 
-// Returns member bot ids @mentioned in text, longest names first so
+// Resolve Bot or app mentions, longest names first so
 // "@RO Agent" doesn't also match a bot called "RO".
-function mentionedBots(text: string, members: Pick<Bot, 'id' | 'name'>[]): string[] {
+function mentionedIds(text: string, members: { id: string; name: string }[]): string[] {
   const lower = text.toLowerCase();
   const found: { id: string; at: number }[] = [];
   let rest = lower;
-  for (const bot of [...members].sort((a, b) => b.name.length - a.name.length)) {
-    const tag = `@${bot.name.toLowerCase()}`;
+  for (const member of [...members].sort((a, b) => b.name.length - a.name.length)) {
+    const tag = `@${member.name.toLowerCase()}`;
     if (rest.includes(tag)) {
-      found.push({ id: bot.id, at: lower.indexOf(tag) });
+      found.push({ id: member.id, at: lower.indexOf(tag) });
       rest = rest.split(tag).join(' ');
     }
   }
   return found.sort((a, b) => a.at - b.at).map((f) => f.id);
 }
 
-export { pendingPrompt, mentionedBots };
+export { pendingPrompt, mentionedIds };

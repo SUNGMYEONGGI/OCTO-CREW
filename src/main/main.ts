@@ -22,7 +22,7 @@ import * as providers from './providers';
 import * as rename from './rename';
 import * as imagegen from './imagegen';
 import * as update from './update';
-import { pendingPrompt, mentionedBots } from './transcript';
+import { pendingPrompt, mentionedIds } from './transcript';
 import os from 'node:os';
 import type { ThreadEvent, ThreadItem } from '@openai/codex-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -41,6 +41,7 @@ import { readXlsx, type Sheet } from './xlsx';
 import type { Prompt } from './transcript';
 
 type Tag = { threadOf?: string; viaBotId?: string };
+type TurnContext = { tag: Tag; appIds: string[] };
 type ApprovalDone = (decision: 'allow' | 'deny' | 'always', args?: Record<string, unknown>) => void;
 
 // Bot workspaces sit next to the data folder, not inside it: a step up from a
@@ -409,9 +410,10 @@ const promptOpts = () => ({ bots: state.bots, userName: state.settings.userName,
 // recent tail goes in as a summary (cached on the conversation, extended as it grows).
 const COMPACT_CHARS = 40_000;
 const KEEP_RECENT = 20; // messages replayed verbatim
-async function replayPrompt(conv: Conv, bot: Bot, signal: AbortSignal): Promise<Prompt> {
-  const full = pendingPrompt(conv, bot.id, promptOpts(), 0);
-  const cut = conv.messages.length - KEEP_RECENT;
+async function replayPrompt(conv: Conv, signal: AbortSignal): Promise<Prompt> {
+  const full = pendingPrompt(conv, null, promptOpts());
+  const end = conv.messages.length;
+  const cut = end - KEEP_RECENT;
   if (full.text.length <= COMPACT_CHARS || cut <= 0) return full;
   if (!conv.summary || conv.messages.length - conv.summary.upto > 2 * KEEP_RECENT) {
     const from = conv.summary?.upto || 0;
@@ -428,7 +430,7 @@ async function replayPrompt(conv: Conv, bot: Bot, signal: AbortSignal): Promise<
   }
   const summary = conv.summary;
   if (!summary) return full;
-  const recent = pendingPrompt(conv, bot.id, promptOpts(), summary.upto);
+  const recent = pendingPrompt({ kind: conv.kind, messages: conv.messages.slice(0, end) }, null, promptOpts(), summary.upto);
   return { text: `(앞선 대화 요약)\n${summary.text}\n\n(최근 대화)\n${recent.text}`, images: recent.images };
 }
 
@@ -441,18 +443,18 @@ function countUsage(botId: string, model: string, costUsd: number, inputTokens: 
 }
 
 // A turn that falls back to the bot's fallback model once when its model is down.
-async function turnWithFallback(conv: Conv, bot: Bot, initiator: Initiator, signal: AbortSignal, tag: Tag = {}): Promise<boolean> {
-  if (await botTurn(conv, bot, initiator, signal, tag)) return true;
+async function turnWithFallback(conv: Conv, bot: Bot, initiator: Initiator, signal: AbortSignal, context: TurnContext): Promise<boolean> {
+  if (await botTurn(conv, bot, initiator, signal, context)) return true;
   const last = conv.messages.at(-1);
   const fallback = bot.fallbackModel;
   if (signal.aborted || !fallback || fallback === (bot.model || state.settings.model) || !last?.modelDown || last.botId !== bot.id) return false;
   conv.messages.pop();
-  return botTurn(conv, bot, initiator, signal, tag, fallback);
+  return botTurn(conv, bot, initiator, signal, context, fallback);
 }
 
 // One bot answers through the Claude Agent SDK. Returns false on error.
 // tag: fields stamped on every message of this turn ({ threadOf } or { viaBotId }).
-async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: AbortSignal, tag: Tag = {}, modelOverride?: string): Promise<boolean> {
+async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: AbortSignal, { tag, appIds }: TurnContext, modelOverride?: string): Promise<boolean> {
   conv.sessions ||= {};
   const session = conv.sessions[bot.id] || { id: null, cursor: 0 };
   const cursorBefore = session.cursor;
@@ -461,17 +463,16 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const model = modelOverride || bot.model || state.settings.model;
   const engine: 'codex' | 'claude' = model.startsWith('openai:') ? 'codex' : 'claude';
   if ((session.engine || 'claude') !== engine) Object.assign(session, { id: null, cursor: 0, engine });
-  const pending = session.id
-    ? pendingPrompt(conv, bot.id, promptOpts(), session.cursor)
-    : await replayPrompt(conv, bot, signal);
-  if (signal.aborted) return false;
   // The last message this prompt covers. Team members can answer at the same
   // time, so the cursor moves only past what this bot was actually shown.
   const seenId = conv.messages.at(-1)?.id;
+  const pending = session.id
+    ? pendingPrompt(conv, bot.id, promptOpts(), session.cursor)
+    : await replayPrompt(conv, signal);
+  if (signal.aborted) return false;
   const { images } = pending;
-  // "@Notion" in the chat points the bot at that app, even one it isn't set up with.
   const available = mcp.usableServers(state.mcpServers);
-  const tagged = available.filter((sv) => pending.text.toLowerCase().includes(`@${sv.name.toLowerCase()}`));
+  const tagged = available.filter((sv) => appIds.includes(sv.id));
   const others = state.bots.filter((b) => b.id !== bot.id).map((b) => b.name);
   const threadNote = tag.threadOf ? `\n\n(스레드 대화입니다${conv.kind === 'dm' && conv.botIds[0] !== bot.id ? ` — ${findBot(conv.botIds[0])?.name}와(과) 사용자의 대화에 초대받았습니다` : ''}. 다른 Bot의 의견이나 도움이 필요하면 답에서 @이름으로 부르세요. 부른 Bot이 이 스레드에서 이어서 답합니다. 부를 수 있는 Bot: ${others.join(', ')}. 할 말이 끝났으면 아무도 부르지 마세요.)` : '';
   const quiet = initiator === 'routine' || initiator === 'event' ? `\n\n(정기 점검입니다. 사용자에게 먼저 알릴 만한 새 소식이나 할 일이 없으면 다른 말 없이 정확히 ${QUIET} 이라고만 답하세요. 있으면 바로 본론부터 알려 주세요.)` : '';
@@ -785,9 +786,11 @@ function notify(bot: Bot, body: string | undefined): void {
 
 // Runs the responders in order; in a group, a reply that @mentions another
 // member hands the conversation to it (bounded so bots can't loop forever).
-async function respond(conv: Conv, botIds: string[], initiator: Initiator, tag: Tag = {}, child?: AbortController): Promise<boolean> {
+async function respond(conv: Conv, botIds: string[], initiator: Initiator, { request = '', ...tag }: Tag & { request?: string } = {}, child?: AbortController): Promise<boolean> {
   const controller = child ?? new AbortController();
   if (controller.signal.aborted || runtime.running.has(conv.id)) return false;
+  // Resolve app access once from the direct request, never from replay, files or another Bot.
+  const context = { tag, appIds: request ? mentionedIds(request, mcp.usableServers(state.mcpServers)) : [] };
   sync.change();
   runtime.running.set(conv.id, controller);
   runtime.started[conv.id] = Date.now();
@@ -795,7 +798,7 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, tag: 
   let ok = true;
   const run = async (bot: Bot) => {
     ran.add(bot.id);
-    if (!(await turnWithFallback(conv, bot, initiator, controller.signal, tag))) ok = false;
+    if (!(await turnWithFallback(conv, bot, initiator, controller.signal, context))) ok = false;
   };
   try {
     if (child && conv.kind === 'group') {
@@ -812,7 +815,7 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, tag: 
       if (conv.kind !== 'group' && !tag.threadOf) continue;
       const reply = conv.messages.slice(before).filter((m) => m.role === 'assistant').map((m) => m.content).join('\n');
       const members = (tag.threadOf ? state.bots : conv.botIds.map(findBot).filter(isBot)).filter((b) => b.id !== bot.id);
-      for (const id of mentionedBots(reply, members)) if (!queue.includes(id)) queue.push(id);
+      for (const id of mentionedIds(reply, members)) if (!queue.includes(id)) queue.push(id);
     }
   } catch (err) {
     ok = false;
@@ -849,19 +852,19 @@ async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal
   });
 }
 
-function postUserMessage(conv: Conv, fields: Partial<Message>, initiator: Initiator = 'user'): Promise<boolean> {
+function postUserMessage(conv: Conv, fields: Partial<Message>, request = ''): Promise<boolean> {
   conv.messages.push({ content: '', ...fields, id: store.id('msg'), role: 'user', ts: Date.now() });
   touch(conv);
   if (fields.threadOf) {
     // Threads are where bots talk to each other: any bot can be @named into one;
     // otherwise the bots already in the thread answer.
-    const named = mentionedBots(fields.content || '', state.bots);
-    return respond(conv, named.length ? named : threadBots(conv, fields.threadOf), initiator, { threadOf: fields.threadOf });
+    const named = mentionedIds(fields.content || '', state.bots);
+    return respond(conv, named.length ? named : threadBots(conv, fields.threadOf), 'user', { threadOf: fields.threadOf, request });
   }
   const members = conv.botIds.map(findBot).filter(isBot);
   const everyone = /@(모든 사람|everyone)/i.test(fields.content || '');
-  const mentioned = conv.kind === 'group' && !everyone ? mentionedBots(fields.content || '', members) : [];
-  return respond(conv, mentioned.length ? mentioned : conv.botIds, initiator);
+  const mentioned = conv.kind === 'group' && !everyone ? mentionedIds(fields.content || '', members) : [];
+  return respond(conv, mentioned.length ? mentioned : conv.botIds, 'user', { request });
 }
 
 // Bots taking part in a thread: the root's author and everyone who replied.
@@ -1081,7 +1084,7 @@ async function runRoutine(routine: Routine, conv: Conv, event: string | null = n
   const updatedAt = conv.updatedAt;
   conv.messages.push({ id: store.id('msg'), role: 'user', ts: Date.now(), content: `⏰ 루틴: ${routine.prompt}`, routineId: routine.id, ...(event ? { event } : {}) });
   touch(conv);
-  const ok = await respond(conv, [routine.botId], event ? 'event' : 'routine');
+  const ok = await respond(conv, [routine.botId], event ? 'event' : 'routine', { request: routine.prompt });
   const run = conv.messages.slice(start);
   const said = run.filter((m) => m.role === 'assistant' && (m.content || m.error));
   if (ok && said.length && said.every((m) => m.content.trim() === QUIET) && !run.some((m) => m.card)) {
@@ -1240,7 +1243,7 @@ const actions = {
   },
   send(convId: string, content: string, attachments: Attachment[] = [], skillId: string | null = null, extra: Partial<Message> = {}) {
     const conv = findConv(convId);
-    postUserMessage(conv, { content, attachments, skillId, ...extra });
+    postUserMessage(conv, { content, attachments, skillId, ...extra }, content);
   },
   stop(convId: string) {
     runtime.running.get(convId)?.abort();
