@@ -11,10 +11,11 @@ export type StatePatch = Partial<Omit<Broadcast, 'convs' | 'audit'>> & {
   chats?: ChatPatch[];
   order?: string[];
   auditTail?: { append: AuditEntry[]; length: number };
+  auditEdits?: AuditEntry[];
 };
 
 export function applyPatch(previous: Broadcast, patch: StatePatch): Broadcast {
-  const { chats, order, auditTail, ...fields } = patch;
+  const { chats, order, auditTail, auditEdits, ...fields } = patch;
   const state = { ...previous, ...fields };
   if (chats || order) {
     const byId = new Map(previous.convs.map((c) => [c.id, c]));
@@ -32,6 +33,10 @@ export function applyPatch(previous: Broadcast, patch: StatePatch): Broadcast {
   if (auditTail) {
     const { append, length } = auditTail;
     state.audit = length ? previous.audit.concat(append).slice(-length) : [];
+  }
+  if (auditEdits?.length) {
+    const edits = new Map(auditEdits.map(entry => [entry.id, entry]));
+    state.audit = state.audit.map(entry => edits.get(entry.id) ?? entry);
   }
   return state;
 }

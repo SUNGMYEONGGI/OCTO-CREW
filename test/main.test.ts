@@ -916,3 +916,10 @@ test('webhook server fires once for an authenticated request (#12)', async (t) =
   assert.equal(fired.length, 1);
   assert.match(fired[0], /hi$/);
 });
+
+test('audit masking preserves JSON types and masks secrets in nested argument keys and values', () => {
+  const value = 'key"quoted\n';
+  const args = { [value]: [value, true, null, { arg: 'true' }] };
+  assert.deepStrictEqual(gateway.maskArgs(args, [value, 'true']), { '••••': ['••••', true, null, { arg: '••••' }] });
+  assert.strictEqual(args[value][0], value);
+});

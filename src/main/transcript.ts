@@ -1,7 +1,7 @@
 // Turns the part of a conversation a bot hasn't seen yet into its next prompt.
 // The SDK session keeps everything before that, so each turn only sends what's
 // new: user messages and, in a group, the other bots' replies.
-import type { Bot, Conv, Message, Skill } from '../shared/types';
+import type { Bot, Conv, McpServer, Message, Skill } from '../shared/types';
 
 export interface Prompt {
   text: string;
@@ -66,4 +66,18 @@ function mentionedBots(text: string, members: Pick<Bot, 'id' | 'name'>[]): strin
   return found.sort((a, b) => a.at - b.at).map((f) => f.id);
 }
 
-export { pendingPrompt, mentionedBots };
+// App mentions can grant access. Reject email addresses and partial names.
+function mentionedApps(text: string, servers: McpServer[]): string[] {
+  const lower = text.toLowerCase();
+  const apps = servers.map(s => ({ id: s.id, name: s.name.toLowerCase() })).sort((a, b) => b.name.length - a.name.length);
+  const ids = new Set<string>();
+  for (const match of lower.matchAll(/(?:^|[\s([{"'“‘])@/gu)) {
+    const rest = lower.slice(match.index + match[0].length);
+    const app = apps.find(({ name }) => rest.startsWith(name)
+      && /^(?:$|[\s,!?;:)}\]"'”’、。]|\.(?:\s|$))/u.test(rest.slice(name.length)));
+    if (app) ids.add(app.id);
+  }
+  return [...ids];
+}
+
+export { pendingPrompt, mentionedBots, mentionedApps };

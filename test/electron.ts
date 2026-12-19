@@ -42,8 +42,13 @@ async function smoke() {
     sync.init();
     return true;
   });
-  ipcMain.handle('act', (_event, name, id, patch) => {
+  ipcMain.handle('act', (_event, name, id, patch, status) => {
     if (name === 'getUsage') return { available: false, chatgpt: null };
+    if (name === 'setTaskStatus') {
+      assert.deepEqual([id, patch, status], [state.convs[0].id, 0, 'done']);
+      state.convs[0].tasks!.items[0].status = status;
+      return sync.change();
+    }
     assert.equal(name, 'updateBot');
     assert.equal(id, initial.bots[0].id);
     assert.deepEqual(patch, { name: 'Orbit' });
@@ -68,6 +73,15 @@ async function smoke() {
     assert.deepEqual(actual, [name, name, reply]);
   }
 
+  async function expectPage(expression: string, message: string) {
+    const deadline = Date.now() + 5_000;
+    while (!await page.executeJavaScript(expression)) {
+      assert.deepEqual(errors, []);
+      assert.ok(Date.now() < deadline, message);
+      await delay(25);
+    }
+  }
+
   await win.loadFile(path.join(out, 'renderer/index.html'));
   await expectView('Demo');
   await page.executeJavaScript(`(() => {
@@ -79,6 +93,32 @@ async function smoke() {
   })()`);
   await expectView('Orbit');
   const chat = state.convs[0];
+  state.routines.push({
+    id: 'check', convId: chat.id, botId: chat.botIds[0], prompt: '점검', schedule: { type: 'interval', minutes: 15 },
+    enabled: true, failures: 0, createdAt: 1, lastRun: 0,
+  });
+  sync.change();
+  const botId = chat.botIds[0];
+  const routineDisabled = `[...document.querySelectorAll('#panel button')].find(b => b.innerText === '지금 실행')?.disabled`;
+  view.runtime.running = [chat.id];
+  const progress = { done: 0, total: 3 };
+  view.runtime.active[chat.id] = { botId, queue: [], phase: 'thinking', plans: { [botId]: progress } };
+  await expectPage(routineDisabled, 'Expected disabled routine button');
+  await expectPage(`document.querySelector('#chat .codex-progress')?.innerText.includes('0/3')`, 'Expected a plan without a checklist');
+  chat.tasks = { goal: '내 작업', items: [{ text: '목록 확인', status: 'todo' }] };
+  sync.change();
+  await expectPage(`!!document.querySelector('#chat .goal-toggle')`, 'Expected editable checklist');
+  await page.executeJavaScript(`document.querySelector('#chat .goal-toggle').click(); document.querySelector('#chat .task input').click()`);
+  await expectPage(`!!document.querySelector('#chat .task.done')`, 'Expected checklist change');
+  Object.assign(progress, { done: 1, total: 2 });
+  sync.refresh();
+  await expectPage(`document.querySelector('#chat .codex-progress').innerText.includes('1/2') && document.querySelector('#chat .task input').checked`,
+    'Expected plan update to preserve checked tasks');
+  delete view.runtime.active[chat.id];
+  view.runtime.running = [];
+  sync.refresh();
+  await expectPage(`${routineDisabled} === false && !document.querySelector('#chat .codex-progress').textContent`, 'Expected idle controls');
+  assert.equal(chat.tasks.items[0].status, 'done');
   const reply: Message = { id: 'reply', role: 'assistant', botId: state.bots[0].id, content: '작업', ts: Date.now() };
   chat.messages.push(reply);
   sync.change();
@@ -99,19 +139,25 @@ async function smoke() {
   // Exercise the lazy diagram bundle and math renderer under the app's CSP, offline.
   reply.content = '$x^2$\n\n```mermaid\nflowchart LR\n A[Start] --> B[Finish]\n```';
   sync.edit(chat, reply);
-  const deadline = Date.now() + 5_000;
-  while (!await page.executeJavaScript(`(() => {
+  await expectPage(`(() => {
     const bubble = document.querySelector('#chat [data-msg="reply"]');
     return !!bubble?.querySelector('.katex math') && bubble.querySelector('.diagram svg')?.textContent.includes('Finish');
-  })()`)) {
-    assert.deepEqual(errors, []);
-    assert.ok(Date.now() < deadline, 'Expected a typeset equation and a Mermaid SVG');
-    await delay(25);
-  }
+  })()`, 'Expected a typeset equation and a Mermaid SVG');
+  const draft: Message = { id: 'draft', role: 'tool', botId: chat.botIds[0], name: 'mcp__Mail__send', sent: true, ts: Date.now(), content: '', outcome: 'unknown' };
+  chat.messages.push(draft, { ...draft, id: 'sent', outcome: 'ok' });
+  state.audit.push({ id: 'audit', ts: draft.ts, botId: chat.botIds[0], convId: chat.id, tool: 'Read',
+    initiator: 'user', args: {}, effect: 'allow', outcome: 'interrupted', output: '' });
+  sync.change();
+  await expectPage(`(() => {
+    const lines = [...document.querySelectorAll('#chat .sent-line')];
+    return lines.length === 2 && lines[0].innerText === 'Mail · 결과 미확인' && lines[1].innerText.includes('보냄');
+  })()`, 'Expected distinct statuses for unconfirmed and successful empty replies');
+  await page.executeJavaScript(`[...document.querySelectorAll('#panel .tab')].find(b => b.innerText === '컴퓨터').click()`);
+  await expectPage(`document.querySelector('#panel .badge.interrupted')?.innerText.includes('중단')`, 'Expected interrupted audit entry');
   assert.deepEqual(errors, []);
   assert.ok(sync.flush());
   assert.deepEqual(store.load(file), state);
-  console.log('Electron passed: render, rename, chat patch, stream, correction, reload, math, diagram and disk round trip');
+  console.log('Electron passed: render, rename, routine, plan, checklist, tool outcomes, chat patch, stream, correction, reload, math, diagram and disk round trip');
 }
 
 app.whenReady().then(smoke).then(() => app.exit(0), (err) => {

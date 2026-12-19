@@ -112,6 +112,7 @@ export interface Message {
   args?: Record<string, unknown>;
   effect?: Effect;
   sent?: boolean;
+  outcome?: AuditEntry['outcome'];
   card?: Card;
   // every role
   threadOf?: string;
@@ -123,6 +124,7 @@ export interface Session {
   id: string | null;
   cursor: number;
   engine?: 'claude' | 'codex';
+  codexUsage?: Pick<Usage, 'inputTokens' | 'outputTokens'>; // last totals for this thread
 }
 
 export interface Task {
@@ -233,8 +235,8 @@ export interface AuditEntry {
   tool: string;
   initiator: Initiator;
   args: unknown;
-  effect: Effect;
-  outcome: 'ok' | 'refused' | 'error';
+  effect?: Effect; // an interrupted call may not have reached its permission check
+  outcome: 'ok' | 'refused' | 'error' | 'interrupted' | 'unknown';
   output: string;
   callId?: string; // the tool_use id
   parent?: string; // a sub-agent's call: the callId of the Task call that started it
@@ -309,6 +311,7 @@ export interface ActiveRun {
   queue: string[];
   delegates?: string[];
   subagents?: number; // sub-agents (Task calls) still working
+  plans?: Record<string, { done: number; total: number }>; // live Codex counts by Bot, separate from Conv.tasks
   threadOf?: string;
   viaBotId?: string;
   status?: { subject: string; verb: string }; // set_status: "학회 정보 검색 중"

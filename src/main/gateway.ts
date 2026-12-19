@@ -315,4 +315,14 @@ function maskSecrets(text: unknown, secretValues: string[]): string {
   return out;
 }
 
+// Mask before serializing so quotes and newlines cannot hide a secret or corrupt JSON.
+export function maskArgs(value: unknown, secrets: string[]): unknown {
+  if (typeof value === 'string') return maskSecrets(value, secrets);
+  if (Array.isArray(value)) return value.map(v => maskArgs(v, secrets));
+  if (value && typeof value === 'object') return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [maskSecrets(k, secrets), maskArgs(v, secrets)]),
+  );
+  return value;
+}
+
 export { untrustedShell, accountWrite, accountWriteCommand, tokenArg, isRead, sensitive, secretPaths, writesOutside, decide, finalize, combine, maskSecrets, globToRegExp };

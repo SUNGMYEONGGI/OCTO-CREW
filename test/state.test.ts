@@ -258,3 +258,23 @@ test('edits save together after a quiet period and continuous changes cannot pos
   assert.deepEqual(store.load(f.file), f.state);
   f.compare();
 });
+
+test('a late permission denial corrects only its retained audit row across rollover and clear', (t) => {
+  const f = fixture(t);
+  f.state.audit = Array.from({ length: 1000 }, (_, i) => row(String(i)));
+  f.sync.init();
+  const denied = f.state.audit[300];
+  denied.effect = 'deny';
+  denied.outcome = 'refused';
+  f.sync.editAudit(denied);
+  f.state.audit.shift();
+  f.state.audit.push(row('new'));
+  f.tick();
+  f.compare();
+  assert.ok(bytes(f.patches[0]) < 1000);
+  f.sync.editAudit(denied);
+  f.state.audit = [];
+  f.tick();
+  f.compare();
+  assert.deepEqual(f.client.audit, []);
+});
