@@ -1,6 +1,6 @@
 import type { FileEntry } from '../main/tools';
 import { ASSISTANT_RULES, CATEGORIES, TEMPLATES, type BotTemplate } from './templates';
-import { APP_SERVER, APP_TOOLS } from '../shared/types';
+import { APP_SERVER, APP_TOOLS, mcpSlug } from '../shared/types';
 import type { ActiveRun, Approval, AuditEntry, Bot, Broadcast, Conv, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
 import { openSettings, renderSettings, planUsage, refreshUsage, confirmLogout, SETTINGS_TABS } from './settings';
 import { openApps, renderApps, serverTile } from './apps';
@@ -219,7 +219,8 @@ function skillCard(c: Conv, m: Message & { card: SkillCard }): HTMLElement {
 // survive re-renders.
 const approvalEls = new Map<string, HTMLElement>(); // approval id -> card
 const appOf = (tool: string) => tool.match(/^mcp__(.+?)__(.+)$/);
-const appLabel = (server: string) => server.replace(/^claude_ai_/, '').replace(/_/g, ' ');
+const appLabel = (server: string) => S.mcpServers.find((s) => mcpSlug(s.name) === server)?.name
+  || server.replace(/^claude_ai_/, '').replace(/_/g, ' ');
 
 function approvalCard(p: Approval): HTMLElement {
   const cached = approvalEls.get(p.id);

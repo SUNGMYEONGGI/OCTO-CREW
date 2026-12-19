@@ -201,7 +201,7 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 - **Loopback only**: the webhook server and the shared MCP listener bind to `127.0.0.1`.
 - **A readable trail**: the activity log keeps the last 1,000 decisions with the rule that caused each.
 
-> **Scope of the block.** OCTO CREW checks claude.ai connectors and MCP servers with a URL, environment, headers or credentials in arguments. A write verb, an explicit `readOnlyHint: false` or a destructive hint counts as a write. Only a user-added HTTPS server on a recognized OAuth host can identify an ambiguous tool as read-only. The app ignores positive hints from plugins, JSON imports and claude.ai connectors. Use unique server names without `__`, which separates the server and tool names.
+> **Scope of the block.** OCTO CREW checks claude.ai connectors and MCP servers with a URL, environment, headers or credentials in arguments. A write verb, an explicit `readOnlyHint: false` or a destructive hint counts as a write. Only a user-added HTTPS server on a recognized OAuth host can identify an ambiguous tool as read-only. The app ignores positive hints from plugins, JSON imports and claude.ai connectors. Korean names are supported. Server names must be unique after conversion to SDK keys. Avoid `__` and trailing underscores or spaces because `__` separates server and tool names.
 >
 > In Claude's shell the block catches common writes such as `git push`, AppleScript, GitHub CLI changes and HTTP uploads. Aliases, scripts and other clients can still send requests. Keep command approval on and keep credentials out of Bot workspaces.
 >

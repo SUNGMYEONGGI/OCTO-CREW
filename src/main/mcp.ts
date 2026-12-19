@@ -7,12 +7,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
-import { APP_SERVER, type McpServer, type McpStatus } from '../shared/types';
+import { APP_SERVER, mcpSlug as slug, type McpServer, type McpStatus } from '../shared/types';
 
 export type Secrets = Record<string, string>;
 export type Tokens = Record<string, string>;
-
-const slug = (s: string): string => String(s).replace(/[^a-zA-Z0-9_-]/g, '_');
 
 // Replaces ${NAME} with stored secrets (설정 › 시크릿 only, never process.env)
 // so tokens never live in the config.
@@ -35,8 +33,8 @@ function toSdkConfig(servers: McpServer[], serverIds: string[], secrets: Secrets
     if (!server.enabled || !serverIds.includes(server.id)) continue;
     if (server.oauth && !tokens[server.id]) continue;
     const name = slug(server.name);
-    if (name === APP_SERVER || name.includes('__') || Object.hasOwn(out, name)) {
-      throw new Error(`MCP 서버 이름 "${server.name}"이 예약된 이름이거나 다른 서버와 겹쳐요. 이름을 바꿔 주세요`);
+    if (!name || name === APP_SERVER || name.includes('__') || name.endsWith('_') || Object.hasOwn(out, name)) {
+      throw new Error(`MCP 서버 이름 "${server.name}"을 사용할 수 없어요. 예약어, 중복 이름, 연속 밑줄, 끝의 밑줄이나 공백을 확인해 주세요`);
     }
     const cfg = substitute(server, secrets);
     out[name] = cfg.url

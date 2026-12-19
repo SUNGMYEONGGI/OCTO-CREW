@@ -101,10 +101,27 @@ test('a real probe keeps writes private to the gate and cannot lend an allow to 
 
 test('ambiguous server names cannot be mounted as app tools or shadow other servers', () => {
   const server: McpServer = { id: '1', name: 'octocrew__other', enabled: true, source: 'user', url: 'https://example.org' };
-  for (const name of ['octocrew', 'octocrew__other', 'mail__secondary', '__proto__']) {
+  for (const name of ['octocrew', 'octocrew__other', 'mail__secondary', '__proto__', 'mail_', 'mail ']) {
     assert.throws(() => mcp.toSdkConfig([{ ...server, name }], ['1'], {}), name);
   }
   assert.throws(() => mcp.toSdkConfig([{ ...server, name: 'my app' }, { ...server, id: '2', name: 'my_app' }], ['1', '2'], {}));
+});
+
+test('Korean server names remain distinct, including a Unicode suffix, and keep account protection', async () => {
+  const state = defaultState();
+  state.mcpServers = ['메일', '일정', 'team메일', 'team'].map((name, i) =>
+    ({ id: String(i), name, source: 'user', enabled: true, url: 'https://example.org' }));
+  const ids = state.mcpServers.map((s) => s.id);
+  const keys = Object.keys(mcp.toSdkConfig(state.mcpServers, ids, {}));
+  assert.equal(keys.length, 4);
+  const never = (): never => assert.fail('should not prompt');
+  for (const key of keys) {
+    const call = { name: `mcp__${key}__send_message`, args: {} };
+    assert.equal((await authorize(call, { state, judge: never }, never)).effect, 'deny');
+  }
+  // A literal SDK key and its original display name cannot share a tool namespace.
+  state.mcpServers[3].name = keys[0];
+  assert.throws(() => mcp.toSdkConfig(state.mcpServers, ids, {}));
 });
 
 test('a connected server stays subject to the block until its turn ends', async () => {

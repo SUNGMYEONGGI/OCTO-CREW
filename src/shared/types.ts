@@ -8,6 +8,10 @@ export const APP_SERVER = 'octocrew';
 export const APP_TOOLS = `mcp__${APP_SERVER}__`;
 export const LEGACY_APP_TOOLS = 'mcp__characterbot__';
 
+// Replacing each Korean syllable with "_" would produce the MCP "__" delimiter.
+export const mcpSlug = (name: string): string => String(name).normalize().replace(/[^a-zA-Z0-9_-]/gu,
+  (ch) => ch.charCodeAt(0) > 127 ? 'u' + ch.codePointAt(0)!.toString(16) : '_');
+
 export type Effect = 'allow' | 'ask' | 'deny';
 // routine-bot: a Bot doing work a routine handed it (nobody is watching either).
 // event: a routine fired by a webhook, folder change or PR, carrying text from
