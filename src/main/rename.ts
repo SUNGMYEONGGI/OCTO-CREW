@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { parseState, writeStateFile } from './store';
+import { readProfile, writeStateFile } from './store';
 
 export const LEGACY_NAME = 'CharacterBot';
 // Older names, newest first.
@@ -15,17 +15,6 @@ export const LEGACY_NAMES = ['PixelBot', LEGACY_NAME];
 // non-alphanumeric character turned into "-">.
 const projectKey = (dir: string): string => dir.replace(/[^a-zA-Z0-9]/g, '-');
 
-function history(dir: string) {
-  for (const name of ['state.json', 'agents.json']) {
-    const file = path.join(dir, name);
-    if (!fs.existsSync(file)) continue;
-    const text = fs.readFileSync(file, 'utf8');
-    try { parseState(text); }
-    catch { throw Object.assign(new Error('Invalid history'), { path: file }); }
-    return { name, text };
-  }
-}
-
 const esc = (p: string) => JSON.stringify(p).slice(1, -1);
 const profileData = (name: string) => /^(state\.json|agents\.json|secrets\.bin)(\.|$)|^(workspaces|codex|icons)$/i.test(name);
 
@@ -34,7 +23,7 @@ export function moveDataDir(from: string, to: string, claudeProjects = path.join
   if (!fs.existsSync(from)) return false;
   const existing = fs.existsSync(to) ? fs.readdirSync(to) : [];
   if (existing.some(profileData) || !fs.readdirSync(from).some(profileData)) return false;
-  const saved = history(from);
+  const saved = readProfile(from);
   // Chromium may already have created this folder. Keep any unrecognized files.
   const backup = existing.length ? `${to}.before-migration-${crypto.randomUUID()}` : null;
   if (backup) fs.renameSync(to, backup);
@@ -70,7 +59,7 @@ export function moveWorkspaces(dataDir: string, to: string, claudeProjects = pat
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false; // nothing to move
     throw err; // unreadable: stop before the app starts using an empty new folder
   }
-  const saved = history(dataDir);
+  const saved = readProfile(dataDir);
   fs.mkdirSync(to, { recursive: true });
   for (const name of names) {
     const src = path.join(from, name), dest = path.join(to, name);

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { APP_TOOLS, LEGACY_APP_TOOLS, type Bot, type Conv, type State } from '../shared/types';
 
 // The OCTO CREW colors first: Octo, Drop, Fold, Gem.
@@ -81,20 +82,42 @@ function migrate(raw: any): State {
 }
 
 function load(file: string): State {
-  let text: string;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultState();
-    throw err;
-  }
-  return parseState(text);
+  return readStateFile(file)?.state ?? defaultState();
 }
 
-// Directory upgrades also validate history before moving any files.
-export function parseState(text: string): State {
+export function readProfile(dir: string) {
+  for (const name of ['state.json', 'agents.json']) {
+    const saved = readStateFile(path.join(dir, name));
+    if (saved) return { name, ...saved };
+  }
+}
+
+function readStateFile(file: string) {
+  // A crash on the first save can leave the only history in the temporary file.
+  const source = fs.lstatSync(file, { throwIfNoEntry: false }) ? file : file + '.tmp';
+  if (source !== file) {
+    const tmp = fs.lstatSync(source, { throwIfNoEntry: false });
+    if (!tmp) return;
+    if (!tmp.isFile() || tmp.nlink !== 1) throw Object.assign(new Error('Invalid temporary file'), { path: source });
+  }
+  const text = fs.readFileSync(source, 'utf8');
+  let state: State;
+  try {
+    state = parseState(text, source !== file);
+  } catch {
+    throw Object.assign(new Error('Invalid history'), { path: source });
+  }
+  if (source !== file) {
+    fs.chmodSync(source, 0o600);
+    fs.renameSync(source, file);
+  }
+  return { text, state };
+}
+
+function parseState(text: string, recovering: boolean): State {
   const raw = JSON.parse(text);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid state file');
+  if (recovering && !Array.isArray(raw.agents) && !(Array.isArray(raw.bots) && Array.isArray(raw.convs))) throw new Error('Incomplete history');
   const state = migrate(raw);
   if (!Array.isArray(state.bots) || !Array.isArray(state.audit) || !Array.isArray(state.convs)
     || state.convs.some((c) => !Array.isArray(c?.messages))) throw new Error('Invalid chat history');
@@ -118,9 +141,10 @@ function save(file: string, state: State): void {
 export function writeStateFile(file: string, text: string): void {
   // Write to a temp file first so a crash mid-write can't corrupt history.
   // Owner-only: it holds every conversation and what the Bots read.
-  fs.writeFileSync(`${file}.tmp`, text, { mode: 0o600 });
-  fs.chmodSync(`${file}.tmp`, 0o600);
-  fs.renameSync(`${file}.tmp`, file);
+  const tmp = file + '.tmp';
+  if (fs.lstatSync(tmp, { throwIfNoEntry: false })) fs.unlinkSync(tmp);
+  fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, file);
 }
 
 export { id, newBot, newConv, defaultState, load, save, COLORS };

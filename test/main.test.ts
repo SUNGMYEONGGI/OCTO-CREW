@@ -48,6 +48,39 @@ test('store never treats unreadable or damaged history as a new profile', (t) =>
   }
 });
 
+test('store recovers only a complete first save and prefers a committed profile on later starts', (t) => {
+  const file = path.join(tempDir(t), 'state.json');
+  const tmp = file + '.tmp';
+  const state = store.defaultState();
+  state.settings.userName = '첫 저장';
+  for (const value of ['{"convs":', '{}', '{"convs":false}']) {
+    fs.writeFileSync(tmp, value);
+    assert.throws(() => store.load(file));
+    assert.equal(fs.readFileSync(tmp, 'utf8'), value);
+    assert.ok(!fs.existsSync(file));
+  }
+  fs.writeFileSync(tmp, JSON.stringify(state));
+  assert.deepEqual(store.load(file), state);
+  assert.ok(!fs.existsSync(tmp));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  fs.writeFileSync(tmp, '{"partial":');
+  assert.deepEqual(store.load(file), state);
+  store.save(file, state);
+  assert.deepEqual(store.load(file), state);
+});
+
+test('store cannot follow a temporary file link when writing chat history', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'state.json');
+  const destination = path.join(dir, 'notes');
+  fs.writeFileSync(destination, 'keep');
+  fs.symlinkSync(destination, file + '.tmp');
+  assert.throws(() => store.load(file));
+  store.save(file, store.defaultState());
+  assert.equal(fs.readFileSync(destination, 'utf8'), 'keep');
+  assert.ok(fs.lstatSync(file).isFile());
+});
+
 test('store migrates the old app tool prefix in saved rules (#97)', (t) => {
   const file = path.join(tempDir(t), 'state.json');
   const old = store.defaultState();

@@ -55,17 +55,17 @@ const suffix = app.isPackaged ? '' : ' Dev';
 const dir = path.join(app.getPath('appData'), `OCTO CREW${suffix}`);
 const dataDir = () => app.getPath('userData');
 const stateFile = path.join(dir, 'state.json');
-const legacy = path.join(dir, 'agents.json');
-let sourceFile = stateFile;
+let legacy = false;
 let state: State;
 try {
   for (const old of rename.LEGACY_NAMES) rename.moveDataDir(path.join(app.getPath('appData'), `${old}${suffix}`), dir);
   rename.moveWorkspaces(dir, workspacesDir());
   app.setPath('userData', dir);
-  if (!fs.existsSync(stateFile) && fs.existsSync(legacy)) sourceFile = legacy;
-  state = store.load(sourceFile);
+  const saved = store.readProfile(dir);
+  legacy = saved?.name === 'agents.json';
+  state = saved?.state ?? store.defaultState();
 } catch (err) {
-  const file = (err as NodeJS.ErrnoException).path || sourceFile;
+  const file = (err as NodeJS.ErrnoException).path || stateFile;
   dialog.showErrorBox('대화 파일을 열 수 없어요', `기존 대화를 보호하기 위해 앱을 종료합니다. 파일 형식과 폴더 접근 권한을 확인해 주세요.\n${file}`);
   process.exit(1);
 }
@@ -108,7 +108,7 @@ const sync = new StateSync(state, snapshot, (...[event, payload, badge]) => {
 }, () => store.save(stateFile, state), () => {
   dialog.showErrorBox('대화를 저장하지 못했어요', '앱을 열어 둔 채 디스크 여유 공간과 폴더 쓰기 권한을 확인해 주세요. 다음 변경이나 종료 시 다시 저장합니다.');
 });
-if (sourceFile === legacy) sync.change();
+if (legacy) sync.change();
 
 // A newer OCTO CREW release, found on launch and once a day (off in settings).
 let appUpdate: update.AppUpdate | null = null;
