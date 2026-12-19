@@ -38,17 +38,10 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - name: Build
-        run: |
-          # Unset secrets that aren't configured: electron-builder reads an empty
-          # CSC_LINK as a path, and an empty APPLE_ID as a notarization request.
-          [ -n "$CSC_LINK" ] || unset CSC_LINK CSC_KEY_PASSWORD
-          [ -n "$APPLE_ID" ] || unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
-          npm run build
-          npx electron-builder --mac --arm64 --publish never
+        run: npm run dist
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}

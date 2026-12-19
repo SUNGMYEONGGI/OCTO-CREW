@@ -96,9 +96,22 @@ async function smoke() {
   await loaded;
   await expectView('Orbit', '완료');
   assert.equal(snapshots, 2);
+  // Exercise the lazy diagram bundle and math renderer under the app's CSP, offline.
+  reply.content = '$x^2$\n\n```mermaid\nflowchart LR\n A[Start] --> B[Finish]\n```';
+  sync.edit(chat, reply);
+  const deadline = Date.now() + 5_000;
+  while (!await page.executeJavaScript(`(() => {
+    const bubble = document.querySelector('#chat [data-msg="reply"]');
+    return !!bubble?.querySelector('.katex math') && bubble.querySelector('.diagram svg')?.textContent.includes('Finish');
+  })()`)) {
+    assert.deepEqual(errors, []);
+    assert.ok(Date.now() < deadline, 'Expected a typeset equation and a Mermaid SVG');
+    await delay(25);
+  }
+  assert.deepEqual(errors, []);
   assert.ok(sync.flush());
   assert.deepEqual(store.load(file), state);
-  console.log('Electron passed: initial render, bot rename, chat patch, stream, correction, reload and disk round trip');
+  console.log('Electron passed: render, rename, chat patch, stream, correction, reload, math, diagram and disk round trip');
 }
 
 app.whenReady().then(smoke).then(() => app.exit(0), (err) => {

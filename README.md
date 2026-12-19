@@ -296,7 +296,7 @@ On startup and reload, the renderer gets a full snapshot via `onState`. After th
 
 ## Build and release
 
-Builds use [electron-builder](https://www.electron.build); the configuration is the `build` field in `package.json`.
+Builds use the `build` field in `package.json`. We pin [electron-builder 27.0.0-alpha.18](https://github.com/electron-userland/electron-builder/releases/tag/electron-builder%4027.0.0-alpha.18) because v26 still pulls in vulnerable build dependencies. Before changing this prerelease, verify the app signature, Electron fuses and unpacked SDK binaries in both the DMG and ZIP.
 
 ```sh
 npm run typecheck  # tsc, no output files
@@ -312,7 +312,7 @@ npm run dist       # build, then dist/OCTO-CREW-arm64.dmg and OCTO-CREW-<version
 | Icon | `build/icon.icns`, made from `build/icon.svg` (Octo) |
 | Packaged files | `out/**` (without source maps) and `package.json`; Node dependencies of the main process from `node_modules` |
 | Unpacked from asar | the Claude Code binary, the Codex binary, `out/stt.swift`, so they can run |
-| Signing | Developer ID when `CSC_LINK` is set; otherwise `build/adhoc-sign.cjs` signs ad hoc so Apple Silicon will run it |
+| Signing | [Local and CI builds](build/package-mac.sh) use Developer ID with `CSC_LINK` and ad hoc signing without it |
 | Entitlements | `build/entitlements.mac.plist`: JIT, unsigned executable memory, library validation off, microphone |
 
 ### Releasing

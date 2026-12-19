@@ -5,6 +5,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 
+test('package locally without credentials and keep Developer ID signing when configured', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'octo signing '));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'electron-builder'), [
+    '#!/bin/sh', 'echo "$*"',
+    'echo "${CSC_LINK-unset} ${APPLE_ID-unset} ${CSC_IDENTITY_AUTO_DISCOVERY-unset}"',
+  ].join('\n'), { mode: 0o700 });
+  const run = (cert: string, apple: string) => execFileSync('/bin/sh', ['build/package-mac.sh'], {
+    env: { PATH: root, CSC_LINK: cert, APPLE_ID: apple }, encoding: 'utf8',
+  }).trim();
+  const args = '--mac --arm64 --publish never';
+  assert.equal(run('', ''), args + ' -c.mac.sign.identity=- -c.mac.notarize=false\nunset unset false');
+  assert.equal(run('test-cert', ''), args + '\ntest-cert unset true');
+  assert.equal(run('test-cert', 'test-id'), args + '\ntest-cert test-id true');
+});
+
 function repo(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'octo release '));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
