@@ -12,6 +12,8 @@ export interface SecretStore {
   __google_client?: { client_id: string; client_secret?: string };
   __clients?: Record<string, { client_id: string; client_secret?: string }>;
   __webhooks?: Record<string, string>;
+  __deletedKeys?: string[];
+  __signedOut?: string[];
 }
 
 type Keychain = Pick<SafeStorage, 'isAsyncEncryptionAvailable' | 'encryptStringAsync' | 'decryptStringAsync'>;
@@ -22,7 +24,9 @@ function parse(text: string): SecretStore {
   const data: SecretStore = JSON.parse(text);
   const accounts = (map: unknown, check: (v: unknown) => boolean) =>
     map === undefined || (record(map) && Object.values(map).every(check));
+  const names = (value: unknown) => value === undefined || (Array.isArray(value) && value.every((v) => typeof v === 'string'));
   if (!record(data) || !accounts(data.__oauth, record) || !accounts(data.__clients, record)
+    || !names(data.__deletedKeys) || !names(data.__signedOut)
     || !accounts(data.__webhooks, (v) => typeof v === 'string')) throw new Error('시크릿 파일 형식이 올바르지 않아요');
   return data;
 }
@@ -90,6 +94,18 @@ export class SecretStorage {
       if (this.blocked) throw new Error('기존 시크릿을 읽지 못했어요. 설정에서 다시 시도해 주세요');
       const draft = structuredClone(this.current);
       if (change(draft) === false) return;
+      // Remember removals in the encrypted file until the recovery copy is gone.
+      if (this.legacy) {
+        for (const [key, value] of Object.entries(this.current)) {
+          if (typeof value === 'string' && !Object.hasOwn(draft, key) && !draft.__deletedKeys?.includes(key)) (draft.__deletedKeys ??= []).push(key);
+        }
+        for (const id of Object.keys(this.current.__oauth || {})) {
+          if (!draft.__oauth?.[id] && !draft.__signedOut?.includes(id)) (draft.__signedOut ??= []).push(id);
+        }
+      } else {
+        delete draft.__deletedKeys;
+        delete draft.__signedOut;
+      }
       const tmp = this.file + '.' + randomUUID() + '.tmp';
       try {
         if (!await this.safe.isAsyncEncryptionAvailable()) throw new Error();
@@ -157,6 +173,8 @@ export class SecretStorage {
     const old = parse(text);
     // A Keychain prompt can take minutes. Merge only after it resolves, per account.
     await this.update((s) => {
+      for (const key of s.__deletedKeys || []) delete old[key];
+      for (const id of s.__signedOut || []) delete old.__oauth?.[id];
       if (old.__oauth) s.__oauth = { ...old.__oauth, ...s.__oauth };
       if (old.__clients) s.__clients = { ...old.__clients, ...s.__clients };
       if (old.__webhooks) s.__webhooks = { ...old.__webhooks, ...s.__webhooks };

@@ -172,6 +172,40 @@ test('a failed CharacterBot migration keeps the recovery file until a successful
   await assert.rejects(fs.readFile(file + '.legacy'), { code: 'ENOENT' });
 });
 
+test('legacy import respects deletions and sign-out across a failed retry and restart', async (t) => {
+  const { store, file, safe } = await fixture(t);
+  const current = { A: 'new', B: 'new', __provider_demo: 'new', __oauth: { one: { expiresAt: 2 } } };
+  const old = { A: 'old', B: 'old', C: 'keep', __provider_demo: 'old', __oauth: { one: { expiresAt: 1 }, two: {} } };
+  await fs.writeFile(file, blob(current));
+  await fs.writeFile(file + '.legacy', blob(old));
+  await store.load();
+  const remove = () => store.update((s) => {
+    delete s.A;
+    delete s.B;
+    delete s.__provider_demo;
+    delete s.__oauth!.one;
+  });
+  safe.isAsyncEncryptionAvailable = async () => false;
+  await assert.rejects(remove());
+  assert.deepEqual(store.read(), current);
+  safe.isAsyncEncryptionAvailable = async () => true;
+  await remove();
+  await store.update((s) => { s.B = 'added again'; });
+  safe.isAsyncEncryptionAvailable = async () => false;
+  assert.equal(await store.importLegacy(), false);
+  const reopened = new SecretStorage(file, safe, () => {});
+  safe.isAsyncEncryptionAvailable = async () => true;
+  await reopened.load();
+  assert.equal(await reopened.importLegacy(), true);
+  assert.equal(reopened.read().A, undefined);
+  assert.equal(reopened.read().__provider_demo, undefined);
+  assert.equal(reopened.read().B, 'added again');
+  assert.equal(reopened.read().C, 'keep');
+  assert.deepEqual(reopened.read().__oauth, { two: {} });
+  await reopened.update((s) => { s.D = 'new'; });
+  assert.deepEqual(reopened.read(), { B: 'added again', C: 'keep', D: 'new', __oauth: { two: {} } });
+});
+
 test('OAuth refresh awaits both client and token writes and retains the refresh token', async (t) => {
   const { store } = await fixture(t);
   await store.load();
