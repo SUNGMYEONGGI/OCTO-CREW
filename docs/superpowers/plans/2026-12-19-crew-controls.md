@@ -42,9 +42,9 @@ Superpowers의 executing-plans로 하나의 기능 브랜치에서 순서대로 
 
 ### Task 5: 장기 부재 시 일시정지
 
-- [ ] 모의 유휴 시각과 절전 이벤트로 정지 경계, 재시작, 한 번만 알림, 명시적 재개를 검사한다. 테스트용 HTTP와 감시 폴더에서 늦게 도착한 응답을 확인한다.
-- [ ] `src/main/main.ts`의 tickRoutines, fireEvent, syncTriggers와 `triggers.ts`를 연결한다. 4번의 다음 일정 계산을 사용하고 설정과 메인 Bot 대화에 재개 동작을 제공한다.
-- [ ] `TODO.md`와 `README.md`를 갱신한다. 공통 검사와 사이트 빌드 후 #71을 커밋한다.
+- [x] 모의 유휴 시각과 절전 이벤트로 정지 경계, 재시작, 한 번만 알림, 명시적 재개를 검사한다. 테스트용 HTTP와 감시 폴더에서 늦게 도착한 응답을 확인한다.
+- [x] `src/main/main.ts`의 tickRoutines, fireEvent, syncTriggers와 `triggers.ts`를 연결한다. 4번의 다음 일정 계산을 사용하고 설정과 메인 Bot 대화에 재개 동작을 제공한다.
+- [x] `TODO.md`와 `README.md`를 갱신한다. 공통 검사와 사이트 빌드 후 #71을 커밋한다.
 
 ## 병합 검증
 

@@ -43,7 +43,7 @@ function pendingPrompt(
         const m = a.dataUrl?.match(/^data:([^;]+);base64,(.*)$/);
         if (m) images.push({ mediaType: m[1], data: m[2] });
       }
-    } else if (msg.role === 'assistant' && msg.botId !== botId && msg.content) {
+    } else if (msg.role === 'assistant' && !msg.routineNotice && msg.botId !== botId && msg.content) {
       parts.push(`[${nameOf(msg.botId || '')}]: ${msg.content}`);
     }
   }

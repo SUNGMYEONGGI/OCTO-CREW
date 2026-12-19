@@ -4,7 +4,7 @@ import { APP_TOOLS, UNATTENDED } from '../shared/types';
 import type { Broadcast, Effect, Provider, Settings, Skill, Usage } from '../shared/types';
 import { h, fill, $, act, icon, editing, openModal, closeModal, userAvatar, toggle, avatar, popover, toast, modelName, modelOptions, outcomeLabel, dialog, skillDetail, type Child } from './ui';
 import { isEvent } from '../shared/schedule';
-import { openRoutine, routineWhen } from './routines';
+import { openRoutine, resumeButton, routineWhen } from './routines';
 import { LOGOS } from './logos';
 
 type Tab = 'general' | 'computer' | 'usage' | 'update' | 'skills' | 'routines' | 'activity';
@@ -445,7 +445,25 @@ const VIEWS: Record<Tab, () => Child[]> = {
     const bot = (id: string) => S.bots.find((b) => b.id === id);
     const conv = (id: string) => S.convs.find((c) => c.id === id);
     const edit = (r?: Broadcast['routines'][number]) => openRoutine(S, r?.convId, r, () => openSettings('routines'));
+    const optIn = toggle(S.settings.pauseRoutinesWhenIdle, v => {
+      optIn.blur();
+      set({ pauseRoutinesWhenIdle: v });
+    });
+    optIn.setAttribute('aria-label', '장기 부재 시 일시정지');
+    const hours = h('input', { class: 'field', type: 'number', name: 'routineIdleHours', 'aria-label': '부재 기준 시간',
+      min: 1, step: 1, value: S.settings.routineIdleHours, style: 'width:86px' });
+    hours.onchange = () => {
+      if (Number.isSafeInteger(hours.valueAsNumber) && hours.valueAsNumber >= 1) set({ routineIdleHours: hours.valueAsNumber });
+      else {
+        hours.value = String(S.settings.routineIdleHours);
+        toast('부재 시간은 1 이상의 정수로 입력해 주세요');
+      }
+    };
     return [
+      h('div', { class: 'group routine-idle' },
+        row('장기 부재 시 일시정지', optIn, 'Mac을 사용하지 않으면 시간 루틴과 이벤트 처리를 멈춰요. 돌아오면 메인 Bot이 알려드려요.'),
+        S.settings.pauseRoutinesWhenIdle && row('부재 기준', h('label', { class: 'row' }, hours, '시간')),
+        S.routinePause && row('자동 실행 일시정지 중', resumeButton(S.routinePause.id), '직접 다시 시작할 때까지 기다려요. 놓친 일정과 이벤트는 건너뛰어요.')),
       h('div', { class: 'row' }, h('p', { class: 'muted small grow' }, '최소 15분 간격으로 최대 20개까지 켤 수 있어요. 10번 연속 실패하면 자동으로 꺼져요.'),
         h('button', { class: 'btn', onclick: () => edit() }, '일정 추가')),
       h('div', { class: 'group routine-list' }, S.routines.length ? S.routines.map((r) => h('div', { class: 'srow' },

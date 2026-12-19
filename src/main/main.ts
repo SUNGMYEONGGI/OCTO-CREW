@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, clipboard, Notification, nativeTheme, nativeImage, systemPreferences } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, clipboard, Notification, powerMonitor, nativeTheme, nativeImage, systemPreferences } from 'electron';
 import fs from 'node:fs';
 import { aborted, isDeepStrictEqual, promisify } from 'node:util';
 import path from 'node:path';
@@ -128,8 +128,8 @@ function snapshot(): Broadcast {
     ...state,
     routineInfo: Object.fromEntries(state.routines.map((r) => [r.id, {
       when: routines.describe(r.schedule),
-      nextRun: r.enabled && !routines.isEvent(r.schedule) ? routines.nextRun(r) : null,
-      url: r.schedule.type === 'webhook' ? triggers.webhookUrl(r.schedule.key) : null, error: triggers.status(r),
+      nextRun: !state.routinePause && r.enabled && !routines.isEvent(r.schedule) ? routines.nextRun(r) : null,
+      url: r.schedule.type === 'webhook' ? triggers.webhookUrl(r.schedule.key) : null, error: state.routinePause ? null : triggers.status(r),
     }])),
     runtime: { pending: runtime.pending, running: [...runtime.running.keys()], active: runtime.active, started: runtime.started, history: runtime.history },
     mcpStatus: mcp.status(),
@@ -1166,7 +1166,54 @@ async function messageTeam(sender: Sender, team: Conv, text: string, mention: st
 
 // ---------- routines ----------
 
+// The idle counter can reset on wake. Include the time spent locked or asleep.
+let locked = false, sleeping = false;
+let inactiveSince: number | undefined;
+
+function watchRoutineIdle() {
+  powerMonitor.on('lock-screen', () => { locked = true; routinesPaused(); });
+  powerMonitor.on('unlock-screen', () => { locked = false; routinesPaused(true); });
+  powerMonitor.on('suspend', () => { sleeping = true; routinesPaused(); });
+  powerMonitor.on('resume', () => { sleeping = false; routinesPaused(); });
+  routinesPaused();
+}
+
+function routinesPaused(unlocked = false): boolean {
+  if (!state.settings.pauseRoutinesWhenIdle || (!state.routinePause && !state.routines.some(r => r.enabled))) {
+    inactiveSince = undefined;
+    return !!state.routinePause;
+  }
+  const now = Date.now();
+  const idle = powerMonitor.getSystemIdleTime();
+  const away = sleeping || locked || (!unlocked && powerMonitor.getSystemIdleState(60) === 'locked');
+  const since = Math.min(inactiveSince ?? now, now - idle * 1000);
+  inactiveSince = away ? since : undefined;
+  if (!state.routinePause && now - since >= state.settings.routineIdleHours * 3_600_000) {
+    state.routinePause = { id: store.id('pause'), notified: false };
+    for (const r of state.routines) if (r.enabled && r.pending) delete r.pending;
+    triggers.sync([], fireEvent);
+    sync.change();
+  }
+  const pause = state.routinePause;
+  if (pause && !pause.notified && !away && (unlocked || idle < 60)) {
+    const bot = mainBot();
+    const dm = bot && state.convs.find(c => c.kind === 'dm' && c.botIds[0] === bot.id);
+    // A quiet run may still remove its own messages. Wait until the DM is free.
+    if (bot && dm && !runtime.running.has(dm.id)) {
+      const content = '오랫동안 자리를 비워 루틴을 일시정지했어요. 다시 시작하면 다음 일정과 새 이벤트부터 실행해요.';
+      dm.messages.push({ id: pause.id, role: 'assistant', botId: bot.id, content, ts: now, routineNotice: true });
+      Object.assign(dm, { unread: true, hidden: false });
+      touch(dm);
+      pause.notified = true;
+      sync.change();
+      notify(bot, content);
+    }
+  }
+  return !!pause;
+}
+
 function tickRoutines() {
+  if (routinesPaused()) return;
   const now = Date.now();
   for (const routine of state.routines) {
     const conv = state.convs.find((c) => c.id === routine.convId);
@@ -1190,6 +1237,7 @@ const QUIET = '[조용히]';
 // An event trigger fired: run now, or hold the event until the chat is free
 // (and at most once a minute per routine).
 function fireEvent(routine: Routine, event: string): void {
+  if (routinesPaused() || !state.routines.includes(routine)) return;
   const conv = state.convs.find((c) => c.id === routine.convId);
   if (!conv || !routine.enabled) return;
   if (runtime.running.has(conv.id) || Date.now() - routine.lastRun < 60_000) {
@@ -1210,7 +1258,11 @@ async function syncTriggers(rotate?: string) {
     if (rotate) throw err;
     // Keep existing hooks live. Missing tokens fail closed (401).
   }
-  triggers.sync(state.routines, fireEvent, readSecrets().__webhooks);
+  registerTriggers();
+}
+
+function registerTriggers() {
+  if (!routinesPaused()) triggers.sync(state.routines, fireEvent, readSecrets().__webhooks);
 }
 
 async function runRoutine(routine: Routine, conv: Conv, event: string | null = null): Promise<void> {
@@ -1545,6 +1597,9 @@ const actions = {
       k === 'mainBotId' ? typeof v === 'string'
         : !['providers', 'reviewRules'].includes(k) && Object.hasOwn(defaults, k) && typeof v === typeof defaults[k])) as Partial<Settings>;
     if (clean.computerAccess && !['allow', 'ask', 'deny'].includes(clean.computerAccess)) delete clean.computerAccess;
+    if (clean.routineIdleHours !== undefined && (!Number.isSafeInteger(clean.routineIdleHours) || clean.routineIdleHours < 1)) {
+      throw new Error('부재 시간은 1 이상의 정수로 입력해 주세요');
+    }
     const risky = [
       clean.blockAccountWrites === false && cur.blockAccountWrites !== false ? '계정과 연동된 앱(Slack, Gmail 등)에 쓰기 허용' : '',
       clean.autoReview === false && cur.autoReview ? '자동 검토 끄기 (기본 보호 항목 외에는 묻지 않고 실행)' : '',
@@ -1558,6 +1613,7 @@ const actions = {
       if (response !== 0) for (const k of ['blockAccountWrites', 'autoReview', 'computerAccess'] as const) delete clean[k];
     }
     Object.assign(state.settings, clean);
+    if (clean.pauseRoutinesWhenIdle !== undefined || clean.routineIdleHours !== undefined) routinesPaused();
     if (clean.blockAccountWrites || clean.computerAccess === 'ask' || clean.computerAccess === 'deny') imagegen.revokeNetwork();
     if (clean.updateCheck) void checkAppUpdate();
     if (clean.theme) nativeTheme.themeSource = clean.theme; // native menus, scrollbars, dialogs
@@ -1783,6 +1839,15 @@ const actions = {
   },
   setPluginEnabled,
   removePlugin,
+  async resumeRoutines(id: string) {
+    if (!state.routinePause || state.routinePause.id !== id) return false;
+    const now = Date.now();
+    for (const r of state.routines) if (r.enabled && !routines.isEvent(r.schedule)) r.scheduleChangedAt = now;
+    state.routinePause = null;
+    sync.change();
+    await syncTriggers();
+    return true;
+  },
   saveTimeRoutine(convId: string, botId: string, input: routines.TimeInput & { prompt: string }, id?: string): string {
     const conv = findConv(convId);
     if (!conv.botIds.includes(botId) || !findBot(botId)) throw new Error('대화에 참여한 Bot을 골라 주세요');
@@ -2034,9 +2099,10 @@ app.whenReady().then(async () => {
   refreshClaude();
   refreshChatgpt();
   refreshModels();
+  watchRoutineIdle();
   createWindow();
   if (secretStorage.needsLegacyImport) {
-    triggers.sync(state.routines, fireEvent, readSecrets().__webhooks);
+    registerTriggers();
     void importLegacySecrets();
   } else void syncTriggers();
   setInterval(tickRoutines, 30_000);

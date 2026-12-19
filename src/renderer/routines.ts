@@ -7,8 +7,12 @@ const nextLabel = (ms: number) => ms <= Date.now() ? '실행 대기 중' : '다�
 
 export function routineWhen(S: Broadcast, r: Routine) {
   const info = S.routineInfo[r.id];
-  const next = !r.enabled ? '꺼짐' : info?.nextRun ? nextLabel(info.nextRun) : '';
+  const next = !r.enabled ? '꺼짐' : S.routinePause ? '일시정지' : info?.nextRun ? nextLabel(info.nextRun) : '';
   return [info?.when, next].filter(Boolean).join(' · ');
+}
+
+export function resumeButton(id: string) {
+  return h('button', { class: 'btn primary', onclick: () => act('resumeRoutines', id) }, '다시 시작');
 }
 
 export function openRoutine(S: Broadcast, convId?: string, routine?: Routine, back: (() => void) | null = null) {
@@ -48,7 +52,7 @@ export function openRoutine(S: Broadcast, convId?: string, routine?: Routine, ba
       const schedule = timeSchedule(input());
       const next = routine && JSON.stringify(schedule) === JSON.stringify(s) ? nextRun(routine) : nextRun({ schedule, createdAt: Date.now(), lastRun: 0 });
       preview.classList.remove('danger');
-      preview.textContent = routine?.enabled === false ? '꺼진 상태로 저장해요' : nextLabel(next) + ' · 현지 시각';
+      preview.textContent = routine?.enabled === false ? '꺼진 상태로 저장해요' : S.routinePause ? '일시정지 중이에요. 다시 시작하면 실행돼요.' : nextLabel(next) + ' · 현지 시각';
       save.disabled = !prompt.value.trim() || target.selectedIndex < 0;
     } catch (error) {
       preview.classList.add('danger');

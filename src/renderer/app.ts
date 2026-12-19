@@ -12,7 +12,7 @@ import {
 } from './ui';
 import { createTemplateButton, importTemplate, pasteTemplate, shareBot, shareButtons, templateDetails } from './share';
 import { describe, isEvent, timeSchedule } from '../shared/schedule';
-import { openRoutine, routineWhen } from './routines';
+import { openRoutine, resumeButton, routineWhen } from './routines';
 import { applyPatch } from '../shared/state-patch';
 import { searchMessages } from '../shared/search';
 import { md, renderDiagrams, openViewer, voiceBubble, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
@@ -387,7 +387,9 @@ function decorateMentions(el: HTMLElement, members: Bot[]): HTMLElement {
 
 function botBubble(c: Conv, m: Message): HTMLElement {
   const members = m.threadOf ? S.bots : c.botIds.map(botById).filter((b): b is Bot => Boolean(b));
-  return decorateMentions(h('div', { class: 'msg bot', 'data-msg': m.id, html: md(m.content) }), members);
+  const bubble = decorateMentions(h('div', { class: 'msg bot', 'data-msg': m.id, html: md(m.content) }), members);
+  if (m.routineNotice && m.id === S.routinePause?.id) bubble.append(resumeButton(m.id));
+  return bubble;
 }
 
 // Hover bar (quick reactions, more, reply in thread), reactions and the

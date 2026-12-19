@@ -19,7 +19,7 @@ import type { Broadcast, Routine, State } from '../src/shared/types';
 // Exercise the main process before app.whenReady, with no login shell, account or keychain.
 const file = path.resolve(__dirname, '../src/main/main.ts');
 const local = createRequire(file);
-const source = fs.readFileSync(file, 'utf8') + '\nexport { actions, state, runtime, sync }; export function fakeWindow() { win = { isDestroyed: () => true } }';
+const source = fs.readFileSync(file, 'utf8') + '\nexport { actions, state, runtime, sync, tickRoutines, fireEvent, syncTriggers, secretStorage, snapshot }; export function startPower() { watchRoutineIdle() } export function fakeWindow() { win = { isDestroyed: () => true } }';
 const load = compileFunction(transformSync(source, { loader: 'ts', format: 'cjs', target: 'node22' }).code,
   ['require', 'module', 'process', '__dirname'], { filename: file });
 
@@ -28,6 +28,8 @@ function setup(t: TestContext, sdk: {
   codex?: (turn: CodexTurn) => Promise<string | null>;
   summarize?: typeof import('../src/main/agent').summarize;
   copy?: (text: string) => void;
+  powerMonitor?: EventEmitter;
+  register?: (routines: Routine[]) => void;
   dialog?: Partial<Pick<Electron.Dialog, 'showOpenDialog' | 'showMessageBox' | 'showSaveDialog'>>;
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-turn-'));
@@ -40,7 +42,8 @@ function setup(t: TestContext, sdk: {
   };
   const calls: TurnOptions[] = [];
   const mocks: Record<string, unknown> = {
-    electron: { app, clipboard: { writeText: sdk.copy ?? assert.fail }, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail, ...sdk.dialog } },
+    ...(sdk.register && { './triggers': { ...local('./triggers'), sync: sdk.register } }),
+    electron: { app, powerMonitor: sdk.powerMonitor, clipboard: { writeText: sdk.copy ?? assert.fail }, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail, ...sdk.dialog } },
     'node:child_process': { execFileSync: () => '', execFile: assert.fail },
     './rename': { LEGACY_NAMES: [], moveWorkspaces() {}, recoverSessions() {} },
     './tools': { ...local('./tools'), openHttpTurn: async (ctx: ToolCtx) => ({ ctx, close() {} }) },
@@ -50,7 +53,10 @@ function setup(t: TestContext, sdk: {
       runTurn: async (o: TurnOptions) => { calls.push(o); await sdk.claude?.(o); },
     },
   };
-  const mod = {} as { exports: { fakeWindow(): void; actions: Actions; state: State; sync: StateSync; runtime: Pick<Broadcast['runtime'], 'active' | 'pending' | 'history'> } };
+  const mod = {} as { exports: {
+    startPower(): void; tickRoutines(): void; fireEvent(r: Routine, event: string): void;
+    syncTriggers(): Promise<void>; secretStorage: import('../src/main/secrets').SecretStorage; snapshot(): Broadcast;
+    fakeWindow(): void; actions: Actions; state: State; sync: StateSync; runtime: Pick<Broadcast['runtime'], 'active' | 'pending' | 'history'> } };
   load((id: string) => mocks[id] ?? local(id), mod, { env: { HOME: dir }, platform: process.platform }, path.dirname(file));
   if (sdk.dialog) mod.exports.fakeWindow();
   const { state, sync } = mod.exports;
@@ -766,4 +772,159 @@ test('invalid template schedules and the active-routine cap cannot leave a parti
   assert.equal(state.routines.length, 19);
   actions.saveTimeRoutine(chat.id, bot.id, input);
   assert.throws(() => actions.saveTimeRoutine(chat.id, bot.id, input));
+});
+
+function idleSetup(t: TestContext, claude?: (turn: TurnOptions) => Promise<void>) {
+  let idle = 0;
+  const power = Object.assign(new EventEmitter(), {
+    getSystemIdleTime: t.mock.fn(() => idle),
+    getSystemIdleState: () => idle < 60 ? 'active' : 'idle',
+  });
+  const registrations: string[][] = [];
+  const env = setup(t, { claude, powerMonitor: power, register: list => registrations.push(list.map(r => r.id)) });
+  const { state, chat, bot, secretStorage } = env;
+  const timer: Routine = { id: 'timer', convId: chat.id, botId: bot.id, prompt: 'check', schedule: { type: 'interval', minutes: 30 },
+    enabled: true, createdAt: Date.now(), lastRun: 0, failures: 2 };
+  const hook: Routine = { ...timer, id: 'hook', schedule: { type: 'webhook', key: 'test' } };
+  const off = { ...timer, id: 'off', enabled: false };
+  state.routines.push(timer, hook, off);
+  const keys = t.mock.method(secretStorage, 'syncWebhooks', async () => {});
+  return { ...env, timer, hook, off, keys, power, registrations, setIdle: (seconds: number) => { idle = seconds; } };
+}
+
+test('idle pause is opt-in, respects the exact threshold and requires a single explicit resume after restart', async t => {
+  const { state, chat, actions, calls, tickRoutines, setIdle, power, timer, hook, off, sync, quit, snapshot, registrations, keys, fireEvent } = idleSetup(t);
+  assert.equal(state.settings.routineIdleHours, 24);
+  assert.equal(state.settings.pauseRoutinesWhenIdle, false);
+  setIdle(48 * 3600);
+  tickRoutines();
+  await setImmediate();
+  assert.equal(power.getSystemIdleTime.mock.callCount(), 0);
+  assert.equal(state.routinePause, null);
+  for (const routineIdleHours of [0, -1, 1.1, Infinity, NaN]) await assert.rejects(actions.updateSettings({ routineIdleHours }));
+  assert.equal(state.settings.routineIdleHours, 24);
+  setIdle(3599);
+  await actions.updateSettings({ pauseRoutinesWhenIdle: true, routineIdleHours: 1 });
+  tickRoutines();
+  assert.equal(state.routinePause, null);
+  const disabled = structuredClone(off);
+  timer.createdAt = 1;
+  hook.pending = ['stale'];
+  setIdle(3600);
+  fireEvent(hook, 'arrived at the threshold');
+  tickRoutines();
+  await setImmediate();
+  assert.deepEqual(registrations.at(-1), []);
+  assert.equal(snapshot().routineInfo.timer.nextRun, null);
+  assert.equal(calls.length, 0);
+  assert.equal(timer.lastRun, 0);
+  assert.ok(timer.enabled && hook.enabled);
+  assert.equal(chat.messages.length, 0);
+  assert.ok(!hook.pending?.length);
+  sync.change();
+  const paused = quit();
+  assert.ok(paused.routinePause);
+  const next = idleSetup(t);
+  Object.assign(next.state, paused);
+  next.startPower();
+  next.tickRoutines();
+  next.tickRoutines();
+  const main = next.state.convs[0];
+  assert.equal(main.messages.length, 1);
+  assert.equal(main.messages[0].botId, next.state.bots[0].id);
+  assert.match(main.messages[0].content, /루틴/);
+  assert.equal(main.messages[0].id, next.state.routinePause?.id);
+  assert.ok(next.state.routinePause?.notified);
+  assert.equal(next.calls.length, 0);
+  next.fireEvent(next.state.routines[1], 'while waiting');
+  await next.actions.updateSettings({ pauseRoutinesWhenIdle: false });
+  next.tickRoutines();
+  assert.ok(next.state.routinePause);
+  const afterNotice = next.quit();
+  const again = idleSetup(t);
+  Object.assign(again.state, afterNotice);
+  again.startPower();
+  again.tickRoutines();
+  assert.equal(again.state.convs[0].messages.length, 1);
+  const id = main.messages[0].id;
+  await again.actions.resumeRoutines('old');
+  assert.ok(again.state.routinePause);
+  await again.actions.resumeRoutines(id);
+  again.tickRoutines();
+  await setImmediate();
+  assert.equal(again.state.routinePause, null);
+  assert.equal(again.calls.length, 0);
+  assert.ok(again.snapshot().routineInfo.timer.nextRun! > Date.now());
+  assert.equal(again.state.routines[0].failures, 2);
+  assert.deepEqual(again.state.routines[2], disabled);
+  assert.ok([...keys.mock.calls, ...again.keys.mock.calls].every(c => JSON.stringify(c.arguments[0]) === '["hook"]'));
+  assert.ok(again.registrations.at(-1)?.includes('hook'));
+  again.fireEvent(again.state.routines[1], 'fresh');
+  await setImmediate();
+  assert.equal(again.calls.length, 1);
+  assert.equal(again.state.convs[0].messages.at(-1)?.event, 'fresh');
+});
+
+test('a long sleep or lock prevents catch-up even when the idle counter resets on return', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  for (const [away, back] of [['suspend', 'resume'], ['lock-screen', 'unlock-screen']]) {
+    const { actions, calls, state, setIdle, power, startPower, tickRoutines, chat } = idleSetup(t);
+    const dm = actions.createBot('Main');
+    actions.setMainBot(state.convs.at(-1)!.botIds[0]);
+    await actions.updateSettings({ pauseRoutinesWhenIdle: true, routineIdleHours: 1 });
+    startPower();
+    setIdle(15 * 60);
+    power.emit(away);
+    t.mock.timers.tick(45 * 60_000);
+    setIdle(0);
+    power.emit(back);
+    tickRoutines();
+    await setImmediate();
+    assert.equal(calls.length, 0);
+    assert.ok(state.routinePause?.notified);
+    assert.equal(chat.messages.length, 0);
+    assert.equal(state.convs.find(c => c.id === dm)!.messages.length, 1);
+  }
+});
+
+test('an in-flight trigger refresh cannot reactivate paused hooks and manual work stays available', async t => {
+  const { actions, state, setIdle, keys, syncTriggers, tickRoutines, registrations, calls, timer } = idleSetup(t);
+  await actions.updateSettings({ pauseRoutinesWhenIdle: true });
+  let release!: () => void;
+  keys.mock.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+  const pending = syncTriggers();
+  setIdle(86400);
+  tickRoutines();
+  release();
+  await pending;
+  assert.deepEqual(registrations.at(-1), []);
+  actions.runRoutineNow(timer.id);
+  await setImmediate();
+  assert.equal(calls.length, 1);
+  assert.ok(state.routinePause);
+});
+
+test('an active quiet check finishes before the return notice, which stays out of model replay', async t => {
+  let finish!: () => void;
+  const { actions, state, setIdle, tickRoutines, chat, calls, timer } = idleSetup(t, async ({ onMessage }) => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    onMessage({ type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: '[조용히]' }] } } as SDKMessage);
+  });
+  await actions.updateSettings({ pauseRoutinesWhenIdle: true });
+  actions.runRoutineNow(timer.id);
+  await setImmediate();
+  setIdle(86400);
+  tickRoutines();
+  setIdle(0);
+  tickRoutines();
+  assert.equal(state.routinePause?.notified, false);
+  assert.equal(calls[0].signal.aborted, false);
+  finish();
+  await setImmediate();
+  tickRoutines();
+  assert.equal(calls.length, 1);
+  assert.equal(chat.messages.length, 1);
+  assert.equal(chat.messages[0].routineNotice, true);
+  const { pendingPrompt } = await import('../src/main/transcript');
+  assert.equal(pendingPrompt(chat, null, { bots: state.bots, userName: 'test' }).text, '');
 });

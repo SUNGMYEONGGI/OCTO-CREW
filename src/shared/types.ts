@@ -98,6 +98,7 @@ export interface Message {
   voice?: { dataUrl: string; duration: number };
   voiceChat?: boolean;
   routineId?: string;
+  routineNotice?: boolean;
   event?: string;
   fromBotId?: string;
   brief?: boolean; // a maker Bot's hidden note that made this Bot say hello
@@ -279,6 +280,8 @@ export interface Settings {
   accent: string;
   spellcheck: boolean;
   notifications: boolean;
+  pauseRoutinesWhenIdle: boolean;
+  routineIdleHours: number;
   timezone: string;
   autoReview: boolean;
   reviewRules: ReviewRule[];
@@ -309,6 +312,7 @@ export interface State {
   mcpServers: McpServer[];
   plugins: Plugin[];
   routines: Routine[];
+  routinePause: { id: string; notified: boolean } | null;
   rules: Rule[];
   audit: AuditEntry[];
   usage: Usage;

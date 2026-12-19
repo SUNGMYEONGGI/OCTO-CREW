@@ -51,6 +51,17 @@ async function smoke() {
   });
   let scheduleSaved = false;
   ipcMain.handle('act', (_event, name, id, patch, status, routineId) => {
+    if (name === 'updateSettings') {
+      assert.deepEqual(id, 'routineIdleHours' in id ? { routineIdleHours: 2 } : { pauseRoutinesWhenIdle: true });
+      Object.assign(state.settings, id);
+      return sync.change();
+    }
+    if (name === 'resumeRoutines') {
+      assert.equal(id, state.routinePause?.id);
+      state.routinePause = view.routinePause = null;
+      sync.change();
+      return true;
+    }
     if (name === 'saveTimeRoutine') {
       const r = state.routines[0];
       assert.deepEqual([id, patch, status, routineId], [r.convId, r.botId, { prompt: '점검', weekly: { days: [1, 5], time: '17:00' } }, 'check']);
@@ -234,7 +245,24 @@ async function smoke() {
   assert.deepEqual(await page.executeJavaScript("[...document.querySelectorAll('[name=day]:checked')].map(el=>el.value)"), ['1', '5']);
   await choose('monthly');
   await clickButton('.dialog-foot button', '취소');
+  assert.ok(await page.executeJavaScript("document.querySelector('.routine-idle .toggle')?.checked === false"));
+  await page.executeJavaScript("document.querySelector('.routine-idle .toggle').click()");
+  await expectPage("document.querySelector('[name=routineIdleHours]')?.value === '24'", 'Expected opt-in with 24-hour default');
+  await page.executeJavaScript(`(() => {
+    const input = document.querySelector('[name=routineIdleHours]');
+    input.value = '2'; input.dispatchEvent(new Event('change'));
+  })()`);
+  await expectPage("window.app.getState().settings.routineIdleHours === 2", 'Expected idle time change');
+  view.routinePause = state.routinePause = { id: 'pause', notified: true };
+  chat.messages.push({ id: 'pause', role: 'assistant', botId, ts: Date.now(), routineNotice: true,
+    content: '오랫동안 자리를 비워 루틴을 일시정지했어요. 다시 시작하면 다음 일정과 새 이벤트부터 실행해요.' });
+  sync.change();
+  await expectPage("document.querySelector('.routine-idle').innerText.includes('다시 시작')", 'Expected global resume');
   await page.executeJavaScript("document.querySelector('.settings .close').click()");
+  await expectPage("document.querySelector('#panel').innerText.includes('일시정지') && !document.querySelector('#panel').innerText.includes('다음 실행')", 'Expected paused time label');
+  await clickButton('#chat [data-msg=pause] button', '다시 시작');
+  await expectPage("!document.querySelector('#chat [data-msg=pause] button') && document.querySelector('#panel').innerText.includes('다음 실행')", 'Expected a single-use resume button');
+  assert.equal(state.routinePause, null);
   const routineDisabled = `[...document.querySelectorAll('#panel button')].find(b => b.innerText === '지금 실행')?.disabled`;
   view.runtime.running = [chat.id];
   const progress = { done: 0, total: 3 };
