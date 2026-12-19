@@ -23,9 +23,9 @@
 
 ### Task 2: #129 작업 시간 제한과 중복 취소
 
-- [ ] CI와 릴리스의 작업 시간, PR과 push의 그룹 및 취소 조건을 검사한다. 기존 설정에서 누락된 조건을 확인한다.
-- [ ] `.github/workflows/ci.yml`과 `release.yml`의 두 작업을 20분으로 제한한다. PR 취소 범위를 해당 ref로 한정한다.
-- [ ] YAML 검사와 actionlint를 통과한 뒤 커밋한다.
+- [x] CI와 릴리스의 작업 시간, PR과 push의 그룹 및 취소 조건을 검사한다. 기존 설정에서 누락된 조건을 확인한다.
+- [x] `.github/workflows/ci.yml`과 `release.yml`의 두 작업을 20분으로 제한한다. PR 취소 범위를 해당 ref로 한정한다.
+- [x] YAML 검사와 actionlint를 통과한 뒤 커밋한다.
 
 ### Task 3: #112 릴리스 버전과 태그
 
