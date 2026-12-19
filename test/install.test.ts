@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-test('a failed app copy or replacement leaves both installed apps intact (#91)', (t) => {
+test('a failed copy, cancelled quit or failed swap leaves both installed apps intact (#91)', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'octo install '));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   // Exercise only the local swap. Never download, quit or launch an app in this test.
@@ -15,10 +15,12 @@ test('a failed app copy or replacement leaves both installed apps intact (#91)',
     fs.mkdirSync(path.join(root, app), { recursive: true });
     fs.writeFileSync(path.join(root, app, 'version'), app.includes('/') ? 'old' : 'new');
   }
-  for (const fail of ['copy', 'replace', 'none']) {
+  for (const fail of ['copy', 'cancel', 'running', 'replace', 'none']) {
     const result: SpawnSyncReturns<string> = spawnSync('/bin/sh', ['-c', `
       set -eu
-      osascript() { :; }
+      sleep() { :; }
+      pgrep() { [ "$2" = "OCTO CREW" ] && { [ "$FAIL" = cancel ] || [ "$FAIL" = running ]; }; }
+      osascript() { [ "$FAIL" != cancel ]; }
       xattr() { :; }
       ditto() { [ "$FAIL" != copy ] && cp -R "$1" "$2"; }
       mv() {

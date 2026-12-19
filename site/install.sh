@@ -48,7 +48,18 @@ install_app() (
   ditto "$src" "$stage/$name"
   xattr -dr com.apple.quarantine "$stage/$name" 2>/dev/null || true
 
-  for old in "OCTO CREW" PixelBot CharacterBot; do osascript -e "quit app \"$old\"" 2>/dev/null || true; done
+  # Saving can delay or cancel quit. Never swap a bundle while it is still in use.
+  for old in "OCTO CREW" PixelBot CharacterBot; do
+    if pgrep -x "$old" >/dev/null; then
+      osascript -e "quit app \"$old\"" || { echo "Could not quit $old. Installation stopped." >&2; exit 1; }
+      remaining=20
+      while pgrep -x "$old" >/dev/null; do
+        [ "$remaining" -gt 0 ] || { echo "Quit $old before installing." >&2; exit 1; }
+        sleep 0.25
+        remaining=$((remaining - 1))
+      done
+    fi
+  done
   if [ -e "$dir/$name" ]; then mv "$dir/$name" "$stage/previous"; fi
   if ! mv "$stage/$name" "$dir/"; then
     if [ -e "$stage/previous" ] && [ ! -e "$dir/$name" ]; then mv "$stage/previous" "$dir/$name"; fi

@@ -58,12 +58,14 @@ const stateFile = path.join(dir, 'state.json');
 let legacy = false;
 let state: State;
 try {
-  for (const old of rename.LEGACY_NAMES) rename.moveDataDir(path.join(app.getPath('appData'), `${old}${suffix}`), dir);
+  const previous = rename.LEGACY_NAMES.map((old) => path.join(app.getPath('appData'), old + suffix));
+  for (const old of previous) rename.moveDataDir(old, dir);
   rename.moveWorkspaces(dir, workspacesDir());
   app.setPath('userData', dir);
   const saved = store.readProfile(dir);
   legacy = saved?.name === 'agents.json';
   state = saved?.state ?? store.defaultState();
+  rename.recoverSessions(state.convs, previous, workspacesDir());
 } catch (err) {
   const file = (err as NodeJS.ErrnoException).path || stateFile;
   dialog.showErrorBox('대화 파일을 열 수 없어요', `기존 대화를 보호하기 위해 앱을 종료합니다. 파일 형식과 폴더 접근 권한을 확인해 주세요.\n${file}`);

@@ -688,6 +688,39 @@ test('PixelBot sessions remain resumable when the new Claude project already has
   }));
 });
 
+test('repair only missing Claude sessions left in PixelBot after a 0.4.0 upgrade (#91)', (t) => {
+  const root = tempDir(t), state = store.defaultState();
+  const old = path.join(root, 'PixelBot'), ws = path.join(root, 'OCTO CREW Workspaces');
+  const projects = path.join(root, 'projects'), bot = state.bots[0].id;
+  const project = (dir: string) => path.join(projects, path.join(dir, bot).replace(/[^a-zA-Z0-9]/g, '-'));
+  const src = project(path.join(old, 'workspaces')), dest = project(ws);
+  const missing = crypto.randomUUID(), kept = crypto.randomUUID(), unrelated = crypto.randomUUID();
+  fs.mkdirSync(path.join(src, missing, 'subagents'), { recursive: true });
+  fs.mkdirSync(dest, { recursive: true });
+  for (const id of [missing, kept, unrelated]) fs.writeFileSync(path.join(src, id + '.jsonl'), 'original');
+  fs.writeFileSync(path.join(dest, kept + '.jsonl'), 'newer');
+  for (const id of [missing, kept]) {
+    const conv = store.newConv('dm', [bot]);
+    conv.sessions[bot] = { id, cursor: 1 };
+    state.convs.push(conv);
+  }
+  state.convs[0].sessions[bot] = { id: unrelated, cursor: 0, engine: 'codex' };
+  // A separate installation still owns its projects until its profile moves.
+  fs.mkdirSync(old);
+  rename.recoverSessions(state.convs, [old], ws, projects);
+  assert.ok(fs.existsSync(path.join(src, missing + '.jsonl')));
+  fs.rmdirSync(old);
+  // The old app has already moved both the profile and the Bot's workspace.
+  assert.ok(!fs.existsSync(old));
+  for (let i = 0; i < 2; i++) rename.recoverSessions(state.convs, [old], ws, projects);
+  assert.equal(fs.readFileSync(path.join(dest, missing + '.jsonl'), 'utf8'), 'original');
+  assert.ok(fs.existsSync(path.join(dest, missing, 'subagents')));
+  assert.equal(fs.readFileSync(path.join(dest, kept + '.jsonl'), 'utf8'), 'newer');
+  assert.equal(fs.readFileSync(path.join(src, kept + '.jsonl'), 'utf8'), 'original');
+  assert.ok(!fs.existsSync(path.join(dest, unrelated + '.jsonl')));
+  assert.ok(fs.existsSync(path.join(src, unrelated + '.jsonl')));
+});
+
 test('rename distinguishes a missing Keychain item from cancellation and timeout', () => {
   assert.equal(rename.keychainResult(null, 'pw\n'), 'pw');
   assert.equal(rename.keychainResult(Object.assign(new Error('not found'), { code: 44 }), ''), null);

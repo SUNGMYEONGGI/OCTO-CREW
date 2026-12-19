@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { readProfile, writeStateFile } from './store';
+import type { Conv } from '../shared/types';
 
 export const LEGACY_NAME = 'CharacterBot';
 // Older names, newest first.
@@ -39,6 +40,44 @@ function moveSessions(projects: string, from: string, to: string): void {
     try {
       moveFolder(path.join(projects, name), path.join(projects, newKey + name.slice(oldKey.length)));
     } catch { /* An inaccessible project must not block other Bots' sessions. */ }
+  }
+}
+
+// v0.4.0 could move the profile but skip a whole Claude project if its destination
+// existed. The old profile is gone, so only recover transcripts the chat still uses.
+export function recoverSessions(convs: Conv[], profiles: string[], workspaces: string,
+  projects = path.join(os.homedir(), '.claude', 'projects')): void {
+  const moved = profiles.filter((p) => !fs.existsSync(p));
+  if (!moved.length || !fs.existsSync(projects)) return;
+  const byBot = new Map<string, Set<string>>();
+  for (const conv of convs) {
+    for (const [bot, session] of Object.entries(conv.sessions || {})) {
+      if (!/^[\w-]+$/.test(bot) || session?.engine === 'codex' || typeof session?.id !== 'string'
+        || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(session.id)) continue;
+      const ids = byBot.get(bot);
+      if (ids) ids.add(session.id);
+      else byBot.set(bot, new Set([session.id]));
+    }
+  }
+  for (const [bot, ids] of byBot) {
+    const dest = path.join(projects, projectKey(path.join(workspaces, bot)));
+    for (const profile of moved) {
+      const src = path.join(projects, projectKey(path.join(profile, 'workspaces', bot)));
+      try {
+        if (!fs.lstatSync(src, { throwIfNoEntry: false })?.isDirectory()) continue;
+        const existing = fs.lstatSync(dest, { throwIfNoEntry: false });
+        if (existing && !existing.isDirectory()) continue;
+        for (const id of ids) {
+          const file = id + '.jsonl';
+          if (fs.lstatSync(path.join(dest, file), { throwIfNoEntry: false })
+            || !fs.lstatSync(path.join(src, file), { throwIfNoEntry: false })?.isFile()) continue;
+          fs.mkdirSync(dest, { recursive: true });
+          const sidecar = path.join(src, id);
+          if (fs.lstatSync(sidecar, { throwIfNoEntry: false })?.isDirectory()) moveFolder(sidecar, path.join(dest, id));
+          fs.renameSync(path.join(src, file), path.join(dest, file));
+        }
+      } catch { /* Leave inaccessible sessions in place for the next launch. */ }
+    }
   }
 }
 
