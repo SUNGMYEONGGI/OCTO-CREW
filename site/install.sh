@@ -33,7 +33,9 @@ else
   echo "Note: install the GitHub CLI and run 'gh auth login' to also check that this build came from OCTO CREW's release workflow."
 fi
 hdiutil attach -quiet -nobrowse -mountpoint "$MNT" "$TMP/app.dmg"
-APP=$(ls -d "$MNT"/*.app | head -n 1)
+set -- "$MNT"/*.app
+[ "$#" -eq 1 ] && [ -d "$1" ] && [ ! -L "$1" ] || { echo "Expected one app in the DMG." >&2; exit 1; }
+APP=$1
 NAME=$(basename "$APP")
 
 # Stage on the destination volume. A failed copy must leave the working app in place.
