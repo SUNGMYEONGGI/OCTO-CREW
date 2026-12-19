@@ -125,6 +125,35 @@ test('a review still pending after rule deletion cannot authorize or repopulate 
   assert.equal((await review(read, { state, judge: async () => [] })).effect, 'allow');
 });
 
+test('pending model approval respects an explicit ask rule added during the review', async () => {
+  for (const initiator of ['user', 'routine'] as const) {
+    const state = defaultState();
+    state.settings.reviewRules = [allow];
+    let prompts = 0;
+    const judge = async () => {
+      state.rules.push({ id: 'new', effect: 'ask' as const, tool: read.name });
+      return [0];
+    };
+    const result = await authorize({ ...read, initiator }, { state, judge }, async () => {
+      prompts++;
+      return { decision: 'deny' };
+    });
+    assert.equal(result.effect, 'deny');
+    assert.equal(prompts, initiator === 'user' ? 1 : 0);
+  }
+});
+
+test('a command changed to ask while the model is reviewing cannot use the old default', async () => {
+  for (const initiator of ['user', 'routine'] as const) {
+    const state = defaultState();
+    state.settings.computerAccess = 'allow';
+    state.settings.reviewRules = [deny];
+    const judge = async () => { state.settings.computerAccess = 'ask'; return []; };
+    const result = await review({ ...shell, initiator }, { state, judge });
+    assert.equal(result.effect, initiator === 'user' ? 'ask' : 'deny');
+  }
+});
+
 test('a block enabled while confirming a draft wins over the answer and prevents an always rule', async () => {
   const state = defaultState();
   state.settings.blockAccountWrites = false;

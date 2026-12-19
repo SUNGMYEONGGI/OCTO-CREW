@@ -64,13 +64,16 @@ export async function review(call: Call, ctx: Context): Promise<Decision> {
 
   const rules = s.reviewRules;
   if (rules.length) {
-    const key = createHash('sha256').update(JSON.stringify([rules, call.name, call.args])).digest('hex');
+    // Both kinds of rules can change in place while the judge is running.
+    const policy = () => JSON.stringify([state.rules, s.reviewRules, s.autoReview, s.computerAccess, s.blockAccountWrites]);
+    const before = policy();
+    const key = createHash('sha256').update(before).update(JSON.stringify([call.name, call.args])).digest('hex');
     let effect = cache.get(key);
     if (effect === undefined) {
       const pending = cache;
       try {
         const matches = await judge(rules);
-        if (pending !== cache || rules !== s.reviewRules) return gateway.finalize('ask', null, call);
+        if (pending !== cache || policy() !== before) return gateway.finalize('ask', null, call);
         effect = gateway.combine(matches.map((i) => rules[i].effect));
       } catch {
         return gateway.finalize('ask', null, call);
