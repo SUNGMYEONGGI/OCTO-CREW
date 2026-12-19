@@ -312,7 +312,7 @@ npm run dist       # build, then dist/OCTO-CREW-arm64.dmg and OCTO-CREW-<version
 | Icon | `build/icon.icns`, made from `build/icon.svg` (Octo) |
 | Packaged files | `out/**` (without source maps) and `package.json`; Node dependencies of the main process from `node_modules` |
 | Unpacked from asar | the Claude Code binary, the Codex binary, `out/stt.swift`, so they can run |
-| Signing | [Local and CI builds](build/package-mac.sh) use Developer ID with `CSC_LINK` and ad hoc signing without it |
+| Signing | [Local and CI builds](build/package-mac.sh) require an app signature. With `CSC_LINK` they use the supplied certificate. Without it, the [ad hoc signer](build/adhoc-sign.mjs) skips identity discovery. |
 | Entitlements | `build/entitlements.mac.plist`: JIT, unsigned executable memory, library validation off, microphone |
 
 ### Releasing
@@ -326,6 +326,8 @@ App changes merged into `main` trigger [Release](.github/workflows/release.yml) 
 3. It checks the version and artifacts again, creates the tag at the workflow commit, then publishes the release as latest. The download link stays at `releases/latest/download/OCTO-CREW-arm64.dmg`. The same file ships as `PixelBot-arm64.dmg` for older links.
 
 If a run fails before creating the tag, fix the cause and retry while that version is still current. If the tag exists, inspect its commit, any draft and uploaded assets in GitHub Releases. Finish a matching draft only after checking the artifacts, or prepare a new patch version. Reruns never move or delete a tag.
+
+The app checks GitHub Releases and opens the release page for manual installation. The compatibility file `latest-mac.yml` is unsigned unless an update signing key is supplied to the build. The app never uses that file to install updates.
 
 ### Website
 
@@ -376,7 +378,7 @@ Running from source stores data in `~/Library/Application Support/OCTO CREW Dev`
 
 Optional cloud backup on Supabase: see [docs/supabase.md](docs/supabase.md).
 
-Rebuild and restart after a change. `npm start` does both. On pull requests and pushes outside `main`, [CI](.github/workflows/ci.yml) runs `npm ci`, `npm audit --audit-level=high` and the five checks above. The Electron test opens the bundled renderer with a temporary profile, edits a Bot, streams a reply, reloads the window and checks the saved history.
+Rebuild and restart after a change. `npm start` does both. On pull requests and pushes outside `main`, [CI](.github/workflows/ci.yml) runs `npm ci`, `npm audit --audit-level=high` and the five checks above. The Electron test opens the bundled renderer with a temporary profile, edits a Bot, streams a reply, reloads the window, renders math and a Mermaid diagram offline, and checks the saved history.
 
 ## Limitations
 

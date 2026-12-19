@@ -10,15 +10,23 @@ test('package locally without credentials and keep Developer ID signing when con
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'electron-builder'), [
     '#!/bin/sh', 'echo "$*"',
-    'echo "${CSC_LINK-unset} ${APPLE_ID-unset} ${CSC_IDENTITY_AUTO_DISCOVERY-unset}"',
+    'echo "${CSC_LINK-unset} ${APPLE_ID-unset} ${CSC_IDENTITY_AUTO_DISCOVERY-unset} ${CSC_NAME-unset} ${CSC_KEYCHAIN-unset}"',
   ].join('\n'), { mode: 0o700 });
-  const run = (cert: string, apple: string) => execFileSync('/bin/sh', ['build/package-mac.sh'], {
-    env: { PATH: root, CSC_LINK: cert, APPLE_ID: apple }, encoding: 'utf8',
+  const run = (env: NodeJS.ProcessEnv) => execFileSync('/bin/sh', ['build/package-mac.sh'], {
+    env: { PATH: root, CSC_LINK: '', APPLE_ID: '', ...env }, encoding: 'utf8',
   }).trim();
-  const args = '--mac --arm64 --publish never';
-  assert.equal(run('', ''), args + ' -c.mac.sign.identity=- -c.mac.notarize=false\nunset unset false');
-  assert.equal(run('test-cert', ''), args + '\ntest-cert unset true');
-  assert.equal(run('test-cert', 'test-id'), args + '\ntest-cert test-id true');
+  const signed = '--mac --arm64 --publish never -c.mac.forceCodeSigning=true';
+  const args = signed + ' -c.mac.updateManifest=false';
+  assert.equal(run({ CSC_NAME: 'Demo-Name', CSC_KEYCHAIN: 'personal' }),
+    args + ' -c.mac.sign=build/adhoc-sign.mjs -c.mac.notarize=false\nunset unset false unset unset');
+  assert.equal(run({ CSC_LINK: 'cert' }), args + ' -c.mac.notarize=false\ncert unset true unset unset');
+  assert.equal(run({ CSC_LINK: 'cert', APPLE_ID: 'id' }), args + '\ncert id true unset unset');
+  for (const key of ['APPLE_API_KEY', 'APPLE_KEYCHAIN_PROFILE']) {
+    assert.equal(run({ CSC_LINK: 'cert', [key]: 'test' }), args + '\ncert unset true unset unset');
+  }
+  for (const key of ['ELECTRON_BUILDER_UPDATE_SIGN_KEY', 'ELECTRON_BUILDER_UPDATE_SIGN_KEY_FILE']) {
+    assert.equal(run({ CSC_LINK: 'cert', APPLE_ID: 'id', [key]: 'test' }), signed + '\ncert id true unset unset');
+  }
 });
 
 function repo(t: TestContext) {
