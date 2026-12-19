@@ -1664,8 +1664,10 @@ const actions = {
   },
   runRoutineNow(id: string) {
     const routine = findIn(state.routines, id);
+    const conv = findConv(routine.convId);
+    if (runtime.running.has(conv.id)) throw new Error('Bot이 답하는 중이에요. 답변이 끝나면 실행해 주세요');
     routine.lastRun = Date.now();
-    runRoutine(routine, findConv(routine.convId));
+    runRoutine(routine, conv);
   },
   addRule(rule: Omit<Rule, 'id'>) {
     gateway.globToRegExp(rule.tool || '*');

@@ -17,8 +17,8 @@
 
 ### Task 1: 루틴 중복 실행
 
-- [ ] `test/turns.test.ts`에서 응답 중의 수동 실행과 연속 클릭을 재현한다. `src/main/main.ts`에서 실행 시각이나 메시지를 쓰기 전에 검사한다.
-- [ ] `src/renderer/app.ts`의 실행 버튼을 대화별로 제어하고 `test/electron.ts`에서 재활성화까지 확인한다.
+- [x] `test/turns.test.ts`에서 응답 중의 수동 실행과 연속 클릭을 재현한다. `src/main/main.ts`에서 실행 시각이나 메시지를 쓰기 전에 검사한다.
+- [x] `src/renderer/app.ts`의 실행 버튼을 대화별로 제어하고 `test/electron.ts`에서 재활성화까지 확인한다.
 
 ### Task 2: 새 세션 복원
 

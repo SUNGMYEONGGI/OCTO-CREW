@@ -79,6 +79,21 @@ async function smoke() {
   })()`);
   await expectView('Orbit');
   const chat = state.convs[0];
+  state.routines.push({
+    id: 'check', convId: chat.id, botId: chat.botIds[0], prompt: '점검', schedule: { type: 'interval', minutes: 15 },
+    enabled: true, failures: 0, createdAt: 1, lastRun: 0,
+  });
+  sync.change();
+  for (const busy of [true, false]) {
+    view.runtime.running = busy ? [chat.id] : [];
+    sync.refresh();
+    const until = Date.now() + 5_000;
+    while (!await page.executeJavaScript(`[...document.querySelectorAll('#panel button')].find(b => b.innerText === '지금 실행')?.disabled === ${busy}`)) {
+      assert.deepEqual(errors, []);
+      assert.ok(Date.now() < until, `Expected routine button disabled=${busy}`);
+      await delay(25);
+    }
+  }
   const reply: Message = { id: 'reply', role: 'assistant', botId: state.bots[0].id, content: '작업', ts: Date.now() };
   chat.messages.push(reply);
   sync.change();

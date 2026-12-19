@@ -1036,7 +1036,7 @@ function routinesSection(c: Conv): Child[] {
         url(r) ? h('button', { class: 'btn ghost', title: '지금 토큰을 버리고 새로 만들어요', onclick: async () => {
           if (await act('rotateWebhookToken', r.id)) toast('새 토큰을 만들었어요. 이전 토큰은 더는 쓸 수 없어요');
         } }, '토큰 교체') : null,
-        h('button', { class: 'btn ghost', onclick: () => act('runRoutineNow', r.id) }, '지금 실행'),
+        h('button', { class: 'btn ghost', disabled: isRunning(c.id), onclick: () => act('runRoutineNow', r.id) }, '지금 실행'),
         h('button', { class: 'x', onclick: () => act('deleteRoutine', r.id) }, '×'))))),
   ];
 }
