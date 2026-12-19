@@ -27,7 +27,7 @@ export async function runChild<T>(parent: AbortSignal, start: (child: AbortContr
 }
 
 // Both parallel DMs and team chats start at most three Bots at a time.
-export async function runBatch(queue: string[], signal: AbortSignal, start: (id: string, index: number) => Promise<void>): Promise<void> {
+export async function runBatch<T>(queue: T[], signal: AbortSignal, start: (item: T, index: number) => Promise<void>): Promise<void> {
   let next = 0;
   const worker = async () => {
     while (queue.length && !signal.aborted) await start(queue.shift()!, next++);

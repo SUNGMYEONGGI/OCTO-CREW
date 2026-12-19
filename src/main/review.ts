@@ -97,7 +97,7 @@ export async function review(call: Call, ctx: Context): Promise<Decision> {
       const pending = cache;
       try {
         const matches = await judge(rules);
-        if (pending !== cache || policy() !== before) return gateway.finalize('ask', null, call);
+        if (ctx.signal?.aborted || pending !== cache || policy() !== before) return gateway.finalize('ask', null, call);
         effect = gateway.combine(matches.map((i) => rules[i].effect));
       } catch {
         return gateway.finalize('ask', null, call);

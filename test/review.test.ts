@@ -211,6 +211,16 @@ test('aborted prompts never authorize or save an always rule', async () => {
   assert.equal((await authorize(shell, ctx, unused)).effect, 'deny');
 });
 
+test('a verdict that arrives after stop cannot authorize the next run', async () => {
+  const state = defaultState();
+  state.settings.reviewRules = [allow, deny];
+  const controller = new AbortController();
+  const pending = authorize(read, { state, signal: controller.signal, judge: async () => [0] }, unused);
+  controller.abort();
+  assert.equal((await pending).effect, 'deny');
+  assert.equal((await authorize(read, { state, judge: async () => [1] }, unused)).effect, 'deny');
+});
+
 test('a valid no-match is cached but failed model requests are retried', async () => {
   const state = defaultState();
   state.settings.reviewRules = [deny];

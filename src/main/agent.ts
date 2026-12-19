@@ -104,8 +104,9 @@ async function runTurn(opts: TurnOptions): Promise<void> {
 
 // Asks a small model which natural-language review rules an action falls under.
 // Returns the matching rule indices (0-based).
-async function judgeRules({ rules, call, env }: { rules: ReviewRule[]; call: Call; env: NodeJS.ProcessEnv }): Promise<number[]> {
+async function judgeRules({ rules, call, env, abortController }: { rules: ReviewRule[]; call: Call; env: NodeJS.ProcessEnv; abortController: AbortController }): Promise<number[]> {
   const agentSdk = await loadSdk();
+  abortController.signal.throwIfAborted();
   const prompt = `You review actions an AI agent is about to take against the user's rules.
 Rules:
 ${rules.map((r, i) => `${i + 1}. When the agent is about to: ${r.when}`).join('\n')}
@@ -114,7 +115,7 @@ Action: tool "${call.name}" with input ${JSON.stringify(call.args).slice(0, 2000
 
 Which rules does this action fall under? Reply with only JSON like {"matches":[1,3]} or {"matches":[]}.`;
   let text = '';
-  for await (const m of query(agentSdk, { prompt, options: { model: 'haiku', tools: [], settingSources: [], maxTurns: 1, env, systemPrompt: 'Reply with JSON only.' } })) {
+  for await (const m of query(agentSdk, { prompt, options: { model: 'haiku', tools: [], settingSources: [], maxTurns: 1, abortController, env, systemPrompt: 'Reply with JSON only.' } })) {
     if (m.type === 'result' && m.subtype === 'success' && !m.is_error) text = m.result;
   }
   return parseReview(text, rules.length);

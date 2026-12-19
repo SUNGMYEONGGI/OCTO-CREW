@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, clipboard, Notification, nativeTheme, nativeImage, systemPreferences } from 'electron';
 import fs from 'node:fs';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { aborted, isDeepStrictEqual, promisify } from 'node:util';
 import path from 'node:path';
 import { execFileSync, execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -491,7 +491,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const sender = { bot, conv, initiator, signal };
   const toolCtx: ToolCtx = {
     bot, state,
-    messageBot: (name, message, files) => messageBot(sender, name, message, files),
+    messageBot: (name, message, files) => messageBot(sender, dmRecipient(bot, name), message, files),
     messageBots: (names, message, files) => messageBots(sender, names, message, files),
     createRoutine: (args) => createRoutine(conv, bot, args),
     webhookUrl: triggers.webhookUrl,
@@ -544,7 +544,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     const decision = await authorize({ ...call, botId: bot.id, initiator }, {
       state, servers, turnKeys, signal: toolSignal,
       where: { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() },
-      judge: (rules) => agent.judgeRules({ rules, call, env: agentEnv(secrets) }),
+      judge: (rules) => runChild(toolSignal, (abortController) => agent.judgeRules({ rules, call, env: agentEnv(secrets), abortController })),
       skipDraft: () => (initiator === 'user' && useMeetingReply(bot.id, conv.id, call, servers)) || bot.drafts === false,
     }, () => askApproval(conv, bot, call, toolSignal));
     if (state.rules.length !== before) sync.change();
@@ -638,12 +638,14 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     if (engine === 'codex') await codexTurn();
     else await claudeTurn();
   } catch (err) {
-    failure = signal.aborted ? '중지됨' : (err as Error).message;
+    failure = err instanceof Error ? err.message : String(err);
   }
 
   async function claudeTurn() {
-    const tokens = await oauthTokens();
-    signal.throwIfAborted();
+    // Token refresh is shared with other chats. Only stop waiting in this one.
+    const refresh = oauthTokens();
+    const tokens = await Promise.race([refresh, aborted(signal, refresh)]);
+    if (!tokens || signal.aborted) return;
     const values = userSecretsFrom(secrets);
     turnKeys = mcp.turnKeys(servers, values, tokens);
     await agent.runTurn({
@@ -721,6 +723,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       sync.change();
     };
     const permissions = imagegen.commandPermissions(state.settings, initiator, signal);
+    sender.signal = permissions.signal; // Revoking network access also stops pending handoffs.
     // Only the app tools (mcp__octocrew__*) come along; no account-linked apps.
     // Its app-tool calls go through the same check as a Claude turn's.
     let appTools: tools.AppTools | undefined;
@@ -754,8 +757,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   // Drop entries that only carried thinking.
   conv.messages = conv.messages.filter((m) => !(m.role === 'assistant' && m.botId === bot.id && !m.content && !m.toolCalls?.length && !m.error));
   // The SDK also sends an error as an assistant message; keep only the error entry below.
-  const failed = signal.aborted ? '중지됨' : failure as string | null; // assigned inside callbacks
-  if (failed && !signal.aborted) conv.messages = conv.messages.filter((m) => !(m.role === 'assistant' && m.botId === bot.id && m.content && failed.includes(m.content.trim())));
+  const failed = sender.signal.aborted ? '중지됨' : failure as string | null; // assigned inside callbacks
+  if (failed && !sender.signal.aborted) conv.messages = conv.messages.filter((m) => !(m.role === 'assistant' && m.botId === bot.id && m.content && failed.includes(m.content.trim())));
   const seen = conv.messages.findIndex((m) => m.id === seenId);
   session.cursor = seenId && seen >= 0 ? seen + 1 : seenId ? conv.messages.length : 0;
   // A model that couldn't run never read the prompt: the retry sends it again.
@@ -902,7 +905,7 @@ type Sender = { bot: Bot; conv: Conv; initiator: Initiator; signal: AbortSignal 
 
 function deliver(sender: Sender, chat: Conv, targets: string[], text: string, files: string[] | undefined, busy: string): Promise<Message[]> {
   const { bot, conv, initiator, signal } = sender;
-  const members = [...chat.botIds];
+  const members = chat.kind === 'dm' ? targets : [...chat.botIds];
   return runDelegated(runtime.running, chat.id, signal, busy, async (child) => {
     if (!state.convs.includes(chat) || !isDeepStrictEqual(chat.botIds, members)) throw new Error('기다리는 동안 대화 상대가 바뀌었어요. 다시 확인해 주세요.');
     // Every team member reads the files, even when only some are asked to reply.
@@ -924,14 +927,19 @@ function deliver(sender: Sender, chat: Conv, targets: string[], text: string, fi
   });
 }
 
-async function messageBot(sender: Sender, name: string, text: string, files?: string[]): Promise<string> {
+const byName = (name: string) => (b: Bot) => b.name.toLowerCase() === name.trim().replace(/^@/, '').toLowerCase();
+function dmRecipient(from: Bot, name: string) {
+  const target = state.bots.filter((b) => b.id !== from.id).find(byName(name));
+  const dm = target && state.convs.find((c) => c.kind === 'dm' && c.botIds[0] === target.id);
+  return { name, target, dm };
+}
+
+async function messageBot(sender: Sender, recipient: ReturnType<typeof dmRecipient>, text: string, files?: string[]): Promise<string> {
   const { bot: from, initiator } = sender;
+  const { name, target, dm } = recipient;
   if (delegated(initiator)) throw new Error('다른 Bot이 맡긴 일을 하는 중에는 또 다른 Bot에게 보낼 수 없어요');
-  const others = state.bots.filter((b) => b.id !== from.id);
-  const target = others.find((b) => b.name.toLowerCase() === name.trim().replace(/^@/, '').toLowerCase());
-  if (!target) throw new Error(`"${name}" Bot이 없어요. 보낼 수 있는 Bot: ${others.map((b) => b.name).join(', ')}`);
-  const dm = state.convs.find((c) => c.kind === 'dm' && c.botIds[0] === target.id);
-  if (!dm) throw new Error(`${target.name}과(와)의 대화가 없어요`);
+  if (!target) throw new Error(`"${name}" Bot이 없어요. 보낼 수 있는 Bot: ${state.bots.filter((b) => b.id !== from.id).map((b) => b.name).join(', ')}`);
+  if (dm?.kind !== 'dm') throw new Error(`${target.name}과(와)의 대화가 없어요`);
   const replies = await deliver(sender, dm, [target.id], text, files, `${target.name}이(가) 계속 다른 일을 하고 있어요. 나중에 다시 보내세요`);
   const reply = replies.map((m) => m.content || `오류: ${m.error}`).join('\n\n');
   return reply || `${target.name}이(가) 답하지 않았어요`;
@@ -941,9 +949,11 @@ async function messageBot(sender: Sender, name: string, text: string, files?: st
 async function messageBots(sender: Sender, names: string[], text: string, files?: string[]): Promise<string> {
   const targets = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
   if (targets.length < 2) throw new Error('Bot을 2개 이상 고르세요. 하나면 message_bot을 쓰세요');
+  // A name can be reassigned while earlier recipients are still working.
+  const recipients = targets.map((name) => dmRecipient(sender.bot, name));
   const replies: string[] = new Array(targets.length);
-  await runBatch([...targets], sender.signal, async (name, i) => {
-    replies[i] = await messageBot(sender, name, text, files).catch((err: Error) => `오류: ${err.message}`);
+  await runBatch(recipients, sender.signal, async (recipient, i) => {
+    replies[i] = await messageBot(sender, recipient, text, files).catch((err: Error) => `오류: ${err.message}`);
   });
   sender.signal.throwIfAborted();
   return targets.map((name, i) => `[${name}] ${replies[i]}`).join('\n\n');
@@ -951,7 +961,6 @@ async function messageBots(sender: Sender, names: string[], text: string, files?
 
 // Bots and teams made by a bot (create_bot / create_team), like Grok Bot's
 // "make me a reviewer team". Names are matched case-insensitively.
-const byName = (name: string) => (b: Bot) => b.name.toLowerCase() === name.trim().replace(/^@/, '').toLowerCase();
 function botsNamed(names: string[]): Bot[] {
   return names.map((n) => {
     const b = state.bots.find(byName(n));
