@@ -97,8 +97,8 @@
 | 완료 항목 | 변경 사항 | 참고 구현 |
 | --- | --- | --- |
 | 1. 루틴 중복 실행 | 응답 중인 대화에서는 ‘지금 실행’을 막는다. 연속 클릭해도 메시지, 마지막 실행 시각, 대기 이벤트와 실패 횟수는 그대로다. 실패 9회인 루틴도 비활성화되지 않는다. | [Hermes Agent 1.0.7](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/cron/scheduler.py#L4139-L4153) |
-| 2. 새 세션 복원 | 같은 Bot의 답변을 전체 대화와 요약 뒤 기록에 포함한다. 기존 세션에는 새 내용만 보낸다. 추가 앱은 이번 사용자 입력이나 저장한 루틴 지시문에서만 선택한다. | [Pi 1.10.0](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/compaction.md#L43-L81) |
-| 3. 도구 결과 | 출력이 빈 성공, 오류, 거부, 응답 중단을 구분한다. 하위 에이전트의 호출도 한 번만 기록한다. 최종 결과를 받지 못하면 ‘결과 미확인’을 표시하고 예비 모델로 자동 재시도하지 않는다. | [OpenAI Agents SDK의 취소 기록](https://github.com/openai/openai-agents-js/releases/tag/%40openai%2Fagents-core%400.24.0) |
+| 2. 새 세션 복원 | 같은 Bot의 답변을 전체 대화와 요약 뒤 기록에 포함한다. 기존 세션에는 새 내용만 보낸다. 사용자가 이번 요청이나 저장한 루틴 지시문에서 앱 이름 전체를 별도로 언급했을 때만 추가 앱을 연결한다. 이메일 주소와 자동으로 붙인 스킬 이름은 제외한다. | [Pi 1.10.0](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/compaction.md#L43-L81) |
+| 3. 도구 결과 | 출력이 빈 성공, 오류, 거부, 응답 중단을 구분한다. 하위 에이전트의 호출도 한 번만 기록한다. 최종 결과를 받지 못하면 ‘결과 미확인’을 표시한다. 예비 모델로 자동 재시도하는 시점은 첫 도구 호출 전으로 제한했다. | [OpenAI Agents SDK의 취소 기록](https://github.com/openai/openai-agents-js/releases/tag/%40openai%2Fagents-core%400.24.0) |
 | 4. Codex 사용량 | 스레드별 입력과 출력의 증가분을 집계한다. 입력에 포함된 캐시를 다시 더하지 않는다. 기준값이 없는 구버전 스레드는 처음 받은 0이 아닌 누적값을 기준으로 삼는다. 기존 통계는 유지하며 첫 재개분은 분리할 수 없다. | [Codex 입력 계산](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/protocol/src/protocol.rs#L2548-L2554), [누적량 출력](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L118-L130) |
 | 5. Codex 진행률 | Bot별로 최신 계획의 완료 수와 전체 수만 표시한다. 실행이 끝나면 해당 Bot의 수치를 지운다. 사용자가 편집한 `track_tasks`는 유지한다. | [Codex SDK](https://github.com/openai/codex/blob/rust-v0.163.0/sdk/typescript/src/items.ts#L104-L117), [Deep Agents](https://docs.langchain.com/oss/python/deepagents/frontend/todo-list) 및 [계획 도구 설정](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/core/src/config/mod.rs#L2766-L2772) |
 
@@ -106,4 +106,5 @@
 
 - Codex SDK와 CLI 0.163.0에서 새 스레드 → 이어 쓰기 → 새 스레드 순으로 입력·캐시·출력을 측정했다. CLI 보고값은 각각 `42/12/5`, `84/24/10`, `42/12/5`였다. 앱의 입력 합계는 수정 전 216에서 126으로 바뀌었고 출력 합계는 15였다.
 - 기본 설정에서는 CLI가 `update_plan`을 거부했다. Bot 실행에만 `tools.update_plan.enabled`를 켰다. 계획 이벤트는 시작 `0/2`, 갱신 `1/2`, 종료 `1/2`였고, Electron에서 사용자가 체크한 목록은 `1/1`을 유지했다.
-- 외부 도구를 호출한 직후 응답이 끊어지는 상황을 재현했다. 예비 모델을 지정해도 모의 호출은 한 번만 발생했다. 외부 서비스의 처리 여부는 해당 서비스에서 확인해야 한다.
+- 외부 도구 호출 직후 응답이 끊긴 경우와 전송에 성공한 뒤 한도 오류가 발생한 경우 모두 호출은 한 번이었다. 중단한 외부 작업의 처리 여부는 해당 서비스에서 확인해야 한다.
+- Claude SDK 0.3.295의 백그라운드 작업은 같은 실행의 최종 알림을 기다린다. 최종 권한 거부가 늦게 오면 감사 기록에서 해당 행만 고친다. 앱을 정상 종료하면 실행 중인 도구의 중단 기록을 저장한다. 프로세스 강제 종료는 검증 대상에서 제외했다.

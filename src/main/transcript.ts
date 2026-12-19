@@ -1,7 +1,7 @@
 // Turns the part of a conversation a bot hasn't seen yet into its next prompt.
 // The SDK session keeps everything before that, so each turn only sends what's
 // new: user messages and, in a group, the other bots' replies.
-import type { Bot, Conv, Message, Skill } from '../shared/types';
+import type { Bot, Conv, McpServer, Message, Skill } from '../shared/types';
 
 export interface Prompt {
   text: string;
@@ -50,20 +50,34 @@ function pendingPrompt(
   return { text: parts.join('\n\n'), images };
 }
 
-// Resolve Bot or app mentions, longest names first so
+// Returns member bot ids @mentioned in text, longest names first so
 // "@RO Agent" doesn't also match a bot called "RO".
-function mentionedIds(text: string, members: { id: string; name: string }[]): string[] {
+function mentionedBots(text: string, members: Pick<Bot, 'id' | 'name'>[]): string[] {
   const lower = text.toLowerCase();
   const found: { id: string; at: number }[] = [];
   let rest = lower;
-  for (const member of [...members].sort((a, b) => b.name.length - a.name.length)) {
-    const tag = `@${member.name.toLowerCase()}`;
+  for (const bot of [...members].sort((a, b) => b.name.length - a.name.length)) {
+    const tag = `@${bot.name.toLowerCase()}`;
     if (rest.includes(tag)) {
-      found.push({ id: member.id, at: lower.indexOf(tag) });
+      found.push({ id: bot.id, at: lower.indexOf(tag) });
       rest = rest.split(tag).join(' ');
     }
   }
   return found.sort((a, b) => a.at - b.at).map((f) => f.id);
 }
 
-export { pendingPrompt, mentionedIds };
+// App mentions can grant access. Reject email addresses and partial names.
+function mentionedApps(text: string, servers: McpServer[]): string[] {
+  const lower = text.toLowerCase();
+  const apps = servers.map(s => ({ id: s.id, name: s.name.toLowerCase() })).sort((a, b) => b.name.length - a.name.length);
+  const ids = new Set<string>();
+  for (const match of lower.matchAll(/(?:^|[\s([{"'“‘])@/gu)) {
+    const rest = lower.slice(match.index + match[0].length);
+    const app = apps.find(({ name }) => rest.startsWith(name)
+      && /^(?:$|[\s,!?;:)}\]"'”’、。]|\.(?:\s|$))/u.test(rest.slice(name.length)));
+    if (app) ids.add(app.id);
+  }
+  return [...ids];
+}
+
+export { pendingPrompt, mentionedBots, mentionedApps };

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -29,10 +30,11 @@ function setup(t: TestContext, sdk: {
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-turn-'));
   const paths: Record<string, string> = { appData: dir };
+  const events = new EventEmitter();
   const app = {
     getPath: (key: string) => paths[key],
     setPath: (key: string, value: string) => { paths[key] = value; fs.mkdirSync(value, { recursive: true }); },
-    whenReady: () => new Promise(() => {}), on() {},
+    whenReady: () => new Promise(() => {}), on: events.on.bind(events),
   };
   const calls: TurnOptions[] = [];
   const mocks: Record<string, unknown> = {
@@ -51,7 +53,11 @@ function setup(t: TestContext, sdk: {
   const { state, sync } = mod.exports;
   state.settings.notifications = false;
   t.after(() => { try { assert.ok(sync.flush()); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
-  return { ...mod.exports, calls, bot: state.bots[0], chat: state.convs[0] };
+  function quit(): State {
+    events.emit('before-quit', { preventDefault: assert.fail });
+    return JSON.parse(fs.readFileSync(path.join(paths.userData, 'state.json'), 'utf8'));
+  }
+  return { ...mod.exports, calls, bot: state.bots[0], chat: state.convs[0], quit };
 }
 
 test('manual routine rejects a second start without adding messages or disabling the routine', async (t) => {
@@ -389,4 +395,111 @@ test('parallel Codex teammates keep independent counts when one finishes first',
   finish.two();
   await setImmediate();
   assert.deepEqual(runtime.active, {});
+});
+
+test('shutdown records interrupted tools before SDK cleanup and does not duplicate them later', async (t) => {
+  let release!: () => void;
+  const { actions, chat, state, quit, calls } = setup(t, { claude: async turn => {
+    use(turn, 'send', 'mcp__Mail__send');
+    await new Promise<void>(resolve => { release = resolve; });
+  } });
+  actions.send(chat.id, 'send');
+  await setImmediate();
+  const saved = quit();
+  release();
+  await setImmediate();
+  assert.deepEqual(saved.audit.map(a => a.outcome), ['interrupted']);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.deepEqual(state.audit, saved.audit);
+});
+
+test('a confirmed external write cannot repeat on a later model error', async (t) => {
+  const { actions, chat, bot, state, calls } = setup(t, { claude: turn => {
+    use(turn, 'send', 'mcp__Mail__send');
+    result(turn, 'send', 'done');
+    throw new Error('quota exceeded');
+  } });
+  bot.fallbackModel = 'backup';
+  actions.send(chat.id, 'send');
+  await setImmediate();
+  assert.deepEqual(state.audit.map(a => a.outcome), ['ok']);
+  assert.equal(calls.length, 1);
+  assert.match(chat.messages.at(-1)?.error || '', /quota[\s\S]*작업 기록/);
+});
+
+test('a pre-tool model failure can still fall back', async (t) => {
+  const { actions, chat, bot, calls } = setup(t, { claude: turn => {
+    if (turn.model !== 'backup') throw new Error('quota exceeded');
+  } });
+  bot.fallbackModel = 'backup';
+  actions.send(chat.id, 'go');
+  await setImmediate();
+  assert.deepEqual(calls.map(c => c.model), ['', 'backup']);
+});
+
+test('Claude background MCP calls need a final notification, not the temporary tool result', async (t) => {
+  const { actions, chat, state } = setup(t, { claude: turn => {
+    for (const id of ['completed', 'failed', 'stopped', 'missing']) {
+      use(turn, id, 'mcp__Mail__send');
+      const task = { type: 'system', task_id: 'task-' + id, tool_use_id: id, run_id: 'new' };
+      turn.onMessage({ ...task, subtype: 'task_started', task_type: 'mcp_task', description: 'sending' } as SDKMessage);
+      result(turn, id, 'waiting');
+      turn.onMessage({ ...task, subtype: 'task_notification', status: 'completed', run_id: 'old', summary: 'stale' } as SDKMessage);
+      if (id !== 'missing') turn.onMessage({ ...task, subtype: 'task_notification', status: id, summary: 'final' } as SDKMessage);
+    }
+  } });
+  actions.send(chat.id, 'send');
+  await setImmediate();
+  assert.deepEqual(state.audit.map(a => [a.callId, a.outcome, a.output]), [
+    ['completed', 'ok', 'final'], ['failed', 'error', 'Error: final'], ['stopped', 'interrupted', ''], ['missing', 'unknown', ''],
+  ]);
+});
+
+test('final Claude permission denials correct earlier results once even without a denial event', async (t) => {
+  const { actions, chat, state } = setup(t, { claude: turn => {
+    use(turn, 'deny', 'Write');
+    result(turn, 'deny', 'denied', true);
+    use(turn, 'ok', 'Read');
+    result(turn, 'ok', '');
+    turn.onMessage({ type: 'result', subtype: 'success', session_id: 's', usage: {}, result: 'done',
+      permission_denials: [{ tool_use_id: 'deny', tool_name: 'Write', tool_input: {} }] } as SDKMessage);
+  } });
+  actions.send(chat.id, 'go');
+  await setImmediate();
+  assert.deepEqual(state.audit.map(a => [a.callId, a.effect, a.outcome]), [['deny', 'deny', 'refused'], ['ok', 'allow', 'ok']]);
+  assert.equal(chat.messages.find(m => m.toolCallId === 'deny')?.outcome, 'refused');
+});
+
+test('app mentions require a name boundary and a user request, including skill-only sends', async (t) => {
+  const { actions, chat, state, calls } = setup(t);
+  state.mcpServers.push({ id: 'mail', name: 'Gmail', command: 'mock', enabled: true, source: 'user' });
+  state.skills.push({ id: 'skill', name: 'Summarize @Gmail', body: '@Gmail', source: 'user', disabled: false, description: '' });
+  for (const text of ['person@gmail.com', '@GmailPro', 'email @gmail.com', '/Summarize @Gmail', 'read @Gmail, please']) {
+    actions.send(chat.id, text, [], text.startsWith('/') ? 'skill' : null);
+    await setImmediate();
+  }
+  assert.deepEqual(calls.map(c => Object.keys(c.mcpServers)), [[], [], [], [], ['Gmail']]);
+});
+
+test('revoking Codex network access clears progress and seals the audit before the SDK returns', async (t) => {
+  let release!: () => void;
+  const { actions, chat, state, runtime } = await codexSetup(t, async turn => {
+    plan(turn, 'item.started', [true, false]);
+    turn.on({ type: 'item.started', item: { type: 'command_execution', id: 'cmd', status: 'in_progress', command: 'test', aggregated_output: '' } });
+    await new Promise<void>(resolve => { release = resolve; });
+    plan(turn, 'item.completed', [true, true]);
+    return 'thread';
+  });
+  state.settings.computerAccess = 'allow';
+  state.settings.blockAccountWrites = false;
+  actions.send(chat.id, 'run');
+  await setImmediate();
+  const active = runtime.active[chat.id];
+  await actions.updateSettings({ blockAccountWrites: true });
+  assert.deepEqual(active.plans, {});
+  assert.deepEqual(state.audit.map(a => a.outcome), ['interrupted']);
+  release();
+  await setImmediate();
+  assert.equal(state.audit.length, 1);
+  assert.deepEqual(active.plans, {});
 });

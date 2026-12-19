@@ -161,7 +161,7 @@ The app picks up your Claude Code login on first launch. If it does not, open �
 - **Search past messages**: type two or more characters in `⌘K` to find messages in every chat and thread; picking one opens the chat and highlights it. Bots search the chats they are in with `search_conversations`.
 - **Goals and task lists.** Use the `track_tasks` checklist above the composer to tick tasks or clear the list. When a Codex Bot uses `update_plan`, you also see its live count under Codex 계획. Only the checklist stays after the turn.
 - **Skills**: instructions a Bot loads by name with `use_skill`. A Bot can propose one with `propose_skill`, and it is saved only when you press the button on the card.
-- **Apps over MCP**: remote (URL, OAuth) and local (stdio) MCP servers, a catalog of 51, `mcp.json` import, and per-Bot grants. Google apps take a Google OAuth client you register once. To add an app for a Claude turn, mention it in your message or saved routine prompt. Mentions in replayed replies, attachments and event payloads grant no access.
+- **Apps over MCP**: remote (URL, OAuth) and local (stdio) MCP servers, a catalog of 51, `mcp.json` import, and per-Bot grants. Google apps take a Google OAuth client you register once. To add an app for a Claude turn, type its full name as a separate mention, such as `@Gmail`, in your message or saved routine prompt. Mentions in replayed replies, attachments, email addresses and event payloads grant no access. If you need that app again, include the mention in a new message.
 - **Notifications**: a system notification and a Dock badge for every approval or question waiting on you.
 - **Import and export**: Bots export to `<name>.octocrew.json` templates and import back (files from before v0.4.1, `.characterbot.json`, still import); Bots import in bulk from CSV (up to 50).
 
@@ -200,7 +200,7 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 - **Secrets encrypted at rest**: OAuth tokens, API keys and MCP secrets live in `secrets.bin`, encrypted with Electron `safeStorage` (the macOS Keychain), and show only masked in the UI.
 - **Loopback only**: the webhook server and the shared MCP listener bind to `127.0.0.1`.
 - **Codex token counts.** The app counts changes in thread totals and includes cached input once. For threads saved without a baseline, it uses the first nonzero report as the starting point. That turn adds no tokens to the displayed total. Historical counts stay unchanged.
-- **Activity log.** OCTO CREW keeps up to 1,000 tool calls and shows the latest 200 in Settings. 결과 미확인 means no final result arrived. Stopping a Bot can leave a request in flight. Check the destination before sending it again. OCTO CREW skips automatic model fallback for that turn.
+- **Activity log.** OCTO CREW keeps up to 1,000 tool calls and shows the latest 200 in Settings. 결과 미확인 means no final result arrived. Stopping a Bot can leave a request in flight. Check the destination before sending it again. Automatic model fallback is available only before the first tool call.
 
 > **Scope of the block.** OCTO CREW checks claude.ai connectors and MCP servers with a URL, environment, headers or credentials in arguments. A write verb, an explicit `readOnlyHint: false` or a destructive hint counts as a write. Only a user-added HTTPS server on a recognized OAuth host can identify an ambiguous tool as read-only. The app ignores positive hints from plugins, JSON imports and claude.ai connectors. Korean names are supported. Server names must be unique after conversion to SDK keys. Avoid `__` and trailing underscores or spaces because `__` separates server and tool names.
 >
@@ -379,7 +379,7 @@ Running from source stores data in `~/Library/Application Support/OCTO CREW Dev`
 
 Optional cloud backup on Supabase: see [docs/supabase.md](docs/supabase.md).
 
-Rebuild and restart after a change. `npm start` does both. On pull requests and pushes outside `main`, [CI](.github/workflows/ci.yml) runs `npm ci`, `npm audit --audit-level=high` and the five checks above. The Electron test opens the bundled renderer with a temporary profile, edits a Bot, streams a reply, reloads the window, renders math and a Mermaid diagram offline, and checks the saved history.
+Rebuild and restart after a change. `npm start` does both. On pull requests and pushes outside `main`, [CI](.github/workflows/ci.yml) runs `npm ci`, `npm audit --audit-level=high` and the five checks above. The Electron test opens the bundled renderer with a temporary profile, edits a Bot, checks routine controls, plan counts, task edits and tool results, then verifies streaming, reload, offline math and diagrams, and saved history.
 
 ## Limitations
 

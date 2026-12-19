@@ -18,6 +18,7 @@ export class StateSync {
   private chats = new Map<string, Chat>();
   private edits = new Map<string, Set<Message>>();
   private lastAudit?: AuditEntry;
+  private auditEdits = new Set<AuditEntry>();
   private waiting = 0;
   private initialized = false;
   private dirty = false;
@@ -44,6 +45,11 @@ export class StateSync {
   edit(conv: Conv, msg: Message) {
     if (!this.edits.has(conv.id)) this.edits.set(conv.id, new Set());
     this.edits.get(conv.id)!.add(msg);
+    this.change();
+  }
+
+  editAudit(entry: AuditEntry) {
+    this.auditEdits.add(entry);
     this.change();
   }
 
@@ -82,6 +88,10 @@ export class StateSync {
     this.edits.clear();
 
     const { audit } = this.state;
+    if (this.auditEdits.size) {
+      patch.auditEdits = audit.filter(entry => this.auditEdits.has(entry));
+      this.auditEdits.clear();
+    }
     if (this.lastAudit !== audit.at(-1)) {
       const start = this.lastAudit ? audit.lastIndexOf(this.lastAudit) + 1 : 0;
       patch.auditTail = { append: audit.slice(start), length: audit.length };
@@ -96,7 +106,7 @@ export class StateSync {
     const patch: StatePatch = {};
     const checkStored = mode !== 'patch' || this.dirty;
     if (checkStored) this.conversations(patch);
-    let changed = Boolean(patch.chats || patch.order || patch.auditTail);
+    let changed = Boolean(patch.chats || patch.order || patch.auditTail || patch.auditEdits);
     for (const [key, value] of Object.entries(data)) {
       if (key === 'convs' || key === 'audit') continue;
       const durable = Object.hasOwn(this.state, key);
