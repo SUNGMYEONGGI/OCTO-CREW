@@ -2,6 +2,7 @@
 import type { Broadcast, McpServer, McpStatus, Skill } from '../shared/types';
 import { h, fill, $, act, icon, dialog, skillDetail, openModal, closeModal, toast, popover, type Child } from './ui';
 import { LOGOS } from './logos';
+import { importTemplate } from './share';
 
 interface CatalogItem {
   name: string;
@@ -316,7 +317,7 @@ function drawCatalog(head: Element, body: Element) {
         todo ? h('span', { class: 'attn-pill' }, `확인 필요 ${todo}`) : null, icon('chevron', 14))),
     h('div', { class: 'search-row' },
       h('label', { class: 'search-box' }, icon('search', 16), search),
-      h('button', { class: 'outline-btn', onclick: async () => { const id = await act('importBot'); if (id) { closeModal(); window.app.select(id); } } },
+      h('button', { class: 'outline-btn', onclick: () => importTemplate() },
         h('span', { class: 'tpl-dot' }), 'Bot 템플릿', icon('external', 14)),
       h('button', { class: 'outline-btn', onclick: () => { cat = '사용자 지정'; draw(); } }, icon('plus', 14), '직접 추가')),
     h('div', { class: 'cats' }, ['전체', ...MAIN_CATS].map((c) => h('button', { class: `cat${cat === c ? ' active' : ''}`, onclick: () => { cat = c; draw(); } }, c)), more),

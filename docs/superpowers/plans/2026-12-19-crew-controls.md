@@ -24,9 +24,9 @@ Superpowers의 executing-plans로 하나의 기능 브랜치에서 순서대로 
 
 ### Task 2: 내 템플릿과 공유
 
-- [ ] 기존 두 파일 형식, 잘못된 입력, 공유 필드 제한, 동명 스킬 충돌, 저장 후 삭제를 메인 테스트에서 재현한다.
-- [ ] `src/main/templates.ts`와 `main.ts`에 정규화와 저장을 구현한다. `src/shared/types.ts`와 `src/renderer/app.ts`에서 파일과 붙여넣기에 같은 미리보기와 1번의 전문 뷰를 사용한다.
-- [ ] Electron에서 저장과 취소, 미리보기, 생성을 검증한다. 공통 검사 후 #94를 커밋한다.
+- [x] 기존 두 파일 형식, 잘못된 입력, 공유 필드 제한, 동명 스킬 충돌, 저장 후 삭제를 메인 테스트에서 재현한다.
+- [x] `src/main/templates.ts`와 `main.ts`에 정규화와 저장을 구현한다. `src/shared/types.ts`와 `src/renderer/app.ts`에서 파일과 붙여넣기에 같은 미리보기와 1번의 전문 뷰를 사용한다.
+- [x] Electron에서 저장과 취소, 미리보기, 생성을 검증한다. 공통 검사 후 #94를 커밋한다.
 
 ### Task 3: 담당 Bot과 처리 상태
 

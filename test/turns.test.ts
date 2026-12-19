@@ -27,6 +27,7 @@ function setup(t: TestContext, sdk: {
   claude?: (turn: TurnOptions) => void | Promise<void>;
   codex?: (turn: CodexTurn) => Promise<string | null>;
   summarize?: typeof import('../src/main/agent').summarize;
+  copy?: (text: string) => void;
   dialog?: Partial<Pick<Electron.Dialog, 'showOpenDialog' | 'showMessageBox' | 'showSaveDialog'>>;
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-turn-'));
@@ -39,7 +40,7 @@ function setup(t: TestContext, sdk: {
   };
   const calls: TurnOptions[] = [];
   const mocks: Record<string, unknown> = {
-    electron: { app, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail, ...sdk.dialog } },
+    electron: { app, clipboard: { writeText: sdk.copy ?? assert.fail }, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail, ...sdk.dialog } },
     'node:child_process': { execFileSync: () => '', execFile: assert.fail },
     './rename': { LEGACY_NAMES: [], moveWorkspaces() {}, recoverSessions() {} },
     './tools': { ...local('./tools'), openHttpTurn: async (ctx: ToolCtx) => ({ ctx, close() {} }) },
@@ -558,4 +559,92 @@ test('a disabled skill cannot be invoked or replayed from earlier messages', asy
   await setImmediate();
   assert.match(calls[1].prompt, /first/);
   assert.doesNotMatch(calls[1].prompt, /PRIVATE INSTRUCTION/);
+});
+
+test('template preview and sharing keep complete instructions but no grants, chat, disabled skills or account data', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-share-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'old.characterbot.json');
+  let copied = '';
+  const { actions, state, bot, quit, sync } = setup(t, { copy: s => { copied = s; }, dialog: {
+    showOpenDialog: async () => ({ canceled: false, filePaths: [file] }),
+    showSaveDialog: async () => ({ canceled: false, filePath: file }),
+  } });
+  bot.systemPrompt = '한글'.repeat(1600) + 'END';
+  bot.memories.push({ id: 's', text: 'private', ts: 1 });
+  bot.serverIds.push('private');
+  bot.image = 'private';
+  actions.saveSkill({ name: 'note', description: 'd', body: 'full'.repeat(200) + '<script>raw</script>' });
+  actions.saveSkill({ name: 'off', description: 'private', body: 'private' });
+  state.skills[1].disabled = true;
+  const tpl = actions.botTemplate(bot.id);
+  assert.equal(tpl.skills.length, 1);
+  assert.equal(tpl.systemPrompt, bot.systemPrompt);
+  assert.equal(tpl.skills[0].body, state.skills[0].body);
+  assert.doesNotMatch(JSON.stringify(tpl), /private|memories|skillIds|serverIds|disabled|source|messages/);
+  const before = structuredClone(state);
+  await actions.shareTemplate(tpl, 'copy');
+  assert.deepEqual(JSON.parse(copied), tpl);
+  await actions.shareTemplate(tpl, 'file');
+  assert.deepEqual(await actions.previewTemplate(), tpl);
+  const { octocrewTemplate, ...rest } = tpl;
+  fs.writeFileSync(file, JSON.stringify({ ...rest, characterbotTemplate: octocrewTemplate, serverIds: ['x'], memories: [{}] }));
+  assert.deepEqual(await actions.previewTemplate(), tpl);
+  assert.deepEqual(await actions.previewTemplate(copied), tpl);
+  assert.deepEqual(state, before);
+  const saved = actions.saveTemplate(tpl);
+  bot.systemPrompt = 'edited';
+  assert.equal(state.templates[0].systemPrompt, tpl.systemPrompt);
+  assert.equal(state.templates[0].id, saved);
+  assert.equal(actions.saveTemplate(tpl), saved);
+  sync.change(); // Direct action tests bypass the IPC handler's save notification.
+  assert.equal(quit().templates.length, 1);
+  actions.deleteTemplate(saved);
+  assert.deepEqual(state.templates, []);
+  assert.equal(state.bots[0].systemPrompt, 'edited');
+});
+
+test('import only grants the reviewed skills to that Bot, even on a local name collision and group replay', async t => {
+  const { actions, bot, state, calls } = setup(t);
+  const localId = actions.saveSkill({ name: 'same', description: '', body: 'local' });
+  state.mcpServers.push({ id: 'app', name: 'APP', source: 'user', enabled: true });
+  const tpl = await actions.previewTemplate(JSON.stringify({
+    octocrewTemplate: 1, name: 'New', color: '#f6ac80', shape: 2, serverIds: ['app'], drafts: false, model: '',
+    systemPrompt: 'review', skills: [{ name: 'same', body: 'shared', source: 'user', id: localId }],
+  }));
+  assert.ok(tpl);
+  const chatId = actions.createTemplateBot(tpl);
+  const added = state.bots.at(-1)!;
+  assert.equal(added.shape, 2);
+  assert.equal(added.drafts, undefined);
+  assert.deepEqual(added.serverIds, []);
+  assert.equal(added.skillIds.length, 1);
+  const [importId] = added.skillIds;
+  assert.notEqual(importId, localId);
+  assert.equal(state.skills.find(s => s.id === importId)?.body, 'shared');
+  assert.equal(state.skills.find(s => s.id === importId)?.source, 'template');
+  assert.equal(state.convs.find(c => c.id === chatId)?.messages.length, 0);
+  assert.deepEqual(bot.skillIds, [localId]);
+  actions.createBot('Other');
+  assert.deepEqual(state.bots.at(-1)?.skillIds, [localId]);
+  const group = actions.createGroup('pair', [bot.id, added.id]);
+  actions.send(group, 'hello', [], importId);
+  await setImmediate();
+  assert.equal(calls.length, 2);
+  assert.doesNotMatch(calls[0].prompt, /shared/);
+  assert.match(calls[1].prompt, /shared/);
+  await actions.deleteBot(added.id);
+  assert.deepEqual(state.skills.map(s => s.id), [localId]);
+});
+
+test('reject malformed or excessive template input before changing state', async t => {
+  const { actions, state, bot } = setup(t);
+  const tpl = actions.botTemplate(bot.id);
+  const before = structuredClone(state);
+  for (const raw of ['{}', '{', 'null', 'x'.repeat(2 * 1024 * 1024 + 1)]) await assert.rejects(actions.previewTemplate(raw), /템플릿/);
+  for (const skills of [[{name: 'x'}, { name: '  '}], [{name: 'x'}, {name:'x'}], [{name: 'x', body: {}}]]) {
+    await assert.rejects(actions.previewTemplate(JSON.stringify({ ...tpl, skills })), /템플릿/);
+    assert.throws(() => actions.createTemplateBot({ ...tpl, skills } as typeof tpl), /템플릿/);
+  }
+  assert.deepEqual(state, before);
 });

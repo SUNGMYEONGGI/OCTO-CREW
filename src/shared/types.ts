@@ -159,8 +159,20 @@ export interface Skill {
   name: string;
   description: string;
   body: string;
-  source: string; // 'user' or a plugin id
+  source: string; // 'user', 'template' or a plugin id
+  ownerId?: string; // template instructions belong only to the Bot that imported them
   disabled?: boolean;
+}
+
+export interface SharedTemplate {
+  octocrewTemplate: 1;
+  name: string;
+  label: string;
+  color?: string;
+  shape?: number;
+  systemPrompt: string;
+  model: string;
+  skills: Pick<Skill, 'name' | 'description' | 'body'>[];
 }
 
 export interface OauthConfig {
@@ -287,6 +299,7 @@ export interface State {
   convs: Conv[];
   sections: Section[];
   skills: Skill[];
+  templates: (SharedTemplate & { id: string })[];
   mcpServers: McpServer[];
   plugins: Plugin[];
   routines: Routine[];

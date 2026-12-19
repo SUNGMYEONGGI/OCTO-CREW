@@ -11,6 +11,9 @@ import { snapshot } from './snapshot';
 async function smoke() {
   const out = path.resolve(__dirname, '../out');
   assert.equal(app.getPath('userData'), process.env.HOME, 'Expected an isolated Electron profile');
+  const example = { octocrewTemplate: 1 as const, name: 'Paper', label: '리뷰', systemPrompt: '가'.repeat(1600) + 'end', model: '',
+    skills: [{ name: 'summary', body: 'x'.repeat(240) + '<단계>', description: '초록' }] };
+  let made = 0;
   const file = path.join(app.getPath('userData'), 'smoke-state.json');
   const initial = store.defaultState();
   initial.settings.onboarded = true;
@@ -45,6 +48,19 @@ async function smoke() {
     return true;
   });
   ipcMain.handle('act', (_event, name, id, patch, status) => {
+    if (name === 'previewTemplate') { assert.deepEqual(JSON.parse(id), example); return example; }
+    if (name === 'saveTemplate') {
+      assert.deepEqual(id, example);
+      state.templates.push({ ...example, id: 'saved' });
+      sync.change();
+      return 'saved';
+    }
+    if (name === 'createTemplateBot') {
+      assert.equal(id.systemPrompt, example.systemPrompt);
+      assert.deepEqual(id.skills, example.skills);
+      made++;
+      return state.convs[0].id;
+    }
     if (name === 'hostInfo') return null;
     if (name === 'getUsage') return { available: false, chatgpt: null };
     if (name === 'setTaskStatus') {
@@ -106,6 +122,33 @@ async function smoke() {
   })()`));
   await page.executeJavaScript("document.querySelector('.dialog-head button').click()");
   assert.equal(state.skills[0].disabled, true);
+  async function gallery() {
+    await page.executeJavaScript(`document.querySelector('#sidebar [title="새로 만들기"]').click()`);
+    await clickButton('.popover button', '템플릿 갤러리');
+  }
+  async function pasteExample() {
+    await gallery();
+    await clickButton('.dialog-foot button', '코드 붙여넣기');
+    await page.executeJavaScript(`document.querySelector('.dialog textarea').value=${JSON.stringify(JSON.stringify(example))}`);
+    await clickButton('.dialog-foot button', '미리보기');
+    await expectPage(`document.querySelector('.template-preview .skill-detail .skill-body')?.textContent.endsWith('<단계>')`, 'Expected untruncated template');
+  }
+  await pasteExample();
+  await clickButton('.template-preview button', '스킬 1개 보기');
+  assert.equal(await page.executeJavaScript("document.querySelector('.template-preview .dialog-body').scrollTop > 0"), true);
+  await clickButton('.dialog-foot button', '취소');
+  assert.deepEqual(state.templates, []);
+  await pasteExample();
+  assert.equal(await page.executeJavaScript("document.querySelector('.template-prompt').textContent"), example.systemPrompt);
+  assert.equal(made, 0);
+  await clickButton('.dialog-foot button', '내 템플릿에 저장');
+  await expectPage("window.app.getState().templates.length === 1", 'Expected gallery save');
+  assert.equal(made, 0);
+  await gallery();
+  await clickButton('.gallery-cats button', '내 템플릿');
+  await clickButton('.gallery-detail button', '이 템플릿으로 만들기');
+  await expectPage('!document.querySelector("#overlay.open")', 'Expected new Bot to be selected');
+  assert.equal(made, 1);
   await page.executeJavaScript(`(() => {
     const input = document.querySelector('#panel .name-input');
     input.focus();

@@ -279,6 +279,9 @@ textarea.field { min-height: 120px; resize: vertical; line-height: 1.5; }
 .gallery { display: grid; grid-template-columns: 260px 1fr; gap: 16px; min-height: 380px; }
 .gallery-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; max-height: 52vh; }
 .gallery-detail { display: flex; flex-direction: column; gap: 8px; padding: 4px 4px 4px 16px; border-left: 1px solid var(--stroke); overflow-y: auto; max-height: 52vh; }
+.template-preview .dialog-body > *, .gallery-detail > * { flex-shrink: 0; overflow-wrap: anywhere; }
+.template-preview .dialog-foot, .gallery-detail .btns { flex-wrap: wrap; }
+.gallery-detail { min-width: 0; }
 .gallery-detail h3 { margin: 0; }
 .gallery-cats { align-self: flex-start; flex-wrap: wrap; }
 

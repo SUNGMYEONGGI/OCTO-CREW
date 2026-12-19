@@ -54,6 +54,7 @@ function defaultState(): State {
     sections: [],
     convs: [newConv('dm', [bot.id])],
     skills: [],
+    templates: [],
     mcpServers: [],
     plugins: [],
     routines: [],

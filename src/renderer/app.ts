@@ -10,6 +10,7 @@ import {
   toggle, popover, relativeDay, shapeOf, shapeMask, SHAPE_COUNT, CREW_COLORS, modelName, modelOptions, setAvatarState,
   outcomeLabel, type Child, type MenuItem,
 } from './ui';
+import { createTemplateButton, importTemplate, pasteTemplate, shareBot, shareButtons, templateDetails } from './share';
 import { applyPatch } from '../shared/state-patch';
 import { searchMessages } from '../shared/search';
 import { md, renderDiagrams, openViewer, voiceBubble, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
@@ -76,7 +77,8 @@ function renderSidebar() {
     { icon: 'plus', label: '새 Bot 만들기', onclick: openNewBot },
     { icon: 'sparkle', label: '템플릿 갤러리', onclick: openGallery },
     { icon: 'download', label: '가져오기', chevron: true, onclick: () => popover(plus, [
-      { icon: 'download', label: 'Bot 템플릿 가져오기', onclick: async () => select(await act('importBot')) },
+      { icon: 'download', label: 'Bot 템플릿 가져오기', onclick: () => importTemplate() },
+      { icon: 'copy', label: '템플릿 코드 붙여넣기', onclick: pasteTemplate },
       { icon: 'file', label: 'CSV에서 Bot 가져오기', onclick: importBotsCsv },
       { icon: 'list', label: '메모리 가져오기', onclick: () => openMemoryImport(S.bots, botById(conv()?.botIds[0]) || S.bots[0]) },
     ]) },
@@ -1184,7 +1186,7 @@ async function renderPanel(force = false) {
         { icon: 'close', label: '대화 기록 지우기', onclick: () => confirmThen('대화 기록을 지울까요?', '이 대화의 메시지와 세션이 지워져요.', () => act('clearConv', c.id), '지우기') },
         ...(c.kind === 'group' ? [{ icon: 'close', label: '그룹 삭제', class: 'danger', onclick: () => confirmThen('그룹 채팅을 삭제할까요?', '대화 기록이 지워져요. Bot들은 그대로 남아요.', () => act('deleteConv', c.id)) }] : []),
       ]) }, icon('more', 18)),
-      bot ? h('button', { class: 'circle-btn bordered', title: 'Bot 템플릿 내보내기', onclick: () => act('exportBot', bot.id) }, icon('share', 18)) : null,
+      bot ? h('button', { class: 'circle-btn bordered', title: 'Bot 템플릿 내보내기', onclick: () => shareBot(bot.id) }, icon('share', 18)) : null,
       h('button', { class: 'circle-btn bordered', title: '닫기', onclick: () => { ui.panelOpen = false; render(true); } }, icon('close', 18))),
     h('div', { class: 'panel-head' },
       bot ? h('button', { title: '아바타 바꾸기', onclick: () => openAvatarEditor(bot) }, avatar(bot, 66)) : convAvatar(c, 66),
@@ -1304,7 +1306,11 @@ async function createFromTemplate(t: BotTemplate) {
 // instructions, routines and the apps it works with.
 function openGallery() {
   let category = '전체';
-  let picked: BotTemplate | null = null;
+  type Item = BotTemplate & { saved?: Broadcast['templates'][number] };
+  const templates: Item[] = [...TEMPLATES, ...S.templates.map(saved => ({
+    name: saved.name, category: '내 템플릿', description: saved.label, prompt: saved.systemPrompt, apps: [], routines: [], saved,
+  }))];
+  let picked: Item | null = null;
   const search: HTMLInputElement = h('input', { class: 'field', placeholder: '템플릿 검색', oninput: () => draw() });
   const chips = h('div', { class: 'seg gallery-cats' });
   const list = h('div', { class: 'gallery-list' });
@@ -1312,12 +1318,21 @@ function openGallery() {
   const connected = (app: string) => S.mcpServers.some((s) => s.name.toLowerCase().includes(app.toLowerCase()) || app.toLowerCase().includes(s.name.toLowerCase()));
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    const shown = TEMPLATES.filter((t) => (category === '전체' || t.category === category) && (!q || `${t.name} ${t.description} ${t.prompt}`.toLowerCase().includes(q)));
+    const shown = templates.filter((t) => (category === '전체' || t.category === category) && (!q || `${t.name} ${t.description} ${t.prompt}`.toLowerCase().includes(q)));
     if (!picked || !shown.includes(picked)) picked = shown[0] || null;
-    fill(chips, ...['전체', ...CATEGORIES].map((c) => h('button', { class: c === category ? 'on' : '', onclick: () => { category = c; draw(); } }, c)));
+    fill(chips, ...['전체', '내 템플릿', ...CATEGORIES].map((c) => h('button', { class: c === category ? 'on' : '', onclick: () => { category = c; draw(); } }, c)));
     fill(list, shown.length ? shown.map((t) => h('button', { class: `pick-row${t === picked ? ' sel' : ''}`, onclick: () => { picked = t; draw(); } },
       h('span', { class: 'grow' }, h('b', {}, t.name), h('div', { class: 'muted small' }, t.description)))) : h('div', { class: 'muted small' }, '찾는 템플릿이 없어요'));
     const t = picked;
+    detail.scrollTop = 0;
+    if (t?.saved) {
+      const saved = t.saved;
+      fill(detail, templateDetails(saved),
+        h('div', { class: 'muted small' }, '공유 코드와 파일에 지시문과 스킬 전문이 포함돼요.'),
+        h('div', { class: 'btns' }, createTemplateButton(saved), shareButtons(saved),
+          h('button', { class: 'btn ghost danger', onclick: () => confirmThen('템플릿 삭제', '저장한 템플릿만 삭제합니다. 만든 Bot은 그대로 남습니다.', () => act('deleteTemplate', saved.id)) }, '삭제')));
+      return;
+    }
     fill(detail, t ? [
       h('div', { style: 'font-weight:600;font-size:17px' }, t.name), h('div', { class: 'muted small' }, `${t.category} · ${t.description}`),
       h('div', { class: 'label' }, '지침'), h('div', { class: 'small' }, t.prompt),
@@ -1328,7 +1343,8 @@ function openGallery() {
   };
   draw();
   openModal(dialog('Bot 템플릿', [search, chips, h('div', { class: 'gallery' }, list, detail)], [
-    h('button', { class: 'btn ghost', onclick: async () => { closeModal(); select(await act('importBot')); } }, icon('download', 15), ' 파일에서 가져오기'),
+    h('button', { class: 'btn ghost', onclick: pasteTemplate }, '코드 붙여넣기'),
+    h('button', { class: 'btn ghost', onclick: () => importTemplate() }, icon('download', 15), ' 파일에서 가져오기'),
     h('button', { class: 'btn', onclick: closeModal }, '닫기')], 'wide'));
   search.focus();
 }
@@ -1445,7 +1461,7 @@ function openConfigure(bot: Bot) {
   const skillIds = new Set(bot.skillIds);
   const serverIds = new Set(bot.serverIds);
   const switchRow = (label: string, set: Set<string>, id: string, extra: Child = null) => h('label', { class: 'row', style: 'padding:6px 2px' }, extra, h('span', { class: 'grow' }, label), toggle(set.has(id), (v) => (v ? set.add(id) : set.delete(id))));
-  const skills = S.skills.filter((s) => !s.disabled);
+  const skills = S.skills.filter((s) => !s.disabled && (!s.ownerId || s.ownerId === bot.id));
   let drafts = bot.drafts !== false;
   openModal(dialog(`${bot.name} 설정`, [
     h('div', { class: 'label' }, '역할'), h('div', { class: 'muted small' }, '이 Bot이 무엇을 하는지, 어떻게 일해야 하는지 적어주세요.'), prompt,
@@ -1455,7 +1471,7 @@ function openConfigure(bot: Bot) {
     h('h3', {}, '스킬'), skills.length ? skills.map((s) => switchRow(s.name, skillIds, s.id, icon('sparkle', 15))) : h('div', { class: 'muted small' }, '스킬이 없어요. 설정 › 스킬에서 추가하세요.'),
     h('h3', {}, '앱'), S.mcpServers.length ? S.mcpServers.map((s) => switchRow(s.name, serverIds, s.id, h('span', { class: `status ${S.mcpStatus[s.id]?.status || ''}` }))) : h('div', { class: 'muted small' }, h('button', { class: 'btn ghost', onclick: () => { closeModal(); openApps(); } }, '앱 연결하기')),
     h('div', { class: 'btns', style: 'margin-top:20px' },
-      h('button', { class: 'btn ghost', onclick: () => act('exportBot', bot.id) }, icon('share', 15), ' 템플릿 내보내기'),
+      h('button', { class: 'btn ghost', onclick: () => shareBot(bot.id) }, icon('share', 15), ' 템플릿 내보내기'),
       isMain(bot.id) ? h('span', { class: 'muted small' }, '★ 메인 Bot · 다른 Bot을 메인으로 지정하면 삭제할 수 있어요')
         : h('button', { class: 'btn ghost', onclick: () => { act('setMainBot', bot.id); closeModal(); toast(`${bot.name}이(가) 메인 Bot이 됐어요`); } }, icon('star', 15), ' 메인 Bot으로 지정'),
       S.bots.length > 1 && !isMain(bot.id) ? h('button', { class: 'btn ghost danger', onclick: () => confirmThen(`${bot.name}을(를) 삭제할까요?`, '이 Bot과의 대화와 루틴이 지워져요.', () => act('deleteBot', bot.id)) }, 'Bot 삭제') : null),

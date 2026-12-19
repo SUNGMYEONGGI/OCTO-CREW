@@ -17,6 +17,7 @@ import { authorize, clearReviewCache, setMeetingReply, useMeetingReply } from '.
 import * as routines from './routines';
 import * as triggers from './triggers';
 import * as plugins from './plugins';
+import { HEX_COLOR, MODEL_ID, template, parseTemplate, readTemplate } from './templates';
 import * as oauth from './oauth';
 import * as providers from './providers';
 import * as rename from './rename';
@@ -29,7 +30,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { APP_TOOLS } from '../shared/types';
 import type {
   ActiveRun, Approval, Attachment, Bot, Broadcast, Conv, Effect, Initiator, LoginStatus, McpServer, Message, ModelInfo,
-  Provider, Routine, Rule, RunRecord, Section, Session, Settings, Skill, State, Usage,
+  Provider, Routine, Rule, RunRecord, Section, Session, Settings, SharedTemplate, Skill, State, Usage,
 } from '../shared/types';
 import type { Call } from './gateway';
 import type { ClaudeUsage, GateResult } from './agent';
@@ -266,8 +267,6 @@ function imageColor(dataUrl: string): string | null {
 }
 // Bot looks come from the renderer, templates and CSV files: keep only a
 // #rrggbb color, a data: image and a plain model id.
-const HEX_COLOR = /^#[0-9a-f]{6}$/i;
-const MODEL_ID = /^[\w.:/[\]-]{0,100}$/;
 function cleanLook<T extends Partial<Bot>>(patch: T): T {
   const p = { ...patch };
   if (p.color !== undefined && !HEX_COLOR.test(String(p.color))) delete p.color;
@@ -383,14 +382,18 @@ function agentEnv(secrets: SecretStore): NodeJS.ProcessEnv {
   return providers.env(process.env, provider, providerKey(secrets, provider?.id), Object.keys(userSecretsFrom(secrets)));
 }
 
-const promptOpts = () => ({ bots: state.bots, userName: state.settings.userName, skills: state.skills });
+// A conversation summary is shared by all members. Never embed a Bot's private skill body in it.
+const promptOpts = (bot?: Bot) => ({
+  bots: state.bots, userName: state.settings.userName,
+  skills: bot ? state.skills.filter(s => bot.skillIds.includes(s.id)) : [],
+});
 
 // A new session gets the whole chat. Past COMPACT_CHARS, everything but the
 // recent tail goes in as a summary (cached on the conversation, extended as it grows).
 const COMPACT_CHARS = 40_000;
 const KEEP_RECENT = 20; // messages replayed verbatim
-async function replayPrompt(conv: Conv, signal: AbortSignal): Promise<Prompt> {
-  const full = pendingPrompt(conv, null, promptOpts());
+async function replayPrompt(conv: Conv, signal: AbortSignal, bot: Bot): Promise<Prompt> {
+  const full = pendingPrompt(conv, null, promptOpts(bot));
   const end = conv.messages.length;
   const cut = end - KEEP_RECENT;
   if (full.text.length <= COMPACT_CHARS || cut <= 0) return full;
@@ -409,7 +412,7 @@ async function replayPrompt(conv: Conv, signal: AbortSignal): Promise<Prompt> {
   }
   const summary = conv.summary;
   if (!summary) return full;
-  const recent = pendingPrompt({ kind: conv.kind, messages: conv.messages.slice(0, end) }, null, promptOpts(), summary.upto);
+  const recent = pendingPrompt({ kind: conv.kind, messages: conv.messages.slice(0, end) }, null, promptOpts(bot), summary.upto);
   return { text: `(앞선 대화 요약)\n${summary.text}\n\n(최근 대화)\n${recent.text}`, images: recent.images };
 }
 
@@ -446,8 +449,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   // time, so the cursor moves only past what this bot was actually shown.
   const seenId = conv.messages.at(-1)?.id;
   const pending = session.id
-    ? pendingPrompt(conv, bot.id, promptOpts(), session.cursor)
-    : await replayPrompt(conv, signal);
+    ? pendingPrompt(conv, bot.id, promptOpts(bot), session.cursor)
+    : await replayPrompt(conv, signal, bot);
   if (signal.aborted) return false;
   const { images } = pending;
   const available = mcp.usableServers(state.mcpServers);
@@ -1419,7 +1422,7 @@ const actions = {
   createBot(name?: string, look: Partial<Bot> = {}, hello = false): string {
     const bot: Bot = { ...store.newBot(name || `Bot ${state.bots.length + 1}`, state.bots.length), ...withImageColor(look) };
     bot.serverIds = state.mcpServers.map((s) => s.id);
-    bot.skillIds = state.skills.map((s) => s.id);
+    bot.skillIds = state.skills.filter(s => !s.ownerId).map((s) => s.id);
     state.bots.push(bot);
     const conv = store.newConv('dm', [bot.id]);
     state.convs.push(conv);
@@ -1427,6 +1430,7 @@ const actions = {
     return conv.id;
   },
   updateBot(id: string, patch: Partial<Bot>) {
+    if (patch.skillIds) patch.skillIds = patch.skillIds.filter(key => state.skills.some(s => s.id === key && (!s.ownerId || s.ownerId === id)));
     Object.assign(getBot(id), withImageColor(patch));
   },
   setMainBot(id: string) {
@@ -1435,6 +1439,7 @@ const actions = {
   deleteBot(id: string) {
     if (id === mainBot()?.id) throw new Error('메인 Bot은 삭제할 수 없어요. 먼저 다른 Bot을 메인 Bot으로 지정하세요');
     state.bots = state.bots.filter((b) => b.id !== id);
+    state.skills = state.skills.filter(s => s.ownerId !== id);
     state.convs = state.convs.filter((c) => !(c.kind === 'dm' && c.botIds[0] === id));
     for (const c of state.convs) c.botIds = c.botIds.filter((b) => b !== id);
     state.routines = state.routines.filter((r) => r.botId !== id);
@@ -1864,36 +1869,46 @@ const actions = {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow(), { properties: ['openFile', 'multiSelections'] });
     return canceled ? [] : filePaths.map(readAttachment);
   },
-  async exportBot(id: string) {
+  botTemplate(id: string) {
     const bot = getBot(id);
-    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow(), { defaultPath: `${bot.name}.octocrew.json` });
-    if (canceled || !filePath) return;
-    const skills = state.skills.filter((s) => bot.skillIds.includes(s.id)).map(({ name, description, body }) => ({ name, description, body }));
-    const { name, label, color, systemPrompt: prompt, model } = bot;
-    fs.writeFileSync(filePath, JSON.stringify({ octocrewTemplate: 1, name, label, color, systemPrompt: prompt, model, skills }, null, 2));
+    const skills = state.skills.filter(s => bot.skillIds.includes(s.id) && !s.disabled);
+    return template({ ...bot, shape: typeof bot.shape === 'number' ? bot.shape : undefined, octocrewTemplate: 1, skills });
   },
-  async importBot(): Promise<string | null> {
+  async previewTemplate(text?: string) {
+    if (text !== undefined) return parseTemplate(text);
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow(), { filters: [{ name: 'Bot 템플릿', extensions: ['json'] }] });
-    if (canceled) return null;
-    const tpl = JSON.parse(fs.readFileSync(filePaths[0], 'utf8'));
-    // Templates exported before v0.4.1 use the old key.
-    if (tpl.octocrewTemplate !== 1 && tpl.characterbotTemplate !== 1) throw new Error('Bot 템플릿 파일이 아닙니다');
-    const skills = (Array.isArray(tpl.skills) ? tpl.skills : []).filter((x: unknown) => typeof (x as { name?: unknown })?.name === 'string') as { name: string; description?: string; body?: string }[];
-    // A shared template can carry hidden instructions: show them before creating the Bot.
-    const prompt = typeof tpl.systemPrompt === 'string' ? tpl.systemPrompt : '';
-    const { response } = await dialog.showMessageBox(mainWindow(), {
-      type: 'question', buttons: ['만들기', '취소'], defaultId: 1, cancelId: 1,
-      message: `"${String(tpl.name || 'Bot')}" Bot을 템플릿에서 만들까요?`,
-      detail: `지시문:\n${prompt.slice(0, 1500)}${prompt.length > 1500 ? '\n…' : ''}${skillList(skills).replace('모든 Bot이 따르게 되는 스킬', '이 Bot에 추가되는 스킬')}`,
-    });
-    if (response !== 0) return null;
-    const convId = actions.createBot(typeof tpl.name === 'string' ? tpl.name : undefined);
+    if (!canceled) return readTemplate(filePaths[0]);
+  },
+  async shareTemplate(input: SharedTemplate, target: 'copy' | 'file') {
+    const tpl = template(input);
+    const code = JSON.stringify(tpl);
+    if (target === 'copy') clipboard.writeText(code);
+    else if (target === 'file') {
+      const name = tpl.name.replace(/[/\\:\x00-\x1f]/g, '_');
+      const { canceled, filePath } = await dialog.showSaveDialog(mainWindow(), { defaultPath: name + '.octocrew.json' });
+      if (canceled || !filePath) return false;
+      fs.writeFileSync(filePath, code);
+    } else throw new Error('공유 방법을 확인해 주세요');
+    return true;
+  },
+  saveTemplate(input: SharedTemplate) {
+    const tpl = template(input);
+    const match = state.templates.find(({ id, ...saved }) => isDeepStrictEqual(saved, tpl));
+    if (match) return match.id;
+    const id = store.id('tpl');
+    state.templates.push({ id, ...tpl });
+    return id;
+  },
+  deleteTemplate(id: string) {
+    state.templates = state.templates.filter(t => t.id !== id);
+  },
+  createTemplateBot(input: SharedTemplate): string {
+    const { name, skills, octocrewTemplate, ...look } = template(input);
+    const convId = actions.createBot(name, look);
     const bot = getBot(findConv(convId).botIds[0]);
-    Object.assign(bot, cleanLook({ label: typeof tpl.label === 'string' ? tpl.label : '', ...(tpl.color ? { color: tpl.color } : {}), systemPrompt: prompt, model: typeof tpl.model === 'string' ? tpl.model : '' }));
-    for (const s of skills) {
-      const existing = state.skills.find((x) => x.name === s.name);
-      if (existing) { if (!bot.skillIds.includes(existing.id)) bot.skillIds.push(existing.id); } else addSkill(s, 'user', [bot]);
-    }
+    bot.serverIds = [];
+    bot.skillIds = [];
+    for (const skill of skills) addSkill(skill, 'template', [bot]).ownerId = bot.id;
     return convId;
   },
 };
@@ -1901,7 +1916,7 @@ export type Actions = typeof actions;
 
 // These actions leave state.json alone. Login status publishes its own refresh.
 const QUERIES = new Set<keyof Actions>([
-  'listFiles', 'hostInfo', 'getUsage', 'checkUpdates', 'openFile', 'revealWorkspace', 'generateIcon', 'readFile', 'micAccess', 'transcribe',
+  'botTemplate', 'previewTemplate', 'shareTemplate', 'listFiles', 'hostInfo', 'getUsage', 'checkUpdates', 'openFile', 'revealWorkspace', 'generateIcon', 'readFile', 'micAccess', 'transcribe',
   'refreshClaude', 'refreshChatgpt', 'logoutClaude', 'logoutChatgpt',
 ]);
 // Only the app's own page may call actions: not a subframe, not a navigated-away page.
