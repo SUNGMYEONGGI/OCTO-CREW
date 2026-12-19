@@ -54,7 +54,7 @@ Both engines see the same app tools (`ask_user`, `remember`, `message_bot`, ...)
 ## Requirements
 
 - macOS on Apple Silicon (arm64)
-- Node.js 22 or later (to run from source)
+- To build from source, use Node.js 22.22.2 or newer on the 22.x line (CI), 24.15.0 or newer on 24.x, or 26+.
 - A Claude subscription, signed in with [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`, then log in). An Anthropic API key also works.
 - Optional: a ChatGPT subscription for ChatGPT Bots and image generation (sign in from 설정 › 일반)
 - Optional: Xcode Command Line Tools (`xcode-select --install`) for on-device speech recognition
