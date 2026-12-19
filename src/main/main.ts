@@ -51,26 +51,25 @@ function workspacesDir(): string {
 // `npm start` keeps its data apart from the installed app, so a fresh install
 // starts at first-run setup instead of showing development chats. A PixelBot
 // (or v0.1.x CharacterBot) folder moves over on first launch.
-{
-  const suffix = app.isPackaged ? '' : ' Dev';
-  const dir = path.join(app.getPath('appData'), `OCTO CREW${suffix}`);
+const suffix = app.isPackaged ? '' : ' Dev';
+const dir = path.join(app.getPath('appData'), `OCTO CREW${suffix}`);
+const dataDir = () => app.getPath('userData');
+const stateFile = path.join(dir, 'state.json');
+const legacy = path.join(dir, 'agents.json');
+let sourceFile = stateFile;
+let state: State;
+try {
   for (const old of rename.LEGACY_NAMES) rename.moveDataDir(path.join(app.getPath('appData'), `${old}${suffix}`), dir);
   rename.moveWorkspaces(dir, workspacesDir());
   app.setPath('userData', dir);
-}
-
-// Takes effect on the next launch (settings › 일반 › 시스템).
-const dataDir = () => app.getPath('userData');
-const stateFile = path.join(dataDir(), 'state.json');
-const legacy = path.join(dataDir(), 'agents.json');
-const sourceFile = !fs.existsSync(stateFile) && fs.existsSync(legacy) ? legacy : stateFile;
-let state: State;
-try {
+  if (!fs.existsSync(stateFile) && fs.existsSync(legacy)) sourceFile = legacy;
   state = store.load(sourceFile);
-} catch {
-  dialog.showErrorBox('대화 파일을 열 수 없어요', `기존 대화를 보호하기 위해 앱을 종료합니다. 파일 형식과 읽기 권한을 확인해 주세요.\n${sourceFile}`);
+} catch (err) {
+  const file = (err as NodeJS.ErrnoException).path || sourceFile;
+  dialog.showErrorBox('대화 파일을 열 수 없어요', `기존 대화를 보호하기 위해 앱을 종료합니다. 파일 형식과 폴더 접근 권한을 확인해 주세요.\n${file}`);
   process.exit(1);
 }
+// Takes effect on the next launch (settings › 일반 › 시스템).
 if (state.settings.hardwareAcceleration === false) app.disableHardwareAcceleration();
 
 // Apps launched from Finder get a bare PATH; borrow the login shell's so

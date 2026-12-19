@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { parseState, writeStateFile } from './store';
 
 export const LEGACY_NAME = 'CharacterBot';
 // Older names, newest first.
@@ -14,18 +15,36 @@ export const LEGACY_NAMES = ['PixelBot', LEGACY_NAME];
 // non-alphanumeric character turned into "-">.
 const projectKey = (dir: string): string => dir.replace(/[^a-zA-Z0-9]/g, '-');
 
-// Moves `from` to `to` when `to` has no state.json yet, rewrites the absolute paths in
-// state.json and moves the bots' Claude sessions so conversations resume.
-// Returns true when it moved something.
+function history(dir: string) {
+  for (const name of ['state.json', 'agents.json']) {
+    const file = path.join(dir, name);
+    if (!fs.existsSync(file)) continue;
+    const text = fs.readFileSync(file, 'utf8');
+    try { parseState(text); }
+    catch { throw Object.assign(new Error('Invalid history'), { path: file }); }
+    return { name, text };
+  }
+}
+
+const esc = (p: string) => JSON.stringify(p).slice(1, -1);
+const profileData = (name: string) => /^(state\.json|agents\.json|secrets\.bin)(\.|$)|^(workspaces|codex|icons)$/i.test(name);
+
+// Migrate a legacy profile once, including paths and Claude session keys.
 export function moveDataDir(from: string, to: string, claudeProjects = path.join(os.homedir(), '.claude', 'projects')): boolean {
-  if (fs.existsSync(path.join(to, 'state.json')) || !fs.existsSync(from)) return false;
-  // Chromium can create the new folder (caches only) before this runs.
-  fs.rmSync(to, { recursive: true, force: true });
-  fs.renameSync(from, to);
-  const stateFile = path.join(to, 'state.json');
-  if (fs.existsSync(stateFile)) {
-    const esc = (p: string) => JSON.stringify(p).slice(1, -1);
-    fs.writeFileSync(stateFile, fs.readFileSync(stateFile, 'utf8').split(esc(from) + esc(path.sep)).join(esc(to) + esc(path.sep)));
+  if (!fs.existsSync(from)) return false;
+  const existing = fs.existsSync(to) ? fs.readdirSync(to) : [];
+  if (existing.some(profileData) || !fs.readdirSync(from).some(profileData)) return false;
+  const saved = history(from);
+  // Chromium may already have created this folder. Keep any unrecognized files.
+  const backup = existing.length ? `${to}.before-migration-${crypto.randomUUID()}` : null;
+  if (backup) fs.renameSync(to, backup);
+  try {
+    fs.renameSync(from, to);
+    if (saved) writeStateFile(path.join(to, saved.name), saved.text.split(esc(from) + esc(path.sep)).join(esc(to) + esc(path.sep)));
+  } catch (err) {
+    if (!fs.existsSync(from)) fs.renameSync(to, from);
+    if (backup) fs.renameSync(backup, to);
+    throw err;
   }
   const oldKey = `${projectKey(from)}-workspaces-`;
   const newKey = `${projectKey(to)}-workspaces-`;
@@ -51,8 +70,8 @@ export function moveWorkspaces(dataDir: string, to: string, claudeProjects = pat
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false; // nothing to move
     throw err; // unreadable: stop before the app starts using an empty new folder
   }
+  const saved = history(dataDir);
   fs.mkdirSync(to, { recursive: true });
-  const moved: string[] = [];
   for (const name of names) {
     const src = path.join(from, name), dest = path.join(to, name);
     if (!fs.existsSync(dest)) fs.renameSync(src, dest);
@@ -62,19 +81,17 @@ export function moveWorkspaces(dataDir: string, to: string, claudeProjects = pat
       for (const entry of fs.readdirSync(src)) if (!fs.existsSync(path.join(dest, entry))) fs.renameSync(path.join(src, entry), path.join(dest, entry));
       try { fs.rmdirSync(src); } catch {}
     }
-    if (!fs.existsSync(src)) moved.push(name);
   }
-  try { fs.rmdirSync(from); } catch {} // left in place if anything couldn't move
-  // Only Bots whose folder fully moved point at the new place.
-  const stateFile = path.join(dataDir, 'state.json');
-  if (fs.existsSync(stateFile)) {
-    const esc = (p: string) => JSON.stringify(p).slice(1, -1);
-    let text = fs.readFileSync(stateFile, 'utf8');
-    for (const name of moved) {
+  // Include folders moved before an interrupted write. Leave the old root for retries.
+  if (saved) {
+    let text = saved.text;
+    for (const name of fs.readdirSync(to)) {
+      if (fs.existsSync(path.join(from, name))) continue;
       for (const tail of [esc(path.sep), '"']) text = text.split(esc(path.join(from, name)) + tail).join(esc(path.join(to, name)) + tail);
     }
-    fs.writeFileSync(stateFile, text);
+    if (text !== saved.text) writeStateFile(path.join(dataDir, saved.name), text);
   }
+  try { fs.rmdirSync(from); } catch {} // left in place if anything couldn't move
   const oldKey = `${projectKey(from)}-`;
   const newKey = `${projectKey(to)}-`;
   try {

@@ -88,7 +88,11 @@ function load(file: string): State {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultState();
     throw err;
   }
-  // Only a missing file is a new profile. Never save defaults over unreadable history.
+  return parseState(text);
+}
+
+// Directory upgrades also validate history before moving any files.
+export function parseState(text: string): State {
   const raw = JSON.parse(text);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid state file');
   const state = migrate(raw);
@@ -108,9 +112,13 @@ function load(file: string): State {
 }
 
 function save(file: string, state: State): void {
+  writeStateFile(file, JSON.stringify(state));
+}
+
+export function writeStateFile(file: string, text: string): void {
   // Write to a temp file first so a crash mid-write can't corrupt history.
   // Owner-only: it holds every conversation and what the Bots read.
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 });
+  fs.writeFileSync(`${file}.tmp`, text, { mode: 0o600 });
   fs.chmodSync(`${file}.tmp`, 0o600);
   fs.renameSync(`${file}.tmp`, file);
 }

@@ -339,6 +339,65 @@ test('rename moves CharacterBot paths and Claude sessions once', (t) => {
   assert.equal(rename.moveDataDir(from, to, projects), false); // only once
 });
 
+test('an upgrade never replaces a current profile just because state.json is absent (#91)', (t) => {
+  const root = tempDir(t);
+  const from = path.join(root, 'PixelBot');
+  fs.mkdirSync(from);
+  store.save(path.join(from, 'state.json'), store.defaultState());
+  for (const name of ['agents.json', 'secrets.bin', 'secrets.bin.legacy', 'state.json.tmp', 'workspaces/bot/notes']) {
+    const to = tempDir(t, root);
+    const file = path.join(to, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'keep');
+    assert.equal(rename.moveDataDir(from, to, path.join(root, 'projects')), false, name);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'keep');
+    assert.ok(fs.existsSync(path.join(from, 'state.json')));
+  }
+});
+
+test('an unreadable history stops both migrations before moving any files (#91)', (t) => {
+  const root = tempDir(t);
+  const data = path.join(root, 'PixelBot');
+  const to = path.join(root, 'OCTO CREW');
+  const projects = path.join(root, 'projects');
+  const bot = path.join(data, 'workspaces', 'bot');
+  const file = path.join(data, 'state.json');
+  fs.mkdirSync(bot, { recursive: true });
+  const damaged = JSON.stringify({ cwd: bot, convs: {} });
+  fs.writeFileSync(file, damaged);
+  assert.throws(() => rename.moveWorkspaces(data, to + ' Workspaces', projects));
+  assert.throws(() => rename.moveDataDir(data, to, projects));
+  assert.equal(fs.readFileSync(file, 'utf8'), damaged);
+  assert.ok(fs.existsSync(bot));
+  assert.ok(!fs.existsSync(to));
+});
+
+test('a failed path rewrite can be retried without losing either folder (#91)', (t) => {
+  const root = tempDir(t);
+  const from = path.join(root, 'PixelBot');
+  const data = path.join(root, 'OCTO CREW');
+  const to = data + ' Workspaces';
+  const projects = path.join(root, 'projects');
+  const original = JSON.stringify({ cwd: path.join(from, 'workspaces', 'bot') });
+  fs.mkdirSync(path.join(from, 'workspaces', 'bot'), { recursive: true });
+  fs.writeFileSync(path.join(from, 'state.json'), original);
+  fs.mkdirSync(data);
+  fs.writeFileSync(path.join(data, 'custom'), 'keep');
+  fs.mkdirSync(path.join(from, 'state.json.tmp'));
+  assert.throws(() => rename.moveDataDir(from, data, projects));
+  assert.equal(fs.readFileSync(path.join(from, 'state.json'), 'utf8'), original);
+  assert.equal(fs.readFileSync(path.join(data, 'custom'), 'utf8'), 'keep');
+  fs.rmdirSync(path.join(from, 'state.json.tmp'));
+  assert.ok(rename.moveDataDir(from, data, projects));
+  const backup = fs.readdirSync(root).find((name) => name.startsWith('OCTO CREW.before-migration-'))!;
+  assert.equal(fs.readFileSync(path.join(root, backup, 'custom'), 'utf8'), 'keep');
+  fs.mkdirSync(path.join(data, 'state.json.tmp'));
+  assert.throws(() => rename.moveWorkspaces(data, to, projects));
+  fs.rmdirSync(path.join(data, 'state.json.tmp'));
+  assert.ok(rename.moveWorkspaces(data, to, projects));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')), { cwd: path.join(to, 'bot') });
+});
+
 test('rename decrypts old Chromium storage only with the original password', () => {
   const k = crypto.pbkdf2Sync('old-pass', 'saltysalt', 1003, 16, 'sha1');
   const c = crypto.createCipheriv('aes-128-cbc', k, Buffer.alloc(16, ' '));
@@ -563,6 +622,7 @@ test('rename runs both migrations when upgrading from PixelBot 0.3 (#91)', (t) =
   assert.equal(rename.moveWorkspaces(data, ws, projects), true);
   assert.equal(fs.readFileSync(path.join(ws, 'bot_a', 'note.md'), 'utf8'), 'hi');
   assert.equal(fs.readFileSync(path.join(data, 'secrets.bin'), 'utf8'), 'v10blob');
+  assert.equal(fs.statSync(path.join(data, 'state.json')).mode & 0o777, 0o600);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')), { cwd: path.join(ws, 'bot_a'), icon: path.join(data, 'icons', 'a.png') });
   assert.deepEqual(fs.readdirSync(projects), [`${key(ws)}-bot-a`]);
 });
