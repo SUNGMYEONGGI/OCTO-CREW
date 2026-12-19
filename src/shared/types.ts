@@ -145,7 +145,7 @@ export interface Conv {
   pinned?: boolean;
   unread?: boolean;
   hidden?: boolean;
-  tasks?: { goal: string; items: Task[] } | null; // track_tasks: the chat's goal and its checklist
+  tasks?: { goal: string; items: Task[]; botId?: string } | null; // track_tasks: the chat's goal and its checklist
 }
 
 export interface Section {
@@ -318,6 +318,12 @@ export interface Approval {
   args: Record<string, unknown>;
 }
 
+export interface Handoff {
+  botId: string;
+  convId: string;
+  state: 'waiting' | 'running' | 'done' | 'error' | 'stopped';
+}
+
 export interface ActiveRun {
   botId: string;
   phase: 'thinking' | 'working';
@@ -327,7 +333,8 @@ export interface ActiveRun {
   plans?: Record<string, { done: number; total: number }>; // live Codex counts by Bot, separate from Conv.tasks
   threadOf?: string;
   viaBotId?: string;
-  status?: { subject: string; verb: string }; // set_status: "학회 정보 검색 중"
+  statuses?: Record<string, { subject: string; verb: string }>;
+  handoffs?: Handoff[];
 }
 
 export interface RunRecord {
@@ -338,6 +345,7 @@ export interface RunRecord {
   end: number;
   ok: boolean;
   stopped: boolean;
+  handoffs?: Handoff[];
 }
 
 export interface LoginStatus {

@@ -648,3 +648,77 @@ test('reject malformed or excessive template input before changing state', async
   }
   assert.deepEqual(state, before);
 });
+
+for (const team of [false, true]) test((team ? 'team' : 'parallel DMs') + ' track waiting, per-Bot work, failure and completion separately', async t => {
+  const names = ['Drop', 'Fold', 'Gem', 'Scout'];
+  const release = new Map<string, () => void>();
+  const { actions, state, runtime, bot, chat } = await codexSetup(t, async turn => {
+    const { ctx } = turn.appTools as AppTools & { ctx: ToolCtx };
+    if (ctx.bot === bot) {
+      if (team) await ctx.messageTeam('team', 'work', [...names, 'Drop']);
+      else await ctx.messageBots([...names, '@drop'], 'work');
+    } else {
+      ctx.setStatus(ctx.bot.name + ' 자료', '검토 중');
+      if (ctx.bot.name === 'Drop') ctx.setTasks('검토', [{ text: '읽기', status: 'done' }]);
+      await new Promise<void>(resolve => release.set(ctx.bot.name, resolve));
+      if (ctx.bot.name === 'Gem') throw new Error('test task error');
+    }
+    return 'thread-' + ctx.bot.id;
+  });
+  const dms = names.map(n => actions.createBot(n, { model: bot.model }));
+  const ids = state.bots.slice(1).map(b => b.id);
+  const group = actions.createGroup('team', [bot.id, ...ids]);
+  actions.send(chat.id, 'delegate');
+  await setImmediate();
+  const rows = runtime.active[chat.id].handoffs!;
+  assert.deepEqual(rows?.map(h => h.botId), ids);
+  assert.deepEqual(rows.map(h => h.state), ['running', 'running', 'running', 'waiting']);
+  const target = team ? group : dms[1];
+  assert.equal(runtime.active[target].statuses?.[ids[1]]?.subject, 'Fold 자료');
+  assert.equal(state.convs.find(c => c.id === rows[0].convId)?.tasks?.botId, ids[0]);
+  release.get('Drop')!();
+  await setImmediate();
+  assert.deepEqual(rows.map(h => h.state), ['done', 'running', 'running', 'running']);
+  assert.equal(runtime.active[target].statuses?.[ids[1]]?.subject, 'Fold 자료');
+  assert.equal(runtime.active[target].statuses?.[ids[0]], undefined);
+  release.get('Gem')!();
+  await setImmediate();
+  assert.equal(rows[2].state, 'error');
+  release.get('Fold')!();
+  release.get('Scout')!();
+  await setImmediate();
+  assert.deepEqual(runtime.active, {});
+  assert.deepEqual(runtime.history[0].handoffs?.map(h => h.state), ['done', 'done', 'error', 'done']);
+  assert.doesNotMatch(JSON.stringify(state), /"handoffs"|"statuses"/);
+});
+
+test('stopping a parent waiting on a busy chat does not take credit for the unrelated work', async t => {
+  let finish!: () => void;
+  const { actions, runtime, bot, chat } = await codexSetup(t, async turn => {
+    const { ctx } = turn.appTools as AppTools & { ctx: ToolCtx };
+    if (ctx.bot === bot) await ctx.messageBot('Busy', 'new job');
+    else await new Promise<void>(resolve => { ctx.setStatus('original', 'working'); finish = resolve; });
+    return 'thread';
+  });
+  const dm = actions.createBot('Busy', { model: bot.model });
+  actions.send(dm, 'first');
+  await setImmediate();
+  actions.send(chat.id, 'second');
+  await setImmediate();
+  const row = runtime.active[chat.id].handoffs?.[0];
+  const waiting = row?.state;
+  actions.stop(chat.id);
+  await setImmediate();
+  assert.equal(waiting, 'waiting');
+  assert.equal(runtime.history[0].handoffs?.[0].state, 'stopped');
+  assert.equal(runtime.active[dm].statuses?.[row!.botId].subject, 'original');
+  finish();
+  await setImmediate();
+  assert.equal(runtime.history[0].ok, true);
+});
+
+test('legacy numeric shapes still share the matching crew silhouette', t => {
+  const { actions, bot } = setup(t);
+  bot.shape = 13;
+  assert.equal(actions.botTemplate(bot.id).shape, 1);
+});

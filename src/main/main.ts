@@ -29,7 +29,7 @@ import type { ThreadEvent, ThreadItem, Usage as CodexUsage } from '@openai/codex
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { APP_TOOLS } from '../shared/types';
 import type {
-  ActiveRun, Approval, Attachment, Bot, Broadcast, Conv, Effect, Initiator, LoginStatus, McpServer, Message, ModelInfo,
+  ActiveRun, Approval, Attachment, Bot, Broadcast, Conv, Effect, Handoff, Initiator, LoginStatus, McpServer, Message, ModelInfo,
   Provider, Routine, Rule, RunRecord, Section, Session, Settings, SharedTemplate, Skill, State, Usage,
 } from '../shared/types';
 import type { Call } from './gateway';
@@ -475,7 +475,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const sender = { bot, conv, initiator, signal: permissions?.signal ?? signal };
   const toolCtx: ToolCtx = {
     bot, state,
-    messageBot: (name, message, files) => messageBot(sender, dmRecipient(bot, name), message, files),
+    messageBot: (name, message, files) => messageBot(sender, dmRecipient(sender, name), message, files),
     messageBots: (names, message, files) => messageBots(sender, names, message, files),
     createRoutine: (args) => createRoutine(conv, bot, args),
     webhookUrl: triggers.webhookUrl,
@@ -503,10 +503,13 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     messageTeam: (name, message, mention, files) => messageTeam(sender, teamNamed(name), message, mention || [], files),
     setStatus: (subject, verb) => {
       const a = runtime.active[conv.id];
-      if (a?.botId === bot.id) { a.status = { subject: subject.slice(0, 40), verb: verb.slice(0, 20) }; sync.refresh(); }
+      if (!sender.signal.aborted && (a?.botId === bot.id || a?.delegates?.includes(bot.id))) {
+        (a.statuses ??= {})[bot.id] = { subject: subject.slice(0, 40), verb: verb.slice(0, 20) };
+        sync.refresh();
+      }
     },
     setTasks: (goal, items) => {
-      conv.tasks = items.length ? { goal: goal.slice(0, 200), items: items.map((t) => ({ text: t.text.slice(0, 200), status: t.status })) } : null;
+      conv.tasks = items.length ? { botId: bot.id, goal: goal.slice(0, 200), items: items.map((t) => ({ text: t.text.slice(0, 200), status: t.status })) } : null;
       sync.change();
     },
   };
@@ -875,7 +878,7 @@ function notify(bot: Bot, body: string | undefined): void {
 
 // Runs the responders in order; in a group, a reply that @mentions another
 // member hands the conversation to it (bounded so bots can't loop forever).
-async function respond(conv: Conv, botIds: string[], initiator: Initiator, { request = '', ...tag }: Tag & { request?: string } = {}, child?: AbortController): Promise<boolean> {
+async function respond(conv: Conv, botIds: string[], initiator: Initiator, { request = '', ...tag }: Tag & { request?: string } = {}, child?: AbortController, incoming?: Handoff[]): Promise<boolean> {
   const controller = child ?? new AbortController();
   if (controller.signal.aborted || runtime.running.has(conv.id)) return false;
   // Resolve app access once from the direct request, never from replay, files or another Bot.
@@ -884,10 +887,20 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, { req
   runtime.running.set(conv.id, controller);
   runtime.started[conv.id] = Date.now();
   const ran = new Set<string>();
+  const handoffs: Handoff[] = [];
   let ok = true;
   const run = async (bot: Bot) => {
     ran.add(bot.id);
-    if (!(await turnWithFallback(conv, bot, initiator, controller.signal, context))) ok = false;
+    const request = incoming?.find(row => row.botId === bot.id);
+    if (request) request.state = 'running';
+    let success = false;
+    try {
+      success = await turnWithFallback(conv, bot, initiator, controller.signal, context);
+      if (!success) ok = false;
+    } finally {
+      if (request) request.state = controller.signal.aborted ? 'stopped' : success ? 'done' : 'error';
+      sync.refresh();
+    }
   };
   try {
     if (child && conv.kind === 'group') {
@@ -899,7 +912,7 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, { req
       const bot = findBot(queue.shift());
       if (!bot) continue;
       const before = conv.messages.length;
-      runtime.active[conv.id] = { botId: bot.id, phase: 'thinking', queue, ...tag }; // queue: bots still to answer
+      runtime.active[conv.id] = { botId: bot.id, phase: 'thinking', queue, handoffs, ...tag }; // queue: bots still to answer
       await run(bot);
       if (conv.kind !== 'group' && !tag.threadOf) continue;
       const reply = conv.messages.slice(before).filter((m) => m.role === 'assistant').map((m) => m.content).join('\n');
@@ -910,7 +923,9 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, { req
     ok = false;
     throw err;
   } finally {
-    runtime.history = [{ convId: conv.id, botIds: [...ran], initiator, start: runtime.started[conv.id], end: Date.now(), ok: ok && !controller.signal.aborted, stopped: controller.signal.aborted }, ...runtime.history].slice(0, 30);
+    // A stopped batch can leave recipients that never entered deliver().
+    for (const row of handoffs) if (row.state === 'waiting' || row.state === 'running') row.state = controller.signal.aborted ? 'stopped' : 'error';
+    runtime.history = [{ convId: conv.id, botIds: [...ran], ...(handoffs.length ? { handoffs } : {}), initiator, start: runtime.started[conv.id], end: Date.now(), ok: ok && !controller.signal.aborted, stopped: controller.signal.aborted }, ...runtime.history].slice(0, 30);
     delete runtime.started[conv.id];
     runtime.running.delete(conv.id);
     delete runtime.active[conv.id];
@@ -926,8 +941,9 @@ async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal
   const queue = botIds.filter((id) => findBot(id));
   const working: string[] = [];
   const plans: NonNullable<ActiveRun['plans']> = {};
+  const statuses: NonNullable<ActiveRun['statuses']> = {};
   const show = () => {
-    if (working.length) runtime.active[conv.id] = { botId: working[0], phase: runtime.active[conv.id]?.phase || 'thinking', delegates: working.slice(1), queue, plans };
+    if (working.length) runtime.active[conv.id] = { botId: working[0], phase: runtime.active[conv.id]?.phase || 'thinking', delegates: working.slice(1), queue, plans, statuses };
     sync.refresh();
   };
   await runBatch(queue, signal, async (id) => {
@@ -936,6 +952,7 @@ async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal
     try {
       await run(getBot(id));
     } finally {
+      delete statuses[id];
       working.splice(working.indexOf(id), 1);
       show();
     }
@@ -996,8 +1013,20 @@ const helper = (i: Initiator): Initiator => (i === 'routine' ? 'routine-bot' : i
 
 type Sender = { bot: Bot; conv: Conv; initiator: Initiator; signal: AbortSignal };
 
-function deliver(sender: Sender, chat: Conv, targets: string[], text: string, files: string[] | undefined, busy: string): Promise<Message[]> {
-  const { bot, conv, initiator, signal } = sender;
+// Register before the three-worker limit and before waiting on a busy chat.
+// Two requests to the same Bot have separate rows and independent outcomes.
+function requestWork(sender: Sender, chat: Conv, targets: string[]): Handoff[] {
+  const rows = targets.map(botId => ({ botId, convId: chat.id, state: 'waiting' as const }));
+  if (!delegated(sender.initiator) && !sender.signal.aborted) {
+    runtime.active[sender.conv.id]?.handoffs?.push(...rows);
+    sync.refresh();
+  }
+  return rows;
+}
+
+function deliver(sender: Sender, chat: Conv, rows: Handoff[], text: string, files: string[] | undefined, busy: string): Promise<Message[]> {
+  const { bot, initiator, signal } = sender;
+  const targets = rows.map(row => row.botId);
   const members = chat.kind === 'dm' ? targets : [...chat.botIds];
   return runDelegated(runtime.running, chat.id, signal, busy, async (child) => {
     if (!state.convs.includes(chat) || !isDeepStrictEqual(chat.botIds, members)) throw new Error('기다리는 동안 대화 상대가 바뀌었어요. 다시 확인해 주세요.');
@@ -1006,25 +1035,22 @@ function deliver(sender: Sender, chat: Conv, targets: string[], text: string, fi
     const attachments = handFiles(bot, files, recipients);
     const tag = chat.kind === 'dm' ? { viaBotId: bot.id } : {};
     const start = chat.messages.length;
-    const active = runtime.active[conv.id];
-    if (active) active.delegates = [...(active.delegates || []), ...targets];
     chat.messages.push({ id: store.id('msg'), role: 'user', ts: Date.now(), content: text, fromBotId: bot.id, attachments, ...tag });
     touch(chat);
-    try {
-      await respond(chat, targets, helper(initiator), tag, child);
-    } finally {
-      if (active) active.delegates = (active.delegates || []).filter((id) => !targets.includes(id));
-      sync.refresh();
-    }
+    await respond(chat, targets, helper(initiator), tag, child, rows);
     return chat.messages.slice(start).filter((m) => m.role === 'assistant' && (m.content || m.error));
+  }).finally(() => {
+    for (const row of rows) if (row.state === 'waiting') row.state = signal.aborted ? 'stopped' : 'error';
+    sync.refresh();
   });
 }
 
-const byName = (name: string) => (b: Bot) => b.name.toLowerCase() === name.trim().replace(/^@/, '').toLowerCase();
-function dmRecipient(from: Bot, name: string) {
-  const target = state.bots.filter((b) => b.id !== from.id).find(byName(name));
+const recipientKey = (name: string) => name.trim().replace(/^@/, '').toLowerCase();
+const byName = (name: string) => (b: Bot) => b.name.toLowerCase() === recipientKey(name);
+function dmRecipient(sender: Sender, name: string) {
+  const target = state.bots.filter((b) => b.id !== sender.bot.id).find(byName(name));
   const dm = target && state.convs.find((c) => c.kind === 'dm' && c.botIds[0] === target.id);
-  return { name, target, dm };
+  return { name, target, dm, rows: target && dm ? requestWork(sender, dm, [target.id]) : [] };
 }
 
 async function messageBot(sender: Sender, recipient: ReturnType<typeof dmRecipient>, text: string, files?: string[]): Promise<string> {
@@ -1033,17 +1059,23 @@ async function messageBot(sender: Sender, recipient: ReturnType<typeof dmRecipie
   if (delegated(initiator)) throw new Error('다른 Bot이 맡긴 일을 하는 중에는 또 다른 Bot에게 보낼 수 없어요');
   if (!target) throw new Error(`"${name}" Bot이 없어요. 보낼 수 있는 Bot: ${state.bots.filter((b) => b.id !== from.id).map((b) => b.name).join(', ')}`);
   if (dm?.kind !== 'dm') throw new Error(`${target.name}과(와)의 대화가 없어요`);
-  const replies = await deliver(sender, dm, [target.id], text, files, `${target.name}이(가) 계속 다른 일을 하고 있어요. 나중에 다시 보내세요`);
+  const replies = await deliver(sender, dm, recipient.rows, text, files, `${target.name}이(가) 계속 다른 일을 하고 있어요. 나중에 다시 보내세요`);
   const reply = replies.map((m) => m.content || `오류: ${m.error}`).join('\n\n');
   return reply || `${target.name}이(가) 답하지 않았어요`;
 }
 
 // The same task to several bots at once (message_bots), each in its own DM.
 async function messageBots(sender: Sender, names: string[], text: string, files?: string[]): Promise<string> {
-  const targets = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+  const seen = new Set<string>();
+  const targets = names.map(n => n.trim()).filter(name => {
+    const key = recipientKey(name);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   if (targets.length < 2) throw new Error('Bot을 2개 이상 고르세요. 하나면 message_bot을 쓰세요');
   // A name can be reassigned while earlier recipients are still working.
-  const recipients = targets.map((name) => dmRecipient(sender.bot, name));
+  const recipients = targets.map((name) => dmRecipient(sender, name));
   const replies: string[] = new Array(targets.length);
   await runBatch(recipients, sender.signal, async (recipient, i) => {
     replies[i] = await messageBot(sender, recipient, text, files).catch((err: Error) => `오류: ${err.message}`);
@@ -1114,9 +1146,9 @@ async function messageTeam(sender: Sender, team: Conv, text: string, mention: st
   const { bot: from, initiator } = sender;
   if (delegated(initiator)) throw new Error('다른 Bot이 맡긴 일을 하는 중에는 팀에 보낼 수 없어요');
   const members = team.botIds.filter((id) => id !== from.id);
-  const targets = mention.length ? botsNamed(mention).map((b) => b.id).filter((id) => members.includes(id)) : members;
+  const targets = [...new Set(mention.length ? botsNamed(mention).map((b) => b.id).filter((id) => members.includes(id)) : members)];
   if (!targets.length) throw new Error(`"${team.name}" 팀에 답할 Bot이 없어요`);
-  const replies = await deliver(sender, team, targets, text, files, `"${team.name}" 팀이 계속 다른 일을 하고 있어요`);
+  const replies = await deliver(sender, team, requestWork(sender, team, targets), text, files, `"${team.name}" 팀이 계속 다른 일을 하고 있어요`);
   return replies.map((m) => `[${findBot(m.botId)?.name}] ${m.content || `오류: ${m.error}`}`).join('\n\n') || '팀에서 아무도 답하지 않았어요';
 }
 
@@ -1872,7 +1904,7 @@ const actions = {
   botTemplate(id: string) {
     const bot = getBot(id);
     const skills = state.skills.filter(s => bot.skillIds.includes(s.id) && !s.disabled);
-    return template({ ...bot, shape: typeof bot.shape === 'number' ? bot.shape : undefined, octocrewTemplate: 1, skills });
+    return template({ ...bot, shape: typeof bot.shape === 'number' ? bot.shape % 4 : undefined, octocrewTemplate: 1, skills });
   },
   async previewTemplate(text?: string) {
     if (text !== undefined) return parseTemplate(text);

@@ -30,9 +30,9 @@ Superpowers의 executing-plans로 하나의 기능 브랜치에서 순서대로 
 
 ### Task 3: 담당 Bot과 처리 상태
 
-- [ ] `test/turns.test.ts`에서 네 번째 수신자 대기, 동시 상태, 중단과 실패를 분리한다. Electron에서 질문, 승인, 편집 보존과 체크 표시를 검사한다.
-- [ ] `src/main/main.ts`와 `src/shared/types.ts`에서 요청별 실행 상태를 전달한다. `src/renderer/app.ts`, `templates.ts`, `styles.css`와 사이트에서 담당자와 완료 표시, 세 역할의 기본 외형을 맞춘다.
-- [ ] 밝은 화면과 어두운 화면에서 렌더링을 확인한다. 공통 검사와 사이트 빌드 후 #93을 커밋한다.
+- [x] `test/turns.test.ts`에서 네 번째 수신자 대기, 동시 상태, 중단과 실패를 분리한다. Electron에서 질문, 승인, 편집 보존과 체크 표시를 검사한다.
+- [x] `src/main/main.ts`와 `src/shared/types.ts`에서 요청별 실행 상태를 전달한다. `src/renderer/app.ts`, `templates.ts`, `styles.css`와 사이트에서 담당자와 완료 표시, 세 역할의 기본 외형을 맞춘다.
+- [x] 밝은 화면과 어두운 화면에서 렌더링을 확인한다. 공통 검사와 사이트 빌드 후 #93을 커밋한다.
 
 ### Task 4: 시간 일정 편집
 

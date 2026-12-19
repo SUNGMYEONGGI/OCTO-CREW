@@ -1,7 +1,7 @@
 import type { FileEntry } from '../main/tools';
 import { ASSISTANT_RULES, CATEGORIES, TEMPLATES, type BotTemplate } from './templates';
 import { APP_SERVER, APP_TOOLS, mcpSlug } from '../shared/types';
-import type { ActiveRun, Approval, AuditEntry, Bot, Broadcast, Conv, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
+import type { ActiveRun, Approval, AuditEntry, Bot, Broadcast, Conv, Handoff, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
 import { openSettings, renderSettings, planUsage, refreshUsage, confirmLogout, SETTINGS_TABS } from './settings';
 import { openApps, renderApps, serverTile } from './apps';
 import { memorySection, openMemoryImport } from './memory';
@@ -39,7 +39,7 @@ const ui: {
 type Suggestion = { label: string; apply: () => void; icon?: string; hint?: string; bot?: Bot; tile?: HTMLElement; status?: string; kind?: string };
 
 // A random crew member in its own color.
-const crewLook = () => { const shape = Math.floor(Math.random() * SHAPE_COUNT); return { shape, color: CREW_COLORS[shape] }; };
+const crewLook = (shape = Math.floor(Math.random() * SHAPE_COUNT)) => ({ shape, color: CREW_COLORS[shape] });
 const COLORS = ['#8766e7', '#59b1ed', '#f6ac80', '#b4d85f', '#111111', '#a0673b', '#ef3b4b', '#f26a1b', '#f7931a', '#20b15a', '#15b8a6', '#2f7cf6', '#8b5cf6', '#ec4899', '#8e8e8e'];
 const botById = (id: string | undefined) => S.bots.find((b) => b.id === id);
 const conv = () => S.convs.find((c) => c.id === ui.convId);
@@ -198,10 +198,15 @@ function stepLabel(m: Message): string {
   return `${shortTool(m.name || '')}${detail ? ` · ${String(detail).split('\n')[0].slice(0, 90)}` : ''}`;
 }
 
+function requester(botId: string | undefined, kind: string) {
+  const bot = botById(botId);
+  return h('div', { class: 'requester row' }, avatar(bot, 24), h('b', {}, `${bot?.name || 'Bot'} · ${kind}`));
+}
+
 function questionCard(c: Conv, m: Message & { card: QuestionCard }): HTMLElement {
   const { question, options, answer } = m.card;
   // Once answered, only the chosen option stays, its key in the bot's color.
-  return h('div', { class: 'card question', style: `--bot:${botById(m.botId)?.color || 'var(--base)'}` }, h('div', { class: 'q' }, question),
+  return h('div', { class: 'card question', style: `--bot:${botById(m.botId)?.color || 'var(--base)'}` }, requester(m.botId, '질문'), h('div', { class: 'q' }, question),
     options.map((opt, i) => (answer && answer !== opt ? null : h('button', {
       class: `option${answer === opt ? ' chosen' : ''}`,
       disabled: Boolean(answer) || isRunning(c.id),
@@ -228,12 +233,12 @@ const appLabel = (server: string) => S.mcpServers.find((s) => s.enabled && mcpSl
 function approvalCard(p: Approval): HTMLElement {
   const cached = approvalEls.get(p.id);
   if (cached) return cached;
-  const bot = botById(p.botId);
   const parts = appOf(p.tool);
   let card: HTMLElement;
   if (!parts || parts[1] === APP_SERVER) {
     card = h('div', { class: 'card' },
-      h('h4', {}, `${bot?.name}이(가) 이 작업을 하도록 허용할까요?`),
+      requester(p.botId, '작업 승인'),
+      h('h4', {}, '이 작업을 허용할까요?'),
       h('div', { class: 'muted small', style: 'margin:-4px 2px 10px' }, shortTool(p.tool)),
       h('pre', {}, typeof p.args.command === 'string' ? p.args.command : JSON.stringify(p.args, null, 2)),
       h('div', { class: 'btns' },
@@ -260,8 +265,8 @@ function approvalCard(p: Approval): HTMLElement {
       act('resolveApproval', p.id, decision, args);
     };
     card = h('div', { class: 'card draft' },
-      h('div', { class: 'draft-head row' }, avatar(bot, 22),
-        h('span', { class: 'grow ellipsis' }, h('b', {}, '초안'), h('span', { class: 'muted' }, ` · ${appLabel(parts[1])} · ${parts[2]}`)),
+      h('div', { class: 'draft-head row' }, requester(p.botId, '전송 승인'),
+        h('span', { class: 'grow muted ellipsis' }, `초안 · ${appLabel(parts[1])} · ${parts[2]}`),
         h('button', { class: 'circle-btn small', title: '초안 메뉴', onclick: (e) => popover(e.currentTarget as Element, [
           { icon: 'close', label: '이 Bot의 초안 끄기', onclick: () => { act('updateBot', p.botId, { drafts: false }); send('allow'); } },
         ]) }, icon('more', 16))),
@@ -277,12 +282,11 @@ function approvalCard(p: Approval): HTMLElement {
 
 // An unrequested meeting invite the bot found: accept / decline / decide later.
 function meetingCard(c: Conv, m: Message & { card: MeetingCard }): HTMLElement {
-  const bot = botById(m.botId);
   const { title, start, end, organizer, location, answer } = m.card;
   const done = answer ? ({ accept: '수락함', decline: '거절함', later: '나중에 정하기로 함' } as Record<string, string>)[answer] : null;
   const choose = (choice: 'accept' | 'decline' | 'later') => act('answerMeeting', c.id, m.id, choice);
   return h('div', { class: 'card meeting' },
-    h('div', { class: 'draft-head row' }, avatar(bot, 22), h('span', { class: 'grow' }, `${bot?.name}이(가) 회의 참여를 요청합니다`)),
+    requester(m.botId, '회의 참석 승인'),
     h('div', { class: 'meeting-body row' }, h('span', { class: 'meeting-icon' }, icon('calendar', 20)),
       h('div', { class: 'grow' },
         h('div', { class: 'meeting-title' }, title),
@@ -575,20 +579,44 @@ function messageItems(c: Conv, list: Message[], opts: { inThread?: boolean; sinc
 
 const typingBubble = () => h('div', { class: 'typing' }, h('span'), h('span'), h('span'));
 
-// "RO Agent, PR Agent 및 RI Agent 작업 중…": the bot answering now, bots it
-// handed work to, then the ones queued after it.
-function activityRow(c: Conv): HTMLElement | null {
-  const a = S.runtime.active?.[c.id];
-  if (!a || a.threadOf) return null;
-  const bots = [...new Set([a.botId, ...(a.delegates || []), ...(a.queue || [])])].map(botById).filter((b): b is Bot => Boolean(b));
-  if (!bots.length) return null;
-  const st = botState(a.botId);
-  // set_status: "학회 정보 검색 중", the subject dark and the verb muted.
-  if (a.status && st !== 'blocked') return h('div', { class: 'activity-row' }, avatar(bots[0], 24), h('span', { class: 'who' }, h('span', { class: 'lead' }, a.status.subject), ' ', h('span', { class: 'verb' }, a.status.verb, a.subagents ? ` · 하위 에이전트 ${a.subagents}개 작업 중` : '')));
-  const verb = st === 'blocked' ? '승인 기다리는 중' : a.subagents ? `작업 중 · 하위 에이전트 ${a.subagents}개 작업 중` : st === 'streaming' && bots.length === 1 ? '입력 중' : '작업 중';
-  const names = bots.map((b, i) => h('span', { class: i ? '' : 'lead' }, b.name));
-  const joined = names.flatMap((n, i) => (i === 0 ? [n] : [i === names.length - 1 ? ' 및 ' : ', ', n]));
-  return h('div', { class: 'activity-row' }, avatar(bots[0], 24), h('span', { class: 'who' }, ...joined, ` ${verb}`, h('span', { class: 'ell' }, h('i', {}, '.'), h('i', {}, '.'), h('i', {}, '.'))));
+function doneFace(bot: Bot | undefined, size: number) {
+  if (!bot) return h('span', { title: '완료' }, icon('check', 14));
+  return h('span', { class: 'av-done', title: '완료' }, avatar(bot, size, 'idle'), h('span', { class: 'check' }, icon('check', 10)));
+}
+
+function activityText(convId: string, botId: string): string {
+  if (S.runtime.pending.some(p => p.convId === convId && p.botId === botId)) return '승인 대기';
+  const active = S.runtime.active[convId];
+  const status = active?.statuses?.[botId];
+  const subs = active?.botId === botId && active.subagents;
+  if (status) return `${status.subject} ${status.verb}` + (subs ? ` · 하위 에이전트 ${subs}개 작업 중` : '');
+  if (subs) return `하위 에이전트 ${subs}개 작업 중`;
+  return active?.phase === 'working' ? '도구 실행 중' : '작업 중';
+}
+
+function handoffRows(rows?: Handoff[]) {
+  const labels = { waiting: '요청 대기', done: '완료', error: '오류', stopped: '중지됨' };
+  return rows?.map(({ botId, convId, state }) => {
+    const bot = botById(botId);
+    const text = state === 'running' ? activityText(convId, botId) : labels[state];
+    return h('div', { class: 'activity-row handoff' }, state === 'done' ? doneFace(bot, 24) : avatar(bot, 24, 'idle'),
+      h('span', {}, `${bot?.name || '삭제된 Bot'} · ${text}`));
+  });
+}
+
+function activityRow(c: Conv, threadOf?: string): HTMLElement | null {
+  const a = S.runtime.active[c.id];
+  if (!a || a.threadOf !== threadOf) return null;
+  const line = (id: string, queued: boolean) => {
+    const bot = botById(id);
+    if (!bot) return null;
+    const text = queued ? '응답 대기' : activityText(c.id, id);
+    return h('div', { class: 'activity-row' }, avatar(bot, 24),
+      h('span', {}, h('span', { class: 'lead' }, bot.name), ' · ',
+        h('span', { class: a.statuses?.[id] && text !== '승인 대기' ? 'verb' : '' }, text)));
+  };
+  return h('div', { class: 'crew-progress' }, [a.botId, ...(a.delegates || [])].map(id => line(id, false)),
+    a.queue.map(id => line(id, true)), handoffRows(a.handoffs));
 }
 
 function renderThread() {
@@ -660,7 +688,7 @@ function threadView(c: Conv): HTMLElement | null {
   const stick = els.list.scrollHeight - els.list.scrollTop - els.list.clientHeight < 80;
   fill(els.list, messageItems(c, [root], { inThread: true }),
     h('div', { class: 'thread-sep' }, h('span', {}, replies.length ? `답장 ${replies.filter((m) => m.role !== 'tool').length}개` : '답장')),
-    messageItems(c, replies, { inThread: true }), typing ? typingBubble() : null);
+    messageItems(c, replies, { inThread: true }), activityRow(c, root.id), typing ? typingBubble() : null);
   renderDiagrams(els.list);
   if (stick || typing) els.list.scrollTop = els.list.scrollHeight;
   return els.view || null;
@@ -703,7 +731,7 @@ function renderGoal(c: Conv) {
       h('button', { class: 'x', title: '작업 목록 지우기', onclick: () => act('clearTasks', c.id) }, icon('close', 14))),
     ui.tasksOpen ? h('div', { class: 'goal-list' }, t.items.map((x, i) => h('label', { class: `task ${x.status}` },
       h('input', { type: 'checkbox', checked: x.status === 'done' ? true : null, onchange: (e) => act('setTaskStatus', c.id, i, (e.target as HTMLInputElement).checked ? 'done' : 'todo') }),
-      h('span', {}, x.text), x.status === 'doing' ? h('span', { class: 'muted small' }, '진행 중') : null))) : null);
+      h('span', { class: 'grow' }, x.text), x.status === 'done' ? doneFace(botById(t.botId || (c.kind === 'dm' ? c.botIds[0] : undefined)), 20) : null, x.status === 'doing' ? h('span', { class: 'muted small' }, '진행 중') : null))) : null);
 }
 
 // ---------- composer ----------
@@ -1294,7 +1322,7 @@ function profileEditor(state: Look, nameField: HTMLElement | null = null) {
 }
 
 const createAssistant = (t: BotTemplate) =>
-  act('createAssistant', t.name, { ...crewLook(), label: t.description,
+  act('createAssistant', t.name, { ...crewLook(t.shape), label: t.description,
     systemPrompt: `${t.prompt}\n\n${t.category === '비서' ? ASSISTANT_RULES : '사용자의 언어로 답하세요.'}` }, t.routines);
 
 async function createFromTemplate(t: BotTemplate) {
@@ -1322,6 +1350,7 @@ function openGallery() {
     if (!picked || !shown.includes(picked)) picked = shown[0] || null;
     fill(chips, ...['전체', '내 템플릿', ...CATEGORIES].map((c) => h('button', { class: c === category ? 'on' : '', onclick: () => { category = c; draw(); } }, c)));
     fill(list, shown.length ? shown.map((t) => h('button', { class: `pick-row${t === picked ? ' sel' : ''}`, onclick: () => { picked = t; draw(); } },
+      t.shape != null ? avatar(crewLook(t.shape), 24) : null,
       h('span', { class: 'grow' }, h('b', {}, t.name), h('div', { class: 'muted small' }, t.description)))) : h('div', { class: 'muted small' }, '찾는 템플릿이 없어요'));
     const t = picked;
     detail.scrollTop = 0;
@@ -1419,7 +1448,7 @@ function importBotsCsv() {
 const ago = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))}초` : ms < 3_600_000 ? `${Math.round(ms / 60_000)}분` : `${Math.round(ms / 3_600_000)}시간`);
 function openTasks() {
   ui.tasksBody = h('div', { class: 'tasks' });
-  openModal(dialog('백그라운드 작업', [ui.tasksBody], [h('button', { class: 'btn', onclick: closeModal }, '닫기')]), () => { ui.tasksBody = null; });
+  openModal(dialog('백그라운드 작업', [ui.tasksBody], [h('button', { class: 'btn', onclick: closeModal }, '닫기')], 'task-dialog'), () => { ui.tasksBody = null; });
   renderTasks();
 }
 function renderTasks() {
@@ -1431,21 +1460,19 @@ function renderTasks() {
     const c = S.convs.find((x) => x.id === convId);
     const a: Partial<ActiveRun> = S.runtime.active?.[convId] || {};
     const bots = [a.botId, ...(a.delegates || [])].map(botById).filter((b): b is Bot => Boolean(b));
-    const waiting = S.runtime.pending.filter((p) => p.convId === convId);
-    const st = waiting.length ? '승인 대기' : a.phase === 'working' ? '도구 실행 중' : '생각 중';
+    const st = bots.map(b => (bots.length > 1 ? b.name + ' · ' : '') + activityText(convId, b.id)).join(' / ');
     return h('div', { class: 'task-row' }, bots[0] ? avatar(bots[0], 28) : null,
-      h('div', { class: 'grow' }, h('div', {}, bots.map((b) => b.name).join(', ') || 'Bot', h('span', { class: 'muted' }, ` · ${c ? convTitle(c) : ''}${a.threadOf ? ' (스레드)' : ''}`)),
-        h('div', { class: 'muted small' }, `${st} · ${ago(now - (S.runtime.started?.[convId] || now))}째`)),
+      h('div', { class: 'grow' }, h('div', {}, bots.map((b) => b.name).join(', ') || 'Bot', h('span', { class: 'muted' }, `${c?.kind === 'group' ? ' · ' + convTitle(c) : ''}${a.threadOf ? ' (스레드)' : ''}`)),
+        h('div', { class: 'muted small' }, `${st} · ${ago(now - (S.runtime.started?.[convId] || now))}째`), handoffRows(a.handoffs)),
       h('button', { class: 'btn ghost', onclick: open(convId) }, '열기'),
       h('button', { class: 'btn ghost danger', onclick: () => act('stop', convId) }, '중지'));
   });
   const done = (S.runtime.history || []).map((r) => {
     const c = S.convs.find((x) => x.id === r.convId);
     const bots = r.botIds.map(botById).filter((b): b is Bot => Boolean(b));
-    const face = bots[0] ? avatar(bots[0], 28, 'idle') : null;
-    return h('div', { class: 'task-row' }, face && r.ok && !r.stopped ? h('span', { class: 'av-done', title: '완료' }, face, h('span', { class: 'check' }, icon('check', 10))) : face,
-      h('div', { class: 'grow' }, h('div', {}, bots.map((b) => b.name).join(', ') || 'Bot', h('span', { class: 'muted' }, ` · ${c ? convTitle(c) : '삭제된 대화'}`)),
-        h('div', { class: 'muted small' }, `${r.stopped ? '중지됨' : r.ok ? '완료' : '오류'} · ${ago(r.end - r.start)} 걸림 · ${ago(now - r.end)} 전${r.initiator === 'routine' || r.initiator === 'event' ? ' · 루틴' : r.initiator !== 'user' ? ' · Bot 요청' : ''}`)),
+    return h('div', { class: 'task-row' }, r.ok && !r.stopped ? doneFace(bots[0], 28) : avatar(bots[0], 28, 'idle'),
+      h('div', { class: 'grow' }, h('div', {}, bots.map((b) => b.name).join(', ') || 'Bot', h('span', { class: 'muted' }, c?.kind === 'dm' ? '' : ` · ${c ? convTitle(c) : '삭제된 대화'}`)),
+        h('div', { class: 'muted small' }, `${r.stopped ? '중지됨' : r.ok ? '완료' : '오류'} · ${ago(r.end - r.start)} 걸림 · ${ago(now - r.end)} 전${r.initiator === 'routine' || r.initiator === 'event' ? ' · 루틴' : r.initiator !== 'user' ? ' · Bot 요청' : ''}`), handoffRows(r.handoffs)),
       c ? h('button', { class: 'btn ghost', onclick: open(r.convId) }, '열기') : null);
   });
   fill(body,
@@ -1550,7 +1577,7 @@ function botState(botId: string): string {
   if (!S) return 'idle';
   for (const convId of S.runtime.running) {
     const a = S.runtime.active?.[convId];
-    if (a?.botId !== botId) continue;
+    if (a?.botId !== botId && !a?.delegates?.includes(botId)) continue;
     if (S.runtime.pending.some((p) => p.convId === convId && p.botId === botId)) return 'blocked';
     if (Date.now() - (streamAt.get(botId) || 0) < 900) return 'streaming';
     return a.phase || 'thinking';

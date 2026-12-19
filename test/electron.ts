@@ -14,6 +14,7 @@ async function smoke() {
   const example = { octocrewTemplate: 1 as const, name: 'Paper', label: '리뷰', systemPrompt: '가'.repeat(1600) + 'end', model: '',
     skills: [{ name: 'summary', body: 'x'.repeat(240) + '<단계>', description: '초록' }] };
   let made = 0;
+  let role = '';
   const file = path.join(app.getPath('userData'), 'smoke-state.json');
   const initial = store.defaultState();
   initial.settings.onboarded = true;
@@ -48,6 +49,15 @@ async function smoke() {
     return true;
   });
   ipcMain.handle('act', (_event, name, id, patch, status) => {
+    if (name === 'createAssistant') {
+      const i = ['Octo', 'Drop', 'Fold', 'Gem'].indexOf(id);
+      assert.ok(i > 0);
+      assert.equal(patch.shape, i);
+      assert.equal(patch.color, store.COLORS[i]);
+      assert.deepEqual(status, []);
+      role = id;
+      return state.convs[0].id;
+    }
     if (name === 'previewTemplate') { assert.deepEqual(JSON.parse(id), example); return example; }
     if (name === 'saveTemplate') {
       assert.deepEqual(id, example);
@@ -149,6 +159,14 @@ async function smoke() {
   await clickButton('.gallery-detail button', '이 템플릿으로 만들기');
   await expectPage('!document.querySelector("#overlay.open")', 'Expected new Bot to be selected');
   assert.equal(made, 1);
+  for (const name of ['Drop', 'Fold', 'Gem']) {
+    await gallery();
+    await clickButton('.gallery-cats button', '크루');
+    await page.executeJavaScript(`[...document.querySelectorAll('.gallery-list button')].find(el => el.querySelector('b').innerText === '${name}').click()`);
+    await clickButton('.gallery-detail button', '이 템플릿으로 만들기');
+    await expectPage('!document.querySelector("#overlay.open")', 'Expected crew Bot creation');
+    assert.equal(role, name);
+  }
   await page.executeJavaScript(`(() => {
     const input = document.querySelector('#panel .name-input');
     input.focus();
@@ -179,6 +197,53 @@ async function smoke() {
   sync.refresh();
   await expectPage(`document.querySelector('#chat .codex-progress').innerText.includes('1/2') && document.querySelector('#chat .task input').checked`,
     'Expected plan update to preserve checked tasks');
+  const crew = ['Drop', 'Fold', 'Gem'].map((name, i) => store.newBot(name, i + 1));
+  state.bots.push(...crew);
+  const [drop, fold, gem] = crew.map(b => b.id);
+  const active = view.runtime.active[chat.id];
+  active.handoffs = [
+    { botId: drop, convId: 'work', state: 'running' },
+    { botId: fold, convId: 'work', state: 'waiting' },
+    { botId: gem, convId: 'work', state: 'done' },
+  ];
+  view.runtime.active.work = { botId: drop, phase: 'thinking', queue: [], statuses: {
+    [drop]: { subject: '자료', verb: '검색 중' }, [fold]: { subject: '다른 요청', verb: '작성 중' },
+  } };
+  chat.messages.push({ id: 'ask', ts: 1, role: 'tool', content: '', botId: fold, card: { type: 'question', question: '다음 단계는?', options: ['진행'] } });
+  view.runtime.pending = [
+    { id: 'draft', botId: gem, convId: chat.id, tool: 'mcp__Mail__send', args: { body: '초안입니다' } },
+    { id: 'check', botId, convId: chat.id, tool: 'Read', args: { path: 'example.md' } },
+    { id: 'other', botId: drop, convId: 'elsewhere', tool: 'Read', args: {} },
+  ];
+  sync.change();
+  await expectPage(`(() => {
+    const lines = [...document.querySelectorAll('#chat .handoff')];
+    const headers = [...document.querySelectorAll('#chat .card .requester')];
+    return lines.length === 3 && lines[0].innerText.includes('Drop · 자료 검색 중') &&
+      lines[1].innerText.includes('Fold · 요청 대기') && !lines[1].innerText.includes('다른 요청') &&
+      lines[2].querySelector('.av-done') && document.querySelector('.task.done .av-done') &&
+      headers.length === 3 && headers.every(h => h.querySelector('.avatar')) &&
+      ['Fold · 질문', 'Gem · 전송 승인', 'Orbit · 작업 승인'].every(s => headers.some(h => h.innerText.includes(s)));
+  })()`, 'Expected per-Bot work, checkmarks and request type');
+  await page.executeJavaScript("document.querySelector('.draft textarea').value = '사용자 편집'");
+  state.settings.theme = 'dark';
+  view.runtime.pending.push({ id: 'work', botId: drop, convId: 'work', tool: 'Read', args: {} });
+  sync.change();
+  await expectPage(`document.querySelector('.handoff')?.innerText.includes('Drop · 승인 대기')`, 'Expected approval for matching Bot and chat');
+  assert.equal(await page.executeJavaScript("document.querySelector('.draft textarea').value"), '사용자 편집');
+  await page.executeJavaScript("document.querySelector('.tasks-btn').click()");
+  await expectPage(`document.querySelector('.tasks')?.innerText.includes('Fold · 요청 대기')`, 'Expected handoff in background tasks');
+  assert.ok(await page.executeJavaScript(`(() => {
+    const body = document.querySelector('.dialog-body');
+    const stop = body.querySelector('.danger').getBoundingClientRect();
+    return stop.right < body.getBoundingClientRect().right && body.scrollWidth <= body.clientWidth;
+  })()`), 'All task buttons should fit without horizontal scrolling');
+  await clickButton('.dialog-foot button', '닫기');
+  state.settings.theme = 'system';
+  chat.messages.pop();
+  view.runtime.pending = [];
+  delete view.runtime.active.work;
+  sync.change();
   delete view.runtime.active[chat.id];
   view.runtime.running = [];
   sync.refresh();
