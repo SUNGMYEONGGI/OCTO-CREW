@@ -1,12 +1,17 @@
 // Shapes shared by the main process and the renderer: what state.json holds,
 // what the main process broadcasts, and the preload bridge.
 import type { Actions } from '../main/main';
+import type { StatePatch } from './state-patch';
 
 // The app's own MCP server; its tools are `${APP_TOOLS}<name>`. Before v0.4.1 it was
 // called "characterbot" (store.ts rewrites the old prefix in saved state).
 export const APP_SERVER = 'octocrew';
 export const APP_TOOLS = `mcp__${APP_SERVER}__`;
 export const LEGACY_APP_TOOLS = 'mcp__characterbot__';
+
+// Replacing each Korean syllable with "_" would produce the MCP "__" delimiter.
+export const mcpSlug = (name: string): string => String(name).normalize().replace(/[^a-zA-Z0-9_-]/gu,
+  (ch) => ch.charCodeAt(0) > 127 ? 'u' + ch.codePointAt(0)!.toString(16) : '_');
 
 export type Effect = 'allow' | 'ask' | 'deny';
 // routine-bot: a Bot doing work a routine handed it (nobody is watching either).
@@ -17,6 +22,8 @@ export type Initiator = 'user' | 'bot' | 'routine' | 'routine-bot' | 'event' | '
 export const UNATTENDED: readonly Initiator[] = ['routine', 'routine-bot', 'event', 'event-bot'];
 // Runs that started from untrusted outside text.
 export const UNTRUSTED: readonly Initiator[] = ['event', 'event-bot'];
+
+export const MEMORY_LIMITS = { count: 500, chars: 2000, batch: 200 } as const;
 
 export interface Memory {
   id: string;
@@ -372,6 +379,7 @@ export interface DesktopApi {
   init(): Promise<boolean>;
   act<K extends keyof Actions>(name: K, ...args: Parameters<Actions[K]>): Promise<Awaited<ReturnType<Actions[K]>>>;
   onState(fn: (state: Broadcast) => void): void;
+  onPatch(fn: (patch: StatePatch) => void): void;
   onStream(fn: (chunk: StreamChunk) => void): void;
 }
 

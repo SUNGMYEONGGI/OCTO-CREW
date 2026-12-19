@@ -1,0 +1,103 @@
+# OCTO CREW 데스크톱 개선 목록
+
+2026-12-19 작업 시작 시 이 폴더의 `SUNGMYEONGGI/OCTO-CREW` 브랜치는 [GitHub main의 990afc3](https://github.com/SUNGMYEONGGI/OCTO-CREW/commit/990afc3bb8ebda9bc2dce85a9ac5ee829c7361f6)과 일치했다. `develop`의 `10a8715`도 파일 내용이 같았다. [기존 계획](docs/superpowers/plans/2026-12-18-desktop-hardening.md)을 이어받아 로컬 `feature/desktop-state-sync`에서 작업했다. 앱 버전은 `0.4.9`로 유지했다.
+
+## 1차 개선
+
+- [x] 기존 개선 커밋 6개와 상태 동기화 초안 9개 파일을 복원하고 기준 테스트 98개 통과 확인
+- [x] **앱 연결(#109)** 한글 MCP 서버명과 도구 구분자 충돌 수정. 새 이름은 저장 전에 검사하고 기존 충돌은 해당 연결에만 표시. 서버나 계정 변경 후 이전 작업에서 새 연결의 읽기 권한을 사용하지 않도록 수정
+- [x] **작업 승인(#148, #113)** 판정 캐시는 500건으로 제한. 심사 중 규칙과 권한이 바뀌면 다시 확인하고 무인 작업은 거절. 회의 카드의 승인 범위를 같은 대화의 해당 일정과 응답 1회로 제한. 거절한 Codex 작업의 활동 기록 수정
+- [x] **키 복구(#118)** 비동기 저장을 순서대로 처리. 이전 키를 복구하는 동안 삭제한 키와 로그아웃한 계정은 재시작 후에도 복구 대상에서 제외
+- [x] **Bot 기억(#150)** Bot당 500건, 새 항목 2,000자, 프롬프트 12,000자 한도와 기존 기록 보존 확인
+- [x] **대화 전송과 저장(#149)** 변경한 대화만 전송하고 연속 편집 중에도 저장. 두 대화 동시 편집, 삭제, 감사 기록 교체, 새로고침과 종료 후 복원 확인
+- [x] **파일 보호(#91, #149)** 첫 저장이 중단되면 완전한 임시 파일을 복원. 손상된 기록은 보존하고 저장 실패 시 종료 취소와 재시도를 지원. 구버전 작업 폴더에서 충돌한 파일은 보존하고 이동한 감시 폴더의 경로는 갱신
+- [x] **데스크톱 테스트(#151)** 실패한 검사 뒤에도 다음 검사 실행 확인. 임시 프로필에서 번들로 만든 Electron 화면을 열어 이름 수정, 답변 스트리밍, 새로고침과 저장 파일 복원 확인
+- [x] **의존성** 전체 `npm audit` 결과에서 심각 1건과 높음 2건 해소. Node.js 22.24.0에서 재설치와 빌드 도구의 헤더 압축 해제 확인
+- [x] **통합 검증** 독립 리뷰에서 확인한 8건을 수정하고 회귀 검사와 macOS 패키지 검증 완료
+
+## 1차 로컬 검증
+
+- 코드 기준 커밋은 `2b31cfd`다. Node.js 22.24.0과 npm 10.9.9에서 `npm ci` 후 [CI 검사](.github/workflows/ci.yml)를 순서대로 실행했다. 타입 검사, 테스트 121개(실패·건너뜀 0개), 앱 빌드, Electron 화면 검사, 사이트 빌드, `git diff --check`가 통과했다.
+- 추가로 임시 프로필에서 실제 메인 프로세스 코드와 렌더러를 연결했다. 계정과 모델 응답은 테스트 데이터로 대체했다. 로그인 취소, 잘못된 연결 가져오기, 답변 정정, 이모지 반응, 종료 취소, 재실행, 구버전 파일 이전을 확인했다. 로컬 MCP 호출 거절 2건이 화면과 저장 파일에 모두 `refused`로 남았다.
+- macOS arm64 앱의 임시 서명과 ASAR 내용, DMG 체크섬, ZIP 무결성을 확인했다. 설치, 공증, GitHub 원격 CI와 배포는 수행하지 않았다.
+- 당시 `npm audit --audit-level=high`는 통과했고 전체 감사에는 중간 12건과 낮음 2건이 남았다. 아래 의존성 수정에서 다시 확인했다.
+
+## 측정 결과
+
+`node_modules/.bin/tsx --test test/state.test.ts`에서 2 MiB 메시지가 있는 비활성 대화와 감사 기록 1,000건을 사용했다. JSON으로 직렬화한 크기이며 실제 네트워크 사용량이나 응답 시간은 측정하지 않았다.
+
+| 동작 | 전송한 JSON | 대화 파일 저장 |
+| --- | ---: | ---: |
+| 처음 연결 | 2,238,363 B | 0회 |
+| 상태 표시 20회 변경 | 마지막 변경 100 B | 합계 0회 |
+| 다른 대화에 짧은 메시지 추가 | 115 B | 저장 예약 |
+
+## 후속 개선 3건
+
+[실행 계획](docs/superpowers/plans/2026-12-19-upgrade-and-release.md)에 따라 2026-12-19에 구현과 로컬 검증을 마쳤다. GitHub 이슈는 닫지 않았다.
+
+- [x] [#91 설치본 이전](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/91) 새 앱의 복사를 마친 뒤 교체한다. 종료 취소나 복사 실패 시 기존 앱을 유지하고 교체 실패 시 원래 앱을 되돌린다. Claude 프로젝트 폴더가 겹쳐도 기록을 덮어쓰지 않는다. 이전 프로필이 사라졌다면 현재 대화에서 참조하는 Claude 세션 중 파일이 누락된 것만 복구한다.
+- [x] [#129 CI 대기 시간](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/129) CI와 릴리스 각 작업에 20분 제한을 적용했다. 같은 PR의 이전 CI를 취소한다. 다른 PR과 실행 중인 push, 릴리스는 중단하지 않는다. npm의 기본 네트워크 재시도는 유지했다.
+- [x] [#112 릴리스 버전](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/112) 패키지에 적힌 버전으로 빌드한다. 잠금 파일이나 배포 파일의 버전이 다르거나 태그 조회에 실패하면 중단한다. 같은 버전이나 상위 정식 버전의 태그가 있어도 중단한다. 태그 생성 후 게시가 실패하면 [재실행 절차](README.md#releasing)에 따라 커밋과 초안을 확인한다.
+
+### 설치본 이전 검증
+
+사용자 요청에 따라 현재 Mac의 임시 Applications와 임시 홈 폴더를 사용했다. PixelBot 0.3.1과 OCTO CREW 0.4.0의 공개 DMG, 수정한 0.4.9 로컬 DMG의 체크섬과 앱 서명을 확인했다. 설치 스크립트에서 다운로드와 설치 경로를 임시 파일로 바꾸고 종료와 실행 요청을 모의했다. 0.3.1에서 0.4.0으로 교체한 뒤 OCTO CREW만 남았다.
+
+설치본의 ASAR를 각 버전의 Electron에서 실행했다. 테스트 키체인과 합성 OAuth 데이터를 사용했다. Chromium의 테스트 키가 동일한 경우와 앱마다 다른 키를 쓰는 경우를 분리했다.
+
+| 이전 경로 | 결과 |
+| --- | --- |
+| 0.3.1 → 수정 빌드, 동일 테스트 키 | Electron 38에서 저장한 값을 Electron 45가 직접 읽음 |
+| 0.3.1 → 수정 빌드, 허용 | PixelBot 키 조회 1회로 키와 OAuth 연결 복원 |
+| 0.3.1 → 수정 빌드, 거절 후 재시도 | 거절 즉시 중단. 설정의 컴퓨터 탭에서 다시 시도하면 복원 |
+| 0.3.1 → 0.4.0 → 수정 빌드, 허용 | 중간 버전에서 이전한 연결과 대화 유지 |
+| 0.3.1 → 0.4.0 → 수정 빌드, 거절과 프로젝트 충돌 | 0.4.0은 거절 뒤 CharacterBot도 조회했다. 재시도로 키가 복원됐고 0.4.0이 건너뛴 세션은 수정 빌드에서 복원됐다. |
+
+다섯 경우 모두 재실행 시 추가 키 조회가 없었다. Claude Agent SDK 0.3.295로 이전한 작업 폴더에서 기존 사용자 메시지와 답변을 순서대로 읽었다. 실제 macOS 키체인 권한 창, 실계정 로그인, Claude 서버 응답은 검증 범위에서 제외했다. 기존 단위 테스트가 임의 UUID로 만든 항목을 조회하던 부분도 임시 폴더의 모의 `security` 명령으로 교체했다.
+
+### 빌드와 릴리스 검증
+
+- 코드 기준 `3e28181`. Node.js 22.24.0에서 새로 설치한 뒤 타입 검사, 테스트 128개, 앱 빌드, Electron 검사와 사이트 빌드를 통과했다. Node.js 26.15.0에서도 타입 검사, 테스트 128개와 Electron 검사를 통과했다. 두 환경 모두 실패와 건너뜀은 0개다.
+- `actionlint`와 ShellCheck를 통과했다. GitHub의 `@actions/expressions`로 PR 2건, 브랜치 push 2건, 릴리스 push와 수동 실행의 그룹과 취소 조건을 확인했다.
+- 실제 원격에 `v0.4.9` 태그가 있어 게시 전 검사가 중단됐다. 다음 배포 전에는 `package.json`과 `package-lock.json`의 버전을 함께 올려야 한다. 임시 Git 원격과 모의 GitHub CLI로 구버전 DMG 별칭과 체크섬을 포함한 배포 파일 8개와 재실행 차단을 확인했다. 이 단계에서는 로컬에서만 검사했다. 원격 태그 생성, 공증, 배포는 수행하지 않았다.
+
+## 의존성 수정
+
+- [x] `220b740`에서 확인한 중간 12건과 낮음 2건은 상위 패키지를 포함한 집계다. 보안 공지 5개가 14개 패키지에 영향을 줬다. `09aec60`을 새로 설치한 뒤 개발 의존성을 포함한 `npm audit` 결과는 0건이었다. 잠금 파일의 패키지는 519개에서 448개로 줄었고 런타임 의존성의 버전은 그대로다.
+
+| 영향 경로 | 변경 | 관련 보안 공지 |
+| --- | --- | --- |
+| 대화의 Mermaid 다이어그램 | Mermaid 11.17.2 → 12.4.1, 내부 KaTeX 0.16.47 → 0.18.10. 일반 수식은 기존 KaTeX 0.19.1 유지 | [KaTeX](https://github.com/advisories/GHSA-238p-pmpm-9mq7) |
+| Electron 앱 패키징 | glob 7.2.3 → 14.0.9, minimatch 9.0.9·10.2.6 → 11.0.19, semver 7.7.4 → 7.8.6 | [glob](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g), [minimatch 1](https://github.com/advisories/GHSA-g3hv-75wg-m249), [minimatch 2](https://github.com/advisories/GHSA-c859-jr93-m5j4), [semver](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) |
+
+`electron-builder` 26은 Windows 패키지의 간접 의존성까지 설치하고 이전 콜백 API에 의존한다. [27.0.0-alpha.18](https://github.com/electron-userland/electron-builder/releases/tag/electron-builder%4027.0.0-alpha.18)로 고정하고 [설정 이전 지침](https://www.electron.build/docs/migration/v26-to-v27/)에 따라 파일 선택, ASAR, 서명 설정을 옮겼다. 설치 중 캐시에서 선택된 minimatch 11.0.9의 [별도 경고](https://github.com/advisories/GHSA-3924-r96c-gp9w)도 해소했다.
+
+- [x] Node.js 22.24.0과 26.15.0에서 각각 `npm ci`, 전체 감사, 타입 검사, 테스트 134개, 앱 빌드, Electron 화면 검사와 사이트 빌드를 통과했다. Electron에서 오프라인 수식과 다이어그램 렌더링을 확인했다. npm 12가 esbuild와 fsevents 설치 스크립트를 차단했으며 허용 목록은 바꾸지 않았다.
+- [x] 로컬 arm64 빌드, ZIP에서 푼 앱과 읽기 전용으로 마운트한 DMG에서 임시 서명, Electron 보안 설정, ASAR 및 내장 Claude·Codex 실행 파일의 버전 출력을 확인했다. 두 파일의 크기와 SHA-512가 `latest-mac.yml`과 일치했다.
+- [x] 임시 서명 시 인증서를 자동 검색하지 않도록 했다. 첫 빌드에서 도구가 서명용 인증서 목록을 조회했다. 모의 환경에서 이름에 하이픈이 있는 인증서를 잘못 선택하는 경우를 재현했다. 최종 빌드는 키체인 호출을 차단하고 임시 서명만 허용해 검사했다. 인증서 빌드에서 유효한 인증서가 없으면 실패한다.
+- [ ] 패키징 도구가 사전 배포판이다. 다음 정식 버전에서 다시 검증한다. 실제 Developer ID 서명과 공증은 [#123](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/123)에서 확인한다.
+
+## 에이전트와 하네스 비교
+
+### 완료한 위임 작업 중지
+
+[OpenAI Agents SDK 0.24.0](https://github.com/openai/openai-agents-js/blob/3f3d0a6880e666a9232229eb7d3efd54d513e417/packages/agents-core/src/agent.ts#L1002-L1040)와 [OpenCode 2.6.4](https://github.com/anomalyco/opencode/pull/71864)의 취소 처리를 참고했다. 수정 전에는 부모 대화에서 ‘중지’를 눌러도 대기 중인 DM과 팀 대화에 파일과 메시지가 전달됐다. Bot 4명에게 위임했을 때 실행 중인 3명이 계속 일했고, 남은 1명도 뒤늦게 시작했다.
+
+- [x] `message_bot`, `message_bots`, `message_team`에서 대기 중인 전송을 취소하고 해당 요청으로 시작한 작업에만 중지 신호를 보낸다. 이미 전달한 파일과 메시지는 유지한다.
+- [x] 위임 시점에 수신자를 확정한다. 대기 중 이름을 넘겨받은 다른 Bot에게 보내지 않는다. 팀 구성이 바뀌면 전달을 중단한다.
+- [x] 요약과 자동 검토를 중지하고 늦게 도착한 판정은 저장하지 않는다. 다른 대화가 기다리는 OAuth 갱신은 계속한다. Codex의 네트워크 권한을 회수하면 해당 실행의 위임도 중지한다.
+
+임시 프로필에서 메인 프로세스와 모의 Claude·Codex를 연결해 확인했다. 중지 후 대기 중이던 대화에 새로 전달된 메시지와 파일은 각각 0건이었다. 실행 중인 3명 모두 중지 신호를 받았고 4번째 Bot은 시작하지 않았다. 개별 DM만 중지하면 부모와 다른 DM은 작업을 계속했다. 팀원 한 명에게 오류가 발생한 뒤에도 다른 팀원을 중지할 수 있었다.
+
+### 다음 개선 우선순위
+
+2026-12-19 기준으로 1번과 2번은 임시 프로필에서 재현했다. 3~5번은 현재 코드와 SDK 구현을 대조한 결과다.
+
+| 순위 | OCTO CREW에서 확인한 동작 | 수정 기준과 참고 구현 |
+| --- | --- | --- |
+| 1. 루틴 중복 실행 | 응답 중인 대화에서 ‘지금 실행’을 누르면 모델 호출 없이 메시지가 남고 마지막 실행 시각이 바뀐다. 실패 횟수가 9회에서 10회로 늘면서 루틴이 비활성화됐다. | `runRoutineNow`에서 실행 가능 여부를 먼저 확인한다. 거절 시 대화, 마지막 실행 시각, 실패 횟수와 활성 상태를 유지한다. [Hermes Agent 1.0.7](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/cron/scheduler.py#L4139-L4153) |
+| 2. 새 세션의 대화 복원 | 새 세션의 `replayPrompt`에 같은 Bot의 직전 답변이 누락됐다. | 새 세션에는 요약 뒤의 답변도 포함한다. 기존 세션은 증분 전송을 유지하고 과거 답변의 앱 언급이 새 권한을 부여하지 않도록 한다. [Pi 1.10.0](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/compaction.md#L43-L81) |
+| 3. 중단된 도구 기록 | 결과를 받은 호출만 `finishTool`에서 기록한다. | 중단과 정상적인 빈 결과를 구분한다. 외부 작업이 실제로 끝났는지 알 수 없으면 결과 미확인으로 표시한다. [OpenAI Agents SDK의 취소 기록](https://github.com/openai/openai-agents-js/releases/tag/%40openai%2Fagents-core%400.24.0) |
+| 4. Codex 사용량 | 입력에 이미 포함된 캐시 토큰을 다시 더한다. CLI는 스레드 누적량을 보고할 수 있다. | 캐시를 중복 합산하지 않는다. 이어 쓰기와 새 스레드의 차이를 먼저 검증한다. [Codex 입력 계산](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/protocol/src/protocol.rs#L2548-L2554), [누적량 출력](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L118-L130) |
+| 5. 작업 진행률 | Codex의 `todo_list` 이벤트를 표시하지 않는다. | 사용자가 편집한 `track_tasks`는 유지한다. 실행 중인 계획의 완료 항목 수를 별도로 표시한다. [Codex SDK](https://github.com/openai/codex/blob/rust-v0.163.0/sdk/typescript/src/items.ts#L104-L117), [Deep Agents](https://docs.langchain.com/oss/python/deepagents/frontend/todo-list) |

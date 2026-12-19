@@ -1,14 +1,16 @@
 import type { FileEntry } from '../main/tools';
 import { ASSISTANT_RULES, CATEGORIES, TEMPLATES, type BotTemplate } from './templates';
-import { APP_SERVER, APP_TOOLS } from '../shared/types';
+import { APP_SERVER, APP_TOOLS, mcpSlug } from '../shared/types';
 import type { ActiveRun, Approval, AuditEntry, Bot, Broadcast, Conv, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
 import { openSettings, renderSettings, planUsage, refreshUsage, confirmLogout, SETTINGS_TABS } from './settings';
 import { openApps, renderApps, serverTile } from './apps';
+import { memorySection, openMemoryImport } from './memory';
 import {
-  h, fill, $, act, icon, avatar, avatarSvg, userAvatar, editing, toast, openModal, closeModal, modalOpen,
+  h, fill, $, act, icon, avatar, avatarSvg, userAvatar, editing, toast, dialog, openModal, closeModal, modalOpen,
   toggle, popover, relativeDay, shapeOf, shapeMask, SHAPE_COUNT, CREW_COLORS, modelName, modelOptions, setAvatarState,
   type Child, type MenuItem,
 } from './ui';
+import { applyPatch } from '../shared/state-patch';
 import { searchMessages } from '../shared/search';
 import { md, renderDiagrams, openViewer, voiceBubble, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
 import { initOnboarding, renderOnboarding } from './onboarding';
@@ -58,7 +60,7 @@ function convAvatar(c: Conv, size: number): HTMLElement {
 }
 
 function preview(c: Conv): string {
-  const last = [...c.messages].reverse().find((m) => (m.role === 'user' || m.role === 'assistant') && m.content && !m.threadOf);
+  const last = c.messages.findLast((m) => (m.role === 'user' || m.role === 'assistant') && m.content && !m.threadOf);
   if (!last) return '새 대화';
   const who = last.role === 'assistant' && c.kind === 'group' ? `[${botById(last.botId)?.name?.split(' ')[0] || ''}] ` : '';
   return who + last.content.replace(/[*_`#>]/g, '').replace(/\s+/g, ' ');
@@ -76,7 +78,7 @@ function renderSidebar() {
     { icon: 'download', label: '가져오기', chevron: true, onclick: () => popover(plus, [
       { icon: 'download', label: 'Bot 템플릿 가져오기', onclick: async () => select(await act('importBot')) },
       { icon: 'file', label: 'CSV에서 Bot 가져오기', onclick: importBotsCsv },
-      { icon: 'list', label: '메모리 가져오기', onclick: () => openMemoryImport() },
+      { icon: 'list', label: '메모리 가져오기', onclick: () => openMemoryImport(S.bots, botById(conv()?.botIds[0]) || S.bots[0]) },
     ]) },
   ]) }, icon('plus', 20));
   const busy = S.runtime.running.length + S.runtime.pending.length;
@@ -218,7 +220,8 @@ function skillCard(c: Conv, m: Message & { card: SkillCard }): HTMLElement {
 // survive re-renders.
 const approvalEls = new Map<string, HTMLElement>(); // approval id -> card
 const appOf = (tool: string) => tool.match(/^mcp__(.+?)__(.+)$/);
-const appLabel = (server: string) => server.replace(/^claude_ai_/, '').replace(/_/g, ' ');
+const appLabel = (server: string) => S.mcpServers.find((s) => s.enabled && mcpSlug(s.name) === server)?.name
+  || server.replace(/^claude_ai_/, '').replace(/_/g, ' ');
 
 function approvalCard(p: Approval): HTMLElement {
   const cached = approvalEls.get(p.id);
@@ -734,7 +737,7 @@ function suggestions(el: HTMLTextAreaElement = input(), thread = false): Suggest
       { label: '모든 사람', icon: 'at', kind: 'Bot', apply: insert('모든 사람') },
       ...c.botIds.map(botById).filter((b): b is Bot => Boolean(b)).map((b) => ({ label: b.name, bot: b, kind: 'Bot', apply: insert(b.name) })),
     ] : [];
-    const apps: Suggestion[] = S.mcpServers.filter((sv) => sv.enabled).map((sv) => ({
+    const apps: Suggestion[] = S.mcpServers.filter((sv) => sv.enabled && S.mcpStatus[sv.id]?.status !== 'invalid').map((sv) => ({
       label: sv.name, tile: serverTile(sv, 20), status: APP_STATUS[S.mcpStatus[sv.id]?.status || ''] || '', kind: '플러그인', apply: insert(sv.name),
     }));
     return [...people, ...apps].filter((x) => x.label.toLowerCase().includes(q));
@@ -1028,8 +1031,7 @@ function routinesSection(c: Conv): Child[] {
       h('div', { class: 'row small muted' },
         h('span', { class: 'grow' }, `${S.routineInfo?.[r.id]?.when || ''}${c.kind === 'group' ? ` · ${botById(r.botId)?.name}` : ''}${r.failures ? ` · 실패 ${r.failures}회` : ''}`, S.routineInfo?.[r.id]?.error ? h('span', { class: 'danger' }, ` · ${S.routineInfo[r.id].error}`) : null),
         url(r) ? h('button', { class: 'btn ghost', title: `${url(r)}\nAuthorization: Bearer 토큰이 필요해요`, onclick: async () => {
-          const cmd = await act('webhookCommand', r.id);
-          if (cmd) { navigator.clipboard.writeText(cmd); toast('토큰이 들어간 curl 명령을 복사했어요'); }
+          if (await act('webhookCommand', r.id)) toast('토큰이 들어간 curl 명령을 복사했어요');
         } }, icon('copy', 14), ' 호출 명령') : null,
         url(r) ? h('button', { class: 'btn ghost', title: '지금 토큰을 버리고 새로 만들어요', onclick: async () => {
           if (await act('rotateWebhookToken', r.id)) toast('새 토큰을 만들었어요. 이전 토큰은 더는 쓸 수 없어요');
@@ -1040,21 +1042,9 @@ function routinesSection(c: Conv): Child[] {
 }
 
 function detailsTab(c: Conv, bot: Bot | null | undefined): Child[] {
-  const memories = bot ? [
-    h('div', { class: 'section-title' }, `기억${bot.memories.length ? ` ${bot.memories.length}` : ''}`),
-    h('div', { class: 'list' },
-      // Edit in place: Enter or leaving the field saves, Esc reverts.
-      bot.memories.map((m) => h('div', { class: 'row small' },
-        h('input', { class: 'field grow memory-text', value: m.text, title: new Date(m.ts).toLocaleString('ko-KR'),
-          onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) e.target.blur(); if (e.key === 'Escape') { e.target.value = m.text; e.target.blur(); } },
-          onblur: (e) => { const v = e.target.value.trim(); if (!v) e.target.value = m.text; else if (v !== m.text) act('updateMemory', bot.id, m.id, v); } }),
-        h('button', { class: 'x', onclick: () => act('deleteMemory', bot.id, m.id) }, '×'))),
-      h('button', { class: 'btn ghost', style: 'margin:4px 8px', onclick: () => openMemoryImport(bot) }, icon('download', 14), ' 다른 AI에서 가져오기'),
-      h('input', { class: 'field', style: 'border:0;padding:10px 14px', placeholder: '메모리 추가 (Enter)', onkeydown: (e) => { if (e.key === 'Enter' && e.target.value.trim() && !e.isComposing) { act('addMemory', bot.id, e.target.value.trim()); e.target.value = ''; } } })),
-  ] : [];
   return [
     ...routinesSection(c),
-    ...memories,
+    ...(bot ? memorySection(bot, S.bots) : []),
     bot ? h('div', { class: 'btns', style: 'justify-content:center;margin-top:20px' }, h('button', { class: 'btn', onclick: () => openConfigure(bot) }, icon('gear', 15), ' Bot 설정')) : null,
   ];
 }
@@ -1095,7 +1085,7 @@ async function viewFile(botId: string, rel: string) {
 
 function computerTab(c: Conv, bot: Bot): Child[] {
   const running = isRunning(c.id);
-  const lastTool = [...c.messages].reverse().find((m) => m.role === 'tool' && m.botId === bot.id);
+  const lastTool = c.messages.findLast((m) => m.role === 'tool' && m.botId === bot.id);
   const screen = running && lastTool
     ? h('div', { class: 'screen' }, h('pre', {}, `$ ${stepLabel(lastTool)}\n\n${(lastTool.content || '실행 중…').slice(-1500)}`))
     : h('div', { class: 'screen' }, h('div', { class: 'zz' }, 'z z'), h('span', { class: 'avatar', html: avatarSvg(0, '#8e8e8e', 34, { sleeping: true }) }), h('div', { style: 'font-weight:500;font-size:14px' }, '컴퓨터가 잠들어 있어요'));
@@ -1190,13 +1180,6 @@ async function renderPanel(force = false) {
 }
 
 // ---------- dialogs ----------
-
-function dialog(title: string, body: Child, foot?: Child, cls = ''): HTMLElement {
-  return h('div', { class: `modal dialog ${cls}` },
-    h('div', { class: 'dialog-head row' }, h('span', { class: 'grow' }, title), h('button', { class: 'muted', onclick: closeModal }, icon('close', 18))),
-    h('div', { class: 'dialog-body' }, body),
-    foot ? h('div', { class: 'dialog-foot' }, foot) : null);
-}
 
 function confirmThen(title: string, text: string, fn: () => void, label = '삭제'): void {
   openModal(dialog(title, h('div', { class: 'muted' }, text), [
@@ -1375,7 +1358,7 @@ function openNewMessage() {
   openModal(dialog('새 메시지', [h('div', { class: 'muted small' }, '받는 사람 — Bot을 2개 이상 고르면 그룹 채팅이 돼요.'), h('div', {}, rows), name], [h('button', { class: 'btn', onclick: closeModal }, '취소'), go]));
 }
 
-// ---------- import: bots from CSV, memories from another assistant ----------
+// ---------- import: bots from CSV ----------
 
 // CSV columns (header row, Korean or English): name/이름, role/역할, label/라벨, model/모델.
 function importBotsCsv() {
@@ -1397,24 +1380,6 @@ function importBotsCsv() {
     } }, '가져오기')]));
   };
   file.click();
-}
-
-// Memory import: copy a prompt into the other assistant, paste its answer back.
-const MEMORY_EXPORT_PROMPT = '지금까지 나에 대해 기억하거나 알고 있는 사실(이름, 직업, 프로젝트, 선호, 자주 쓰는 도구, 진행 중인 일 등)을 빠짐없이 한 줄에 하나씩 "- "로 시작하는 목록으로만 출력해 줘. 설명이나 머리말은 쓰지 마.';
-function openMemoryImport(bot: Bot | undefined = botById(conv()?.botIds[0]) || S.bots[0]) {
-  const pick = h('select', { class: 'select' }, S.bots.map((b) => h('option', { value: b.id, selected: b.id === bot?.id ? true : null }, b.name)));
-  const pasted = h('textarea', { class: 'field', style: 'min-height:150px', placeholder: '다른 AI가 출력한 목록을 여기에 붙여 넣으세요' });
-  const lines = () => pasted.value.split('\n').map((l) => l.replace(/^\s*([-*•]|\d+[.)])\s*/, '').trim()).filter((l) => l.length > 2);
-  const go = h('button', { class: 'btn primary', disabled: true }, '메모리에 추가');
-  pasted.oninput = () => { const n = lines().length; go.disabled = !n; go.textContent = n ? `메모리 ${n}개 추가` : '메모리에 추가'; };
-  go.onclick = async () => { const n = await act('addMemories', pick.value, lines()); closeModal(); toast(`${botById(pick.value)?.name}에 메모리 ${n}개를 추가했어요`); };
-  openModal(dialog('메모리 가져오기', [
-    h('div', { class: 'muted small' }, '1. 아래 프롬프트를 복사해 ChatGPT·Claude 같은 다른 AI에 보내세요.'),
-    h('div', { class: 'row' }, h('div', { class: 'field grow small', style: 'white-space:normal' }, MEMORY_EXPORT_PROMPT),
-      h('button', { class: 'btn ghost', onclick: () => { navigator.clipboard.writeText(MEMORY_EXPORT_PROMPT); toast('프롬프트를 복사했어요'); } }, icon('copy', 14), ' 복사')),
-    h('div', { class: 'muted small' }, '2. 받은 답을 붙여 넣으세요. 한 줄이 메모리 하나가 돼요.'), pasted,
-    h('div', { class: 'row' }, h('span', { class: 'grow' }, '받을 Bot'), pick),
-  ], [h('button', { class: 'btn', onclick: closeModal }, '취소'), go]));
 }
 
 // ---------- background tasks: what every bot is doing, plus recent runs ----------
@@ -1573,7 +1538,8 @@ function restyle(botId: string) {
 const streamIdle = new Map<string, ReturnType<typeof setTimeout>>();
 
 window.addEventListener('focus', () => S && render());
-window.desktop.onState((state) => {
+function receive(state: Broadcast) {
+  pendingStream.clear();
   const first = !S;
   for (const convId of S?.runtime.running || []) {
     const botId = S.runtime.active?.[convId]?.botId;
@@ -1582,11 +1548,13 @@ window.desktop.onState((state) => {
       setTimeout(() => restyle(botId), 1600);
     }
   }
-  if (state.legacySecrets === 'failed' && S?.legacySecrets !== 'failed') toast('이전 버전(PixelBot·CharacterBot)의 키를 가져오지 못했어요. 설정 › 컴퓨터 › 환경 변수에서 다시 시도할 수 있어요');
+  if (state.legacySecrets === 'failed' && S?.legacySecrets !== 'failed') toast('저장된 키를 불러오지 못했어요. 설정 › 컴퓨터 › 환경 변수에서 다시 시도할 수 있어요');
   S = state;
   renderOnboarding(state);
   render(first);
-});
+}
+window.desktop.onState(receive);
+window.desktop.onPatch((patch) => { if (S) receive(applyPatch(S, patch)); });
 
 // Pictures in the chat open full screen.
 document.addEventListener('click', (e) => {

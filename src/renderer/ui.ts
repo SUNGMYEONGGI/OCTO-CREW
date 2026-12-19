@@ -279,6 +279,13 @@ export async function act<K extends keyof Actions>(name: K, ...args: Parameters<
   }
 }
 
+export function dialog(title: string, body: Child, foot?: Child, cls = ''): HTMLElement {
+  return h('div', { class: `modal dialog ${cls}` },
+    h('div', { class: 'dialog-head row' }, h('span', { class: 'grow' }, title), h('button', { class: 'muted', onclick: closeModal }, icon('close', 18))),
+    h('div', { class: 'dialog-body' }, body),
+    foot ? h('div', { class: 'dialog-foot' }, foot) : null);
+}
+
 let onModalClose: (() => void) | null = null;
 export function openModal(node: Child, onClose: (() => void) | null = null): void {
   document.querySelectorAll('.popover').forEach((x) => x.remove());

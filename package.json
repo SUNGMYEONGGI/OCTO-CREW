@@ -10,8 +10,9 @@
     "build": "node scripts/build.mjs",
     "start": "npm run build && electron .",
     "typecheck": "tsc -p .",
-    "test": "tsx test/main.test.ts",
-    "dist": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64",
+    "test": "tsx --test test/*.test.ts",
+    "test:electron": "node test/run-electron.cjs",
+    "dist": "npm run build && sh build/package-mac.sh",
     "site": "node scripts/build-site.mjs"
   },
   "build": {
@@ -21,16 +22,6 @@
       "output": "dist",
       "buildResources": "build"
     },
-    "files": [
-      "out/**",
-      "!out/**/*.map",
-      "package.json"
-    ],
-    "asarUnpack": [
-      "out/stt.swift",
-      "node_modules/@anthropic-ai/claude-agent-sdk-*/**",
-      "node_modules/@openai/codex-*/**"
-    ],
     "mac": {
       "artifactName": "OCTO-CREW-${version}-${arch}-mac.${ext}",
       "category": "public.app-category.productivity",
@@ -39,12 +30,14 @@
         "dmg",
         "zip"
       ],
-      "hardenedRuntime": true,
-      "entitlements": "build/entitlements.mac.plist",
-      "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
         "NSMicrophoneUsageDescription": "음성 메모와 음성 채팅에 마이크를 사용합니다.",
         "NSSpeechRecognitionUsageDescription": "음성을 기기 안에서 텍스트로 바꿉니다."
+      },
+      "sign": {
+        "entitlements": "build/entitlements.mac.plist",
+        "entitlementsInherit": "build/entitlements.mac.plist",
+        "hardenedRuntime": true
       }
     },
     "dmg": {
@@ -63,18 +56,32 @@
       "enableEmbeddedAsarIntegrityValidation": true,
       "onlyLoadAppFromAsar": true
     },
-    "afterSign": "build/adhoc-sign.cjs"
+    "asar": {
+      "unpack": [
+        "out/stt.swift",
+        "node_modules/@anthropic-ai/claude-agent-sdk-*/**",
+        "node_modules/@openai/codex-*/**"
+      ]
+    },
+    "fileOptions": {
+      "files": [
+        "out/**",
+        "!out/**/*.map",
+        "package.json"
+      ]
+    }
   },
   "devDependencies": {
+    "@electron/osx-sign": "2.7.2",
     "@types/katex": "^0.16.8",
     "@types/node": "^22.20.5",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.1",
     "electron": "45.2.3",
-    "electron-builder": "^26.18.0",
+    "electron-builder": "27.0.0-alpha.18",
     "esbuild": "^0.25.11",
     "katex": "0.19.1",
     "marked": "18.1.0",
-    "mermaid": "11.17.2",
+    "mermaid": "12.4.1",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3"
   },
@@ -87,5 +94,10 @@
     "@openai/codex-sdk": "^0.163.0",
     "zod": "^4.6.7"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "overrides": {
+    "@electron/rebuild@4.2.1": {
+      "node-gyp": "13.2.0"
+    }
+  }
 }

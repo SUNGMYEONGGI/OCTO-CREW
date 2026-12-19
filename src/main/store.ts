@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { APP_TOOLS, LEGACY_APP_TOOLS, type Bot, type Conv, type State } from '../shared/types';
 
 // The OCTO CREW colors first: Octo, Drop, Fold, Gem.
@@ -81,21 +82,69 @@ function migrate(raw: any): State {
 }
 
 function load(file: string): State {
-  try {
-    // v0.4.1 renamed the app's tools (mcp__characterbot__* -> mcp__octocrew__*): saved
-    // rules, audit entries and tool steps follow.
-    return migrate(JSON.parse(fs.readFileSync(file, 'utf8').split(LEGACY_APP_TOOLS).join(APP_TOOLS)));
-  } catch {
-    return defaultState();
+  return readStateFile(file)?.state ?? defaultState();
+}
+
+export function readProfile(dir: string) {
+  for (const name of ['state.json', 'agents.json']) {
+    const saved = readStateFile(path.join(dir, name));
+    if (saved) return { name, ...saved };
   }
 }
 
+function readStateFile(file: string) {
+  // A crash on the first save can leave the only history in the temporary file.
+  const source = fs.lstatSync(file, { throwIfNoEntry: false }) ? file : file + '.tmp';
+  if (source !== file) {
+    const tmp = fs.lstatSync(source, { throwIfNoEntry: false });
+    if (!tmp) return;
+    if (!tmp.isFile() || tmp.nlink !== 1) throw Object.assign(new Error('Invalid temporary file'), { path: source });
+  }
+  const text = fs.readFileSync(source, 'utf8');
+  let state: State;
+  try {
+    state = parseState(text, source !== file);
+  } catch {
+    throw Object.assign(new Error('Invalid history'), { path: source });
+  }
+  if (source !== file) {
+    fs.chmodSync(source, 0o600);
+    fs.renameSync(source, file);
+  }
+  return { text, state };
+}
+
+function parseState(text: string, recovering: boolean): State {
+  const raw = JSON.parse(text);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid state file');
+  if (recovering && !Array.isArray(raw.agents) && !(Array.isArray(raw.bots) && Array.isArray(raw.convs))) throw new Error('Incomplete history');
+  const state = migrate(raw);
+  if (!Array.isArray(state.bots) || !Array.isArray(state.audit) || !Array.isArray(state.convs)
+    || state.convs.some((c) => !Array.isArray(c?.messages))) throw new Error('Invalid chat history');
+  // v0.4.1 renamed the tools. Messages and tool arguments can quote the old names.
+  if (text.includes(LEGACY_APP_TOOLS)) {
+    const rename = (name: string) => name.startsWith(LEGACY_APP_TOOLS) ? APP_TOOLS + name.slice(LEGACY_APP_TOOLS.length) : name;
+    for (const rule of state.rules) if (rule.tool) rule.tool = rename(rule.tool);
+    for (const entry of state.audit) entry.tool = rename(entry.tool);
+    for (const conv of state.convs) for (const msg of conv.messages) {
+      if (msg.role === 'tool' && msg.name) msg.name = rename(msg.name);
+      for (const call of msg.toolCalls || []) call.name = rename(call.name);
+    }
+  }
+  return state;
+}
+
 function save(file: string, state: State): void {
+  writeStateFile(file, JSON.stringify(state));
+}
+
+export function writeStateFile(file: string, text: string): void {
   // Write to a temp file first so a crash mid-write can't corrupt history.
   // Owner-only: it holds every conversation and what the Bots read.
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 });
-  fs.chmodSync(`${file}.tmp`, 0o600);
-  fs.renameSync(`${file}.tmp`, file);
+  const tmp = file + '.tmp';
+  if (fs.lstatSync(tmp, { throwIfNoEntry: false })) fs.unlinkSync(tmp);
+  fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, file);
 }
 
 export { id, newBot, newConv, defaultState, load, save, COLORS };

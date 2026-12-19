@@ -59,7 +59,7 @@ const configFor = (url: string): OauthConfig | null => {
 
 // rec: the server's persisted { client, tokens, expiresAt }; save() persists it.
 // client: a pre-registered { client_id, client_secret } or null for registration.
-function provider(server: McpServer, rec: OauthRecord, save: () => void, client: OauthClient, openUrl: (url: string) => void): OAuthClientProvider & { expectedState: string } {
+function provider(server: McpServer, rec: OauthRecord, save: () => Promise<void>, client: OauthClient, openUrl: (url: string) => void): OAuthClientProvider & { expectedState: string } {
   let verifier = '';
   // From the built-in host table, never from an imported config.
   const redirect = configFor(server.url || '')?.relay ? RELAY_URI : REDIRECT_URI;
@@ -76,13 +76,13 @@ function provider(server: McpServer, rec: OauthRecord, save: () => void, client:
       token_endpoint_auth_method: 'none',
     },
     clientInformation: () => client || rec.client,
-    saveClientInformation: (info) => { rec.client = info; save(); },
+    saveClientInformation: (info) => { rec.client = info; return save(); },
     tokens: () => rec.tokens,
     saveTokens: (tokens) => {
       // Refresh responses may omit the refresh token; keep the old one.
       rec.tokens = { ...tokens, refresh_token: tokens.refresh_token ?? rec.tokens?.refresh_token };
       rec.expiresAt = tokens.expires_in ? Date.now() + tokens.expires_in * 1000 : null;
-      save();
+      return save();
     },
     redirectToAuthorization: (url) => {
       for (const [k, v] of Object.entries((server.oauth?.params || {}) as Record<string, string>)) url.searchParams.set(k, v);
@@ -126,7 +126,7 @@ function listen(expectedState: string): { code: Promise<string>; close: () => vo
 }
 
 // Full interactive sign-in. Resolves once tokens are saved.
-async function connect(server: McpServer, rec: OauthRecord, save: () => void, client: OauthClient, openUrl: (url: string) => void): Promise<void> {
+async function connect(server: McpServer, rec: OauthRecord, save: () => Promise<void>, client: OauthClient, openUrl: (url: string) => void): Promise<void> {
   if (!server.url) throw new Error('원격 MCP 서버가 아닙니다');
   const p = provider(server, rec, save, client, openUrl);
   const listener = listen(p.expectedState);
@@ -143,7 +143,7 @@ const inflight = new Map<string, Promise<string | null>>();
 
 // A valid access token, refreshing it when it is about to expire.
 // Returns null when the user has to sign in again; never opens a browser.
-function accessToken(server: McpServer, rec: OauthRecord, save: () => void, client: OauthClient): Promise<string | null> {
+function accessToken(server: McpServer, rec: OauthRecord, save: () => Promise<void>, client: OauthClient): Promise<string | null> {
   if (!rec.tokens?.access_token) return Promise.resolve(null);
   if (!rec.expiresAt || rec.expiresAt - Date.now() > 60_000) return Promise.resolve(rec.tokens.access_token);
   if (!rec.tokens.refresh_token || !server.url) return Promise.resolve(null);

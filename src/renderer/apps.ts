@@ -174,7 +174,7 @@ export function renderApps(state: Broadcast): void {
 const statusOf = (server: McpServer) => S.mcpStatus[server.id]?.status;
 const needsLogin = (server: McpServer) => statusOf(server) === 'auth';
 // Enabled servers the user has to do something about: sign in or fix an error.
-const troubled = () => S.mcpServers.filter((s) => s.enabled && (statusOf(s) === 'auth' || statusOf(s) === 'error'));
+const troubled = () => S.mcpServers.filter((s) => s.enabled && ['auth', 'error', 'invalid'].includes(statusOf(s) || ''));
 const working = () => S.mcpServers.filter((s) => s.enabled && statusOf(s) === 'connected');
 let armed = ''; // id of the server whose delete button was clicked once
 
@@ -213,7 +213,7 @@ function secretPage(item: CatalogItem & { secret: string }): [Child, Child] {
     h('div', { class: 'btns' },
       h('button', { class: 'btn primary', onclick: async () => {
         if (!input.value) return;
-        await act('setSecret', item.secret, input.value);
+        if (!await act('setSecret', item.secret, input.value)) return;
         await act('addMcpServer', { name: item.name, ...item.cfg });
         back();
       } }, '연결'),
@@ -357,6 +357,7 @@ function customView() {
 }
 
 function statusText(st: McpStatus): string {
+  if (st.status === 'invalid') return '이름이 겹치거나 올바르지 않아요. 중복 연결을 끄거나 다른 이름으로 다시 추가해 주세요.';
   if (st.status === 'auth') return '로그인해야 Bot이 쓸 수 있어요';
   if (st.status === 'error') return `연결 안 됨: ${st.error}`;
   if (st.status === 'connected') return `도구 ${st.tools.length}개 · ${st.tools.slice(0, 6).join(', ')}`;
@@ -373,7 +374,7 @@ function serverRow(s: McpServer, inPlugin = false) {
   return h('div', { class: `row app-row${s.enabled ? '' : ' off'}` }, serverTile(s, 36),
     h('div', { class: 'grow' },
       h('div', { class: 'row' }, h('b', { class: 'ellipsis' }, catalogOf(s)?.title || s.name), h('span', { class: `status ${s.enabled ? st.status : 'off'}` })),
-      h('div', { class: `small ellipsis ${fix ? 'attn-text' : 'muted'}` }, s.enabled ? statusText(st) : statusText({ status: 'off', tools: [] }))),
+      h('div', { class: `small ellipsis ${fix || st.status === 'invalid' ? 'attn-text' : 'muted'}`, title: st.error || '' }, s.enabled ? statusText(st) : statusText({ status: 'off', tools: [] }))),
     fix ? h('button', { class: 'add-btn attn', onclick: () => connect(s.id, catalogOf(s)) }, st.status === 'auth' ? '로그인' : '다시 연결')
       : S.oauthConnected.includes(s.id) ? h('button', { class: 'add-btn', onclick: () => act('disconnectMcp', s.id) }, '로그아웃') : null,
     h('input', { type: 'checkbox', class: 'toggle', title: s.enabled ? '끄기' : '켜기', checked: s.enabled, onchange: (e) => void Promise.resolve(act('updateMcpServer', s.id, { enabled: e.target.checked })).finally(draw) }),
@@ -400,7 +401,7 @@ function drawConnected(head: Element, body: Element) {
       h('p', {}, '아직 연결된 앱이 없어요'),
       h('p', { class: 'muted small' }, '앱을 연결하면 Bot이 메일, 일정, 문서 같은 내 계정의 정보를 쓸 수 있어요.'),
       h('button', { class: 'btn primary', onclick: back }, '앱 둘러보기')) : null,
-    ...group('확인이 필요해요', todo, '로그인하거나 다시 연결하기 전까지 Bot이 이 앱을 쓰지 못해요.'),
+    ...group('확인이 필요해요', todo, '아래 문제를 해결하면 Bot이 이 앱을 쓸 수 있어요.'),
     ...group(todo.length ? '앱' : '', rest),
     S.plugins.length ? [h('h3', {}, '플러그인'), h('div', { class: 'list' }, S.plugins.map((p) => {
       const servers = S.mcpServers.filter((s) => s.source === p.id);

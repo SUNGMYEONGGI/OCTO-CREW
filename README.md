@@ -6,7 +6,7 @@
 
 **A team of AI coworkers that lives on your Mac and runs on the subscriptions you already pay for.** Give each Bot a name, a personality, a model, a memory and a folder of its own, then talk to them the way you talk to people: in DMs, in groups and in threads.
 
-Claude Bots run on the Claude Agent SDK with your Claude login. ChatGPT Bots and image generation run on the Codex SDK with your ChatGPT login. No API keys, no server, no database: one desktop app, and everything stays on your machine.
+Claude Bots use your Claude login through the Claude Agent SDK. ChatGPT Bots and image generation use your ChatGPT login through the Codex SDK. OCTO CREW saves chat history on your Mac. The model provider receives your requests and the context the Bot needs, and connected apps receive the arguments you send them.
 
 [**Website**](https://sungmyeonggi.github.io/OCTO-CREW/) · [**Download**](https://github.com/SUNGMYEONGGI/OCTO-CREW/releases/latest/download/OCTO-CREW-arm64.dmg) · [**Quick start**](#quick-start) · [**Features**](#features) · [**Architecture**](#architecture) · [**Security model**](#security-model) · [**Build and release**](#build-and-release)
 
@@ -35,12 +35,12 @@ Each Bot is configuration, not code:
 - a **system prompt** that sets its role and personality,
 - a **model**: any Claude model your subscription offers, or a ChatGPT model through Codex,
 - **skills** it can load on demand and **MCP servers** it may use,
-- a **memory**: a list of facts about you that it reads every turn and you can edit,
+- an editable **memory** of facts, with recent additions and edits first in the prompt,
 - a **workspace**: its own folder, which is "its computer". Files it saves there show up in the library panel.
 
 Bots work together. The main Bot gets a list of the team and their roles in its system prompt, and delegates with `message_bot`. Independent tasks go to several Bots at once. In a thread, anybody, human or Bot, can pull another Bot in with `@name`, and the Bots carry the conversation between themselves while you watch or step in.
 
-Everything a Bot does to your computer or to a connected app passes through one gateway that decides first and records afterwards. See [Security model](#security-model).
+OCTO CREW reviews Claude tool calls and the app tools available to Codex. Codex handles its own shell and file operations in a sandbox. See [Security model](#security-model).
 
 ## Built on two agent SDKs
 
@@ -49,12 +49,12 @@ Everything a Bot does to your computer or to a connected app passes through one 
 | [Claude Agent SDK](https://docs.claude.com/en/docs/agent-sdk/overview) (`@anthropic-ai/claude-agent-sdk`) | Claude Bots, conversation summaries | The Claude Code login on this Mac (subscription), or an Anthropic API key, or any Anthropic-compatible endpoint |
 | [Codex SDK](https://github.com/openai/codex) (`@openai/codex-sdk`) | ChatGPT Bots, image generation, profile icons | The Codex (ChatGPT) login, kept in an app-private `CODEX_HOME` |
 
-Both engines see the same app tools (`ask_user`, `remember`, `message_bot`, ...). Claude Bots get them from an in-process MCP server; Codex Bots get them from a loopback streamable-HTTP MCP server that opens for one turn, on a random port, behind a per-turn bearer token.
+Both engines see the same app tools (`ask_user`, `remember`, `message_bot`, ...). Claude Bots use an in-process MCP server. Codex Bots share one loopback HTTP listener on a random port. Each turn has its own bearer token, which expires when the turn ends. The Claude SDK opens the external MCP servers you grant to a Bot for each turn. OCTO CREW checks server status and tool lists separately and closes those connections after each check.
 
 ## Requirements
 
 - macOS on Apple Silicon (arm64)
-- Node.js 22 or later (to run from source)
+- To build from source, use Node.js 22.22.2 or newer on the 22.x line (CI), 24.15.0 or newer on 24.x, or 26+.
 - A Claude subscription, signed in with [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`, then log in). An Anthropic API key also works.
 - Optional: a ChatGPT subscription for ChatGPT Bots and image generation (sign in from 설정 › 일반)
 - Optional: Xcode Command Line Tools (`xcode-select --install`) for on-device speech recognition
@@ -143,10 +143,10 @@ The app picks up your Claude Code login on first launch. If it does not, open �
 
 - **Subscription first**: Claude Bots use the Claude Code OAuth login; ChatGPT Bots use the Codex login. API keys are optional, for those who want them, and are stored encrypted.
 - **A main Bot that orchestrates**: one Bot is ★ main. Its system prompt lists the team with each role and tells it to delegate through `message_bot`, collect results, and report. Independent tasks are sent in parallel. The main Bot cannot be deleted until another takes its place.
-- **Bot-to-Bot delegation**: `message_bot` drops a message in the target Bot's DM and returns its answer. If the target is busy, the call waits up to 10 minutes rather than fail.
+- **Bot-to-Bot delegation**: `message_bot` drops a message in the target Bot's DM and returns its answer. If the target is busy, the call waits up to 10 minutes. Stopping the sender cancels its queued requests and stops the work it started in DMs and team chats. Other conversations keep running. Files and messages already delivered stay in the chat.
 - **Threads where Bots talk to each other**: mentions in a thread reach any Bot; without a mention the thread's participants answer. Replies hand off from Bot to Bot inside the thread.
 - **Who is doing what**: pulsing dots in the Bot's color while it works, an activity row naming every Bot at work, and a tasks panel with the last 30 runs.
-- **Memory you can edit**: Bots save facts with `remember` and drop them with `forget`. Edit any entry inline, or import up to 200 at once from another assistant with a copy-paste prompt.
+- **Memory you can edit.** You can save up to 500 facts per Bot, add up to 2,000 characters per fact and import up to 200 at a time. Bots can use `remember` and `forget`. Each prompt includes up to 12,000 characters of memory, starting with the latest edits. Older entries that exceed the limits stay on disk. You can shorten or delete them.
 - **Long conversations stay usable**: when a new session would replay more than 40,000 characters of history, older messages are summarized with Haiku and the last 20 are kept verbatim. The summary is cached and refreshed after 40 more messages. 대화 압축 does it on demand.
 - **Routines on a clock**: daily at `HH:MM`, or every N minutes with a 15-minute floor. At most 20 enabled, and 10 failures in a row switch a routine off.
 - **Routines on events**:
@@ -183,31 +183,35 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 | `create_bot` / `update_bot` | Creates a Bot with a name, role, instructions and model, or changes them. |
 | `create_team` / `add_to_team` | Creates a team chat with the given Bots, or adds members. |
 | `message_team` | Posts to a team chat and returns the members' replies. |
-| `request_meeting_approval` | Asks whether to accept a meeting invite you did not request; your answer grants one calendar reply. |
+| `request_meeting_approval` | Asks whether to accept an invitation. With account writes enabled and one Google Calendar connection, the same Bot can send the selected reply once in that chat within five minutes. A different event, calendar, comment or response still goes through normal review. |
 | `search_conversations` | Finds messages in the chats this Bot is in (all words, newest first). |
 | `track_tasks` | Shows this chat's goal and checklist above the composer; each call replaces the list. |
 
 ## Security model
 
-- **One gateway**: every tool call, including those of subagents, passes a single `PreToolUse` hook. The decision is `allow`, `ask` or `deny`; anything the hook does not approve is refused by the SDK's permission callback.
+- **Tool approval.** Claude tools, including subagent calls, go through a `PreToolUse` hook. The SDK refuses calls that the hook did not approve. Codex uses the same review for OCTO CREW tools. Its own shell and file operations use the Codex sandbox.
 - **Rules, deny first**: your rules match on tool name (glob), Bot, and a regular expression over the arguments. `deny` is evaluated before `allow`, then `ask`. A broken pattern never widens access.
-- **Natural-language review rules**: "ask me before anything that sends email" and the like, judged per call; when rules disagree, asking wins.
+- **Natural-language review rules**: "ask me before anything that sends email" and the like, evaluated per call. Conflicts and failed reviews require confirmation. The app caches up to 500 results using hashed keys and clears them when you edit the rules.
 - **Outside apps ask before writing**: a connected app's tool that is not a read (`list`, `get`, `search`, `read`, ...) asks first by default.
 - **Account writes are blocked** (`blockAccountWrites`, on by default): writes to apps tied to your own accounts (claude.ai connectors and remote OAuth MCP servers, such as Slack or Gmail) are refused outright, whatever the rules say.
 - **Nobody watching means no**: in a scheduled run, `ask` fails closed.
 - **Codex Bots are fenced in**: an app-private `CODEX_HOME`, with apps, plugins, computer use and the browser switched off. Only the app's own tools are mounted.
 - **Your Claude setup stays out**: Bots run with `settingSources: []`, so your `~/.claude` hooks, `CLAUDE.md` and plugins never reach them.
 - **Secrets encrypted at rest**: OAuth tokens, API keys and MCP secrets live in `secrets.bin`, encrypted with Electron `safeStorage` (the macOS Keychain), and show only masked in the UI.
-- **Loopback only**: the webhook server and the per-turn MCP endpoint bind to `127.0.0.1`.
-- **A readable trail**: the activity log keeps the last 1,000 decisions with the rule that caused each.
+- **Loopback only**: the webhook server and the shared MCP listener bind to `127.0.0.1`.
+- **Activity log.** The app keeps up to 1,000 tool results. Open Settings to see the last 200, including refusals and errors.
 
-> **What it does not stop.** The account-write block covers MCP tools of claude.ai connectors and of any server signed in as you (remote/OAuth, or given a token), treating a tool as a write unless its name clearly reads. In Claude Bots' shell it also refuses AppleScript (`osascript`, Shortcuts), `gh` commands that change GitHub, and `curl`/`wget` calls that send data. It does not cover `git push`, other CLIs or ChatGPT Bots' shell. A Bot can still reach an outside API through HTTP, or through the shell if you set 설정 › 컴퓨터 › 이 컴퓨터에서 실행 to 항상 허용, for example a brokerage or exchange. Do not keep keys to accounts that move money in a Bot's workspace, keep 이 컴퓨터에서 실행 on 먼저 묻기 (the default), and add `deny` rules for such hosts.
-
-> **Runs started from outside.** A routine fired by a webhook, folder change or pull request reads text someone else wrote, so it never runs shell commands, and neither do the Bots it asks for help. ChatGPT Bots never get Codex full access: 항상 허용 lets them write in their workspace with the network on, 먼저 묻기 the same with the network off, and outside-triggered runs only read.
+> **Scope of the block.** OCTO CREW checks claude.ai connectors and MCP servers with a URL, environment, headers or credentials in arguments. A write verb, an explicit `readOnlyHint: false` or a destructive hint counts as a write. Only a user-added HTTPS server on a recognized OAuth host can identify an ambiguous tool as read-only. The app ignores positive hints from plugins, JSON imports and claude.ai connectors. Korean names are supported. Server names must be unique after conversion to SDK keys. Avoid `__` and trailing underscores or spaces because `__` separates server and tool names.
+>
+> In Claude's shell the block catches common writes such as `git push`, AppleScript, GitHub CLI changes and HTTP uploads. Aliases, scripts and other clients can still send requests. Keep command approval on and keep credentials out of Bot workspaces.
+>
+> **Codex commands.** Network access requires both 항상 허용 and switching off 내 계정 앱에 쓰기 차단. Changing either setting to restrict the network cancels Codex turns that have this access. 먼저 묻기 permits workspace writes without networking. 허용 안 함 limits Codex to reads. Web search and the local app tools operate separately.
+>
+> **Outside triggers.** Webhooks, watched folders and pull requests can supply untrusted text. These runs and their helpers cannot use Claude's Bash. Codex runs them read-only without shell networking.
 
 ## Configuration
 
-Everything is set in the app; there is no `.env`. What is stored where:
+You can change these settings in the app.
 
 | Path (under `~/Library/Application Support/OCTO CREW/`) | Contents |
 | --- | --- |
@@ -217,6 +221,8 @@ Everything is set in the app; there is no `.env`. What is stored where:
 | `icons/`, `codex-inbox/` | Generated images and their inputs. |
 | `bin/stt` | The compiled speech recognition helper. |
 
+OCTO CREW saves plain-text history and encrypted keys in separate, owner-only files. It writes changes to a temporary file before replacing the previous copy. If the app cannot read your history, it stops before opening a new profile. If a save fails, you can cancel quitting, free up space and try again. During an upgrade, look for `OCTO CREW.before-migration-*` next to the data folder if you need files from a folder that existed before the move.
+
 Each Bot's working folder is `~/Library/Application Support/OCTO CREW Workspaces/<botId>/`, next to the data folder rather than inside it, so a step up from a Bot's folder reaches other Bots' folders, never `state.json` or `secrets.bin`. v0.4.6 moves older `workspaces/` folders there on first launch, with their Claude sessions.
 
 Settings worth knowing:
@@ -225,8 +231,8 @@ Settings worth knowing:
 | --- | --- | --- |
 | Provider and model | 설정 › 일반 | Claude subscription, default model |
 | 이 컴퓨터에서 실행 | 설정 › 컴퓨터 (first-run setup asks) | 먼저 묻기 (`ask`) |
-| Automatic review | 설정 › 컴퓨터 | On |
-| `blockAccountWrites` | `state.json` › `settings` | `true` |
+| Automatic review | 설정 › 일반 | On |
+| `blockAccountWrites` | 설정 › 컴퓨터 | `true` |
 | Notifications, theme, accent, spellcheck, time zone, hardware acceleration | 설정 › 일반 | On, system, Bot color, on, auto, on |
 
 ## Architecture
@@ -236,7 +242,9 @@ Settings worth knowing:
 │                                                                                │
 │  main.ts ── actions, Bot turns, delegation, notifications, broadcast           │
 │     │                                                                          │
-│     ├── store.ts ......... state.json (+ secrets.bin via safeStorage)          │
+│     ├── state-sync.ts .... chat changes, status updates, save timing           │
+│     ├── store.ts ......... state.json                                          │
+│     ├── secrets.ts ....... secrets.bin via safeStorage                         │
 │     ├── gateway.ts ....... allow / ask / deny, account-write block, audit      │
 │     ├── routines.ts ...... schedules and limits                                │
 │     ├── triggers.ts ...... webhook server :47819, folder watch, gh polling     │
@@ -250,7 +258,7 @@ Settings worth knowing:
 │                                                                                │
 └──────────────────────────────────────▲─────────────────────────────────────────┘
                                        │ preload.ts: window.desktop
-                                       │ init() · act(name, ...args) · onState · onStream
+                                       │ init() · act(...) · onState · onPatch · onStream
 ┌──────────────────────────────────────┴───────── Renderer ──────────────────────┐
 │  app.ts (sidebar, chat, threads, panels) · settings.ts · apps.ts               │
 │  rich.ts (Markdown, Mermaid, KaTeX, CSV) · ui.ts (elements, icons, popovers)   │
@@ -264,28 +272,31 @@ The code is TypeScript in strict mode. `tsc` only type-checks; [esbuild](https:/
 | `src/main/main.ts` | App state and every renderer action (`Actions`), Bot turns, delegation, summaries, routines, notifications. |
 | `src/main/agent.ts` | One Claude turn on the Agent SDK; Haiku summaries; plan usage and model list. |
 | `src/main/imagegen.ts` | One Codex turn; image and profile icon generation; Codex login status and usage. |
-| `src/main/tools.ts` | The app's tools as an in-process MCP server and as a per-turn loopback HTTP MCP server. |
-| `src/main/gateway.ts` | Rule matching, default effects, the account-write check. |
+| `src/main/tools.ts` | The app's tools as an in-process MCP server and over a shared loopback HTTP listener with a token per turn. |
+| `src/main/gateway.ts`, `review.ts` | Rule matching, approval order, review cache and account-write checks. |
 | `src/main/routines.ts` | Schedule validation, next run, limits. |
 | `src/main/triggers.ts` | Webhook, folder and GitHub triggers. |
 | `src/main/providers.ts` | Claude login, API key and custom endpoint providers. |
 | `src/main/mcp.ts`, `oauth.ts`, `plugins.ts` | Outside MCP servers, their OAuth sign-in, plugins. |
 | `src/main/transcript.ts` | Turns a chat (DM, group, thread) into the next prompt. |
-| `src/main/store.ts` | Default state and migrations. |
+| `src/main/store.ts`, `rename.ts` | Default state, file replacement and profile migrations. |
+| `src/main/state-sync.ts`, `src/shared/state-patch.ts` | Detect chat edits, schedule saves and apply updates in the renderer. |
+| `src/main/secrets.ts` | Load keys once, serialize asynchronous writes and recover older keys. |
+| `src/main/memory.ts`, `src/renderer/memory.ts` | Memory limits, prompt selection, editing and imports. |
 | `src/main/stt.swift` | On-device speech recognition. |
-| `src/preload/preload.ts` | The bridge: `init`, `act`, `onState`, `onStream`. |
+| `src/preload/preload.ts` | The bridge between renderer and main process. |
 | `src/renderer/` | The UI: `app.ts`, `settings.ts`, `apps.ts`, `rich.ts`, `ui.ts`, `index.html`, `styles.css`. |
 | `src/shared/types.ts` | Types both processes share: `Bot`, `Conv`, `Message`, `Settings`, `Broadcast`, `DesktopApi`. |
-| `test/main.test.ts` | Unit tests for the gateway, routines, store, tools, transcript, providers, MCP config and plugins. |
+| `test/*.test.ts`, `test/electron.ts` | Independent Node tests and an Electron smoke test with a temporary profile. |
 | `site/` | The landing page at [sungmyeonggi.github.io/OCTO-CREW](https://sungmyeonggi.github.io/OCTO-CREW/). |
 
 The bridge is typed end to end: `act` takes an action name from `Actions` (`typeof actions` in `main.ts`), checks its arguments against that action's parameters and resolves to its return type, so a renamed action or a changed signature fails `npm run typecheck` in the renderer.
 
-The renderer never touches Node. It calls `act(name, ...args)`; the main process runs the action and broadcasts the new state, and streams tokens over `onStream`.
+On startup and reload, the renderer gets a full snapshot via `onState`. After that, the main process sends changed fields and message rows via `onPatch` and answer text via `onStream`. Login and progress updates alone do not write chat history. The main process schedules a save after 400 ms of inactivity or every two seconds during continuous edits. It flushes pending changes before exit.
 
 ## Build and release
 
-Builds use [electron-builder](https://www.electron.build); the configuration is the `build` field in `package.json`.
+Builds use the `build` field in `package.json`. We pin [electron-builder 27.0.0-alpha.18](https://github.com/electron-userland/electron-builder/releases/tag/electron-builder%4027.0.0-alpha.18) because v26 still pulls in vulnerable build dependencies. Before changing this prerelease, verify the app signature, Electron fuses and unpacked SDK binaries in both the DMG and ZIP.
 
 ```sh
 npm run typecheck  # tsc, no output files
@@ -301,19 +312,22 @@ npm run dist       # build, then dist/OCTO-CREW-arm64.dmg and OCTO-CREW-<version
 | Icon | `build/icon.icns`, made from `build/icon.svg` (Octo) |
 | Packaged files | `out/**` (without source maps) and `package.json`; Node dependencies of the main process from `node_modules` |
 | Unpacked from asar | the Claude Code binary, the Codex binary, `out/stt.swift`, so they can run |
-| Signing | Developer ID when `CSC_LINK` is set; otherwise `build/adhoc-sign.cjs` signs ad hoc so Apple Silicon will run it |
+| Signing | [Local and CI builds](build/package-mac.sh) require an app signature. With `CSC_LINK` they use the supplied certificate. Without it, the [ad hoc signer](build/adhoc-sign.mjs) skips identity discovery. |
 | Entitlements | `build/entitlements.mac.plist`: JIT, unsigned executable memory, library validation off, microphone |
 
 ### Releasing
 
-Releases are continuous. Every push to `main` that changes the app runs `.github/workflows/release.yml` on `macos-15`:
+On a release or hotfix branch, run `npm version <major.minor.patch> --no-git-tag-version` with the planned version. Commit both `package.json` and `package-lock.json`. After `npm ci`, run `node_modules/.bin/tsx scripts/release.ts check` to check the version against the remote tags without publishing.
 
-1. type-check, test and build,
-2. set the version to `<major>.<minor>.<run number>` from `package.json` (for example `0.1.7`), so you never bump it by hand,
-3. package the `.dmg` and `.zip`,
-4. publish them as GitHub Release `v<version>` with notes generated from the commits, marked latest.
+App changes merged into `main` trigger [Release](.github/workflows/release.yml) on `macos-15`. You can also start it from Actions. Site or Markdown changes alone skip the release. CI and Release each have a 20-minute job limit. A new commit to a PR cancels its previous CI run. An active release keeps running.
 
-The download button on the website and in this README links to `releases/latest/download/OCTO-CREW-arm64.dmg`, so it always serves the newest build. Each release also carries the same DMG as `PixelBot-arm64.dmg`, so download links from before the rename keep working. Changes to `site/` or Markdown files alone don't cut a release. To start a new minor line, change `version` in `package.json` (for example to `0.2.0`). You can also run the workflow by hand from the Actions tab.
+1. The workflow reads the exact package version. A mismatched lockfile, a failed tag lookup, an existing `v<version>` or a newer stable tag stops the run.
+2. It type-checks, tests, builds the DMG and ZIP, and signs their build provenance.
+3. It checks the version and artifacts again, creates the tag at the workflow commit, then publishes the release as latest. The download link stays at `releases/latest/download/OCTO-CREW-arm64.dmg`. The same file ships as `PixelBot-arm64.dmg` for older links.
+
+If a run fails before creating the tag, fix the cause and retry while that version is still current. If the tag exists, inspect its commit, any draft and uploaded assets in GitHub Releases. Finish a matching draft only after checking the artifacts, or prepare a new patch version. Reruns never move or delete a tag.
+
+The app checks GitHub Releases and opens the release page for manual installation. The compatibility file `latest-mac.yml` is unsigned unless an update signing key is supplied to the build. The app never uses that file to install updates.
 
 ### Website
 
@@ -355,13 +369,16 @@ npm start                                                       # build and run 
 npm run build && npx electron . --remote-debugging-port=9333   # with DevTools over CDP
 npm run typecheck
 npm test
+npm run build
+npm run test:electron                                          # run after the app build
+npm run site
 ```
 
 Running from source stores data in `~/Library/Application Support/OCTO CREW Dev`; the installed app uses `OCTO CREW` (an older `PixelBot` or `CharacterBot` folder moves over on first launch), so a fresh install starts at the first-run setup (account sign-in, name, starter team, first task).
 
 Optional cloud backup on Supabase: see [docs/supabase.md](docs/supabase.md).
 
-Every change needs `npm run build` (which `npm start` runs) and a restart. Pull requests and branches other than `main` run `.github/workflows/ci.yml`: typecheck, tests, the app build and the site build.
+Rebuild and restart after a change. `npm start` does both. On pull requests and pushes outside `main`, [CI](.github/workflows/ci.yml) runs `npm ci`, `npm audit --audit-level=high` and the five checks above. The Electron test opens the bundled renderer with a temporary profile, edits a Bot, streams a reply, reloads the window, renders math and a Mermaid diagram offline, and checks the saved history.
 
 ## Limitations
 

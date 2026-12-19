@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { app, BrowserWindow, ipcMain } from 'electron';
+import { StateSync } from '../src/main/state-sync';
+import * as store from '../src/main/store';
+import type { Message } from '../src/shared/types';
+import { snapshot } from './snapshot';
+
+async function smoke() {
+  const out = path.resolve(__dirname, '../out');
+  assert.equal(app.getPath('userData'), process.env.HOME, 'Expected an isolated Electron profile');
+  const file = path.join(app.getPath('userData'), 'smoke-state.json');
+  const initial = store.defaultState();
+  initial.settings.onboarded = true;
+  initial.bots[0].name = 'Demo';
+  store.save(file, initial);
+
+  const win = new BrowserWindow({
+    show: false, width: 1440, height: 960,
+    webPreferences: { preload: path.join(out, 'preload.cjs'), contextIsolation: true, sandbox: true },
+  });
+  const page = win.webContents;
+  const errors: string[] = [];
+  page.on('console-message', (e) => { if (e.level === 'error') errors.push(e.message); });
+  page.session.webRequest.onBeforeRequest(({ url }, done) => {
+    const cancel = !/^(file|data|blob):/.test(url);
+    if (cancel) errors.push(`Blocked external request: ${url}`);
+    done({ cancel });
+  });
+
+  // The production main process probes local provider accounts on launch.
+  const state = store.load(file);
+  const view = snapshot(state);
+  let snapshots = 0;
+  const sync = new StateSync(state, () => view, (...[event, payload]) => {
+    if (event === 'state') snapshots++;
+    page.send(event, payload);
+  }, () => store.save(file, state), assert.ifError);
+  ipcMain.handle('init', () => {
+    sync.init();
+    return true;
+  });
+  ipcMain.handle('act', (_event, name, id, patch) => {
+    if (name === 'getUsage') return { available: false, chatgpt: null };
+    assert.equal(name, 'updateBot');
+    assert.equal(id, initial.bots[0].id);
+    assert.deepEqual(patch, { name: 'Orbit' });
+    state.bots[0].name = patch.name;
+    sync.change();
+  });
+
+  async function expectView(name: string, reply = '') {
+    const deadline = Date.now() + 5_000;
+    let actual;
+    do {
+      actual = await page.executeJavaScript(`(() => {
+        const row = document.querySelector('#sidebar .conv.active .name');
+        const input = document.querySelector('#panel .name-input');
+        const bubble = document.querySelector('#chat [data-msg="reply"]');
+        return [row?.checkVisibility() && row.innerText, input?.checkVisibility() && input.value, bubble?.textContent.trim() || ''];
+      })()`);
+      assert.deepEqual(errors, []);
+      if (actual[0] === name && actual[1] === name && actual[2] === reply) return;
+      await delay(25);
+    } while (Date.now() < deadline);
+    assert.deepEqual(actual, [name, name, reply]);
+  }
+
+  await win.loadFile(path.join(out, 'renderer/index.html'));
+  await expectView('Demo');
+  await page.executeJavaScript(`(() => {
+    const input = document.querySelector('#panel .name-input');
+    input.focus();
+    input.value = '  Orbit  ';
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    input.blur();
+  })()`);
+  await expectView('Orbit');
+  const chat = state.convs[0];
+  const reply: Message = { id: 'reply', role: 'assistant', botId: state.bots[0].id, content: '작업', ts: Date.now() };
+  chat.messages.push(reply);
+  sync.change();
+  await expectView('Orbit', '작업');
+  sync.stream(chat.id, reply, ' 중');
+  await expectView('Orbit', '작업 중');
+  view.claude = { checking: true };
+  sync.refresh();
+  reply.content = '**완료**';
+  sync.edit(chat, reply);
+  await expectView('Orbit', '완료');
+  assert.equal(snapshots, 1, 'edits must reach the renderer by patch');
+  const loaded = once(page, 'did-finish-load');
+  win.reload();
+  await loaded;
+  await expectView('Orbit', '완료');
+  assert.equal(snapshots, 2);
+  // Exercise the lazy diagram bundle and math renderer under the app's CSP, offline.
+  reply.content = '$x^2$\n\n```mermaid\nflowchart LR\n A[Start] --> B[Finish]\n```';
+  sync.edit(chat, reply);
+  const deadline = Date.now() + 5_000;
+  while (!await page.executeJavaScript(`(() => {
+    const bubble = document.querySelector('#chat [data-msg="reply"]');
+    return !!bubble?.querySelector('.katex math') && bubble.querySelector('.diagram svg')?.textContent.includes('Finish');
+  })()`)) {
+    assert.deepEqual(errors, []);
+    assert.ok(Date.now() < deadline, 'Expected a typeset equation and a Mermaid SVG');
+    await delay(25);
+  }
+  assert.deepEqual(errors, []);
+  assert.ok(sync.flush());
+  assert.deepEqual(store.load(file), state);
+  console.log('Electron passed: render, rename, chat patch, stream, correction, reload, math, diagram and disk round trip');
+}
+
+app.whenReady().then(smoke).then(() => app.exit(0), (err) => {
+  console.error(err);
+  app.exit(1);
+});

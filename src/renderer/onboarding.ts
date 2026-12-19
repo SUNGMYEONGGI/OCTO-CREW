@@ -152,9 +152,9 @@ const VIEWS: Record<Step, () => Child[]> = {
       h('p', { class: 'ob-lede' }, 'Bot은 명령을 실행하고 파일을 고칠 수 있어요. 웹 페이지나 메일 속 글이 Bot을 속여 명령을 실행하게 할 수도 있어서, 처음에는 실행 전에 물어보는 쪽을 권해요.'),
       h('div', { class: 'ob-team' },
         h('button', { class: 'ob-pick on', onclick: () => choose('ask') }, h('span', { class: 'ob-plus' }, icon('check', 16)),
-          h('div', { class: 'grow' }, h('b', null, '명령 실행 전에 묻기 (추천)'), h('span', null, '파일 읽기·쓰기는 바로 하고, 터미널 명령은 실행 전에 승인을 받아요. 루틴처럼 지켜보는 사람이 없을 때는 명령을 실행하지 않아요.'))),
+          h('div', { class: 'grow' }, h('b', null, '명령 실행 전에 묻기 (추천)'), h('span', null, 'Claude는 명령을 실행하기 전에 물어봐요. ChatGPT는 별도 승인 없이 네트워크가 차단된 환경에서 명령을 실행해요.'))),
         h('button', { class: 'ob-pick', onclick: () => choose('allow') }, h('span', { class: 'ob-plus' }, icon('plus', 16)),
-          h('div', { class: 'grow' }, h('b', null, '항상 허용'), h('span', null, '묻지 않고 명령을 실행해요. 비밀번호·키·브라우저 데이터는 이때도 먼저 물어봐요.')))),
+          h('div', { class: 'grow' }, h('b', null, '항상 허용'), h('span', null, '명령을 실행할 때마다 묻지 않아요. 계정 앱 쓰기 차단이 켜져 있으면 ChatGPT 명령은 네트워크를 쓸 수 없어요.')))),
       h('p', { class: 'ob-note' }, '설정 › 컴퓨터에서 언제든 바꿀 수 있어요.'),
       h('div', { class: 'ob-actions' }, back('name')),
     ];

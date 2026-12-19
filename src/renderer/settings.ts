@@ -277,7 +277,7 @@ function providerFormView() {
     h('div', { class: 'stack' }, name, base, key),
     h('div', { class: 'btns' },
       h('button', { class: 'btn primary', onclick: async () => {
-        if ((await act('addProvider', { kind: providerForm || 'custom', name: name.value.trim(), baseUrl: base?.value.trim(), key: key.value.trim() })) === undefined && !S.settings.providers.some((p) => p.name === (name.value.trim() || 'Anthropic'))) return;
+        if (!await act('addProvider', { kind: providerForm || 'custom', name: name.value.trim(), baseUrl: base?.value.trim(), key: key.value.trim() })) return;
         providerForm = null;
         draw(true);
       } }, '연결'),
@@ -354,9 +354,9 @@ const VIEWS: Record<Tab, () => Child[]> = {
       h('h3', {}, '내 컴퓨터'),
       h('div', { class: 'group' },
         row('이 컴퓨터에서 실행', select(S.settings.computerAccess, [['allow', '항상 허용'], ['ask', '먼저 묻기'], ['deny', '허용 안 함']], (v) => set({ computerAccess: v })),
-          'OCTO CREW가 내 컴퓨터에서 파일을 열고 작업을 실행하도록 해요. 자동 검토는 여전히 먼저 확인해요.'),
+          'Claude는 명령 실행 전에 승인을 요청할 수 있어요. ChatGPT는 ‘먼저 묻기’에서 네트워크 없이 작업 폴더에만 쓰고, ‘허용 안 함’에서는 읽기만 해요.'),
         row('내 계정 앱에 쓰기 차단', toggle(S.settings.blockAccountWrites !== false, (v) => set({ blockAccountWrites: v })),
-          'Slack, Gmail, 캘린더처럼 내 계정과 연동된 앱에는 읽기만 해요. 보내기·만들기·삭제는 승인 카드 없이 항상 막아요.')),
+          '연결된 앱의 쓰기 작업과 Git 푸시를 차단해요. ChatGPT의 네트워크 사용 명령도 막고, 네트워크가 허용된 ChatGPT 작업은 중단해요. Claude가 실행하는 별도 스크립트는 모두 걸러낼 수 없어요.')),
       ...secretsSection(),
       h('h3', {}, '기기 관리'),
       h('div', { class: 'group' }, h('div', { class: 'srow' }, icon('monitor', 18),
@@ -450,7 +450,7 @@ const VIEWS: Record<Tab, () => Child[]> = {
   activity() {
     const bot = (id: string) => S.bots.find((b) => b.id === id)?.name || '삭제된 Bot';
     return [
-      h('div', { class: 'row', style: 'margin:6px 0 12px' }, h('div', { class: 'muted small grow' }, 'Bot이 허용·거부·실패한 모든 작업 (최근 1000건). 시크릿 값은 가려져요.'), h('button', { class: 'btn', onclick: () => act('clearAudit') }, '비우기')),
+      h('div', { class: 'row', style: 'margin:6px 0 12px' }, h('div', { class: 'muted small grow' }, '작업 기록은 최대 1,000건을 보관하고 최근 200건을 표시해요. 시크릿 값은 가려져요.'), h('button', { class: 'btn', onclick: () => act('clearAudit') }, '비우기')),
       h('table', { class: 'audit' },
         h('tr', {}, h('th', {}, '시각'), h('th', {}, 'Bot'), h('th', {}, '작업'), h('th', {}, '결과'), h('th', {}, '입력')),
         [...S.audit].reverse().slice(0, 200).map((a) => h('tr', {},
@@ -478,11 +478,11 @@ function secretsSection() {
   return [
     h('h3', {}, '환경 변수'),
     S.legacySecrets ? h('div', { class: 'group' }, h('div', { class: 'srow' }, icon('key', 16),
-      h('span', { class: 'grow' }, S.legacySecrets === 'importing' ? '이전 버전(PixelBot·CharacterBot)의 키와 앱 연결을 가져오는 중이에요. macOS 키체인 창에서 허용을 눌러 주세요.' : '이전 버전(PixelBot·CharacterBot)의 키와 앱 연결을 아직 가져오지 못했어요.'),
-      S.legacySecrets === 'failed' ? h('button', { class: 'btn soft', onclick: () => act('retryLegacySecrets').then((ok) => toast(ok ? '가져왔어요' : '가져오지 못했어요. 키체인 창에서 허용을 눌러 주세요')) }, '다시 시도') : null)) : null,
+      h('span', { class: 'grow' }, S.legacySecrets === 'importing' ? '이전 버전(PixelBot·CharacterBot)의 키와 앱 연결을 가져오는 중이에요. macOS 키체인 창에서 허용을 눌러 주세요.' : '저장된 키와 앱 연결을 불러오지 못했어요. 키체인과 파일 권한을 확인해 주세요.'),
+      S.legacySecrets === 'failed' ? h('button', { class: 'btn soft', onclick: () => act('retryLegacySecrets').then((ok) => toast(ok ? '가져왔어요' : '가져오지 못했어요. 키체인과 파일 권한을 확인해 주세요')) }, '다시 시도') : null)) : null,
     h('div', { class: 'group' },
       ...S.secretNames.map((n) => h('div', { class: 'srow' }, icon('key', 16), h('code', { class: 'grow' }, n), h('span', { class: 'muted' }, '••••••'), h('button', { class: 'x', onclick: () => act('deleteSecret', n) }, '×'))),
-      h('div', { class: 'srow' }, name, value, h('button', { class: 'btn soft', onclick: () => name.value && act('setSecret', name.value.trim(), value.value).then(() => { name.value = ''; value.value = ''; }) }, '추가'))),
+      h('div', { class: 'srow' }, name, value, h('button', { class: 'btn soft', onclick: () => name.value && act('setSecret', name.value.trim(), value.value).then((ok) => { if (ok) { name.value = ''; value.value = ''; } }) }, '추가'))),
     h('div', { class: 'group-note' }, '키체인으로 암호화되고 대화·기록에는 ••••로 가려져요. Bot의 셸에서는 $이름, 앱 설정에서는 ${이름}으로 써요.'),
   ];
 }
