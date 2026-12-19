@@ -268,3 +268,63 @@ test('the Codex MCP refusal survives an abort and no late item becomes a success
   await setImmediate();
   assert.deepEqual(state.audit.map(a => a.outcome), ['refused', 'interrupted']);
 });
+
+function complete({ on }: CodexTurn, id: string, input: number, output: number) {
+  on({ type: 'thread.started', thread_id: id });
+  on({ type: 'turn.completed', usage: {
+    input_tokens: input, cached_input_tokens: Math.floor(input * 2 / 7), cache_write_input_tokens: 0,
+    output_tokens: output, reasoning_output_tokens: 0,
+  } });
+  return id;
+}
+
+test('Codex counts only the increment from the same thread, including cache once, across models and reloads', async (t) => {
+  const totals: [string, number, number][] = [['a', 42, 5], ['a', 84, 10], ['b', 42, 5]];
+  const ids: (string | null)[] = [];
+  const { actions, chat, state, bot } = await codexSetup(t, async turn => {
+    ids.push(turn.threadId);
+    return complete(turn, ...totals.shift()!);
+  });
+  for (const model of ['openai:test', 'openai:other', 'openai:test']) {
+    bot.model = model;
+    actions.send(chat.id, 'test');
+    await setImmediate();
+    chat.sessions = JSON.parse(JSON.stringify(chat.sessions));
+  }
+  assert.deepEqual(ids, [null, 'a', 'a']);
+  assert.deepEqual(state.usage, { turns: 3, costUsd: 0, inputTokens: 126, outputTokens: 15, bots: {
+    [bot.id]: {
+      'openai:test': { turns: 2, costUsd: 0, inputTokens: 84, outputTokens: 10 },
+      'openai:other': { turns: 1, costUsd: 0, inputTokens: 42, outputTokens: 5 },
+    },
+  } });
+});
+
+test('legacy Codex sessions establish a baseline, retain it through missing totals and handle counter resets', async (t) => {
+  const totals: [number, number][] = [[100, 60], [0, 0], [114, 63], [120, 2], [130, 5]];
+  const { actions, chat, state, bot } = await codexSetup(t, async turn => complete(turn, 'legacy', ...totals.shift()!));
+  chat.sessions[bot.id] = { id: 'legacy', cursor: 0, engine: 'codex' };
+  for (const expected of [[0, 0], [0, 0], [14, 3], [134, 5], [144, 8]]) {
+    actions.send(chat.id, 'test');
+    await setImmediate();
+    assert.deepEqual([state.usage.inputTokens, state.usage.outputTokens], expected);
+  }
+  assert.equal(state.usage.turns, 5);
+  bot.model = 'claude';
+  actions.send(chat.id, 'switch');
+  await setImmediate();
+  assert.deepEqual(chat.sessions[bot.id], { engine: 'claude', id: null, cursor: chat.messages.length });
+});
+
+test('a new thread with no usage yet counts the next total once even with duplicate completion events', async (t) => {
+  const { actions, state, chat } = await codexSetup(t, async turn => {
+    if (!turn.threadId) return complete(turn, 'a', 0, 0);
+    complete(turn, 'a', 42, 5);
+    return complete(turn, 'a', 42, 5);
+  });
+  actions.send(chat.id, 'first');
+  await setImmediate();
+  actions.send(chat.id, 'second');
+  await setImmediate();
+  assert.deepEqual([state.usage.turns, state.usage.inputTokens, state.usage.outputTokens], [2, 42, 5]);
+});

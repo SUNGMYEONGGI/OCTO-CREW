@@ -124,6 +124,7 @@ export interface Session {
   id: string | null;
   cursor: number;
   engine?: 'claude' | 'codex';
+  codexUsage?: Pick<Usage, 'inputTokens' | 'outputTokens'>; // last totals for this thread
 }
 
 export interface Task {

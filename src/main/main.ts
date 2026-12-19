@@ -24,12 +24,12 @@ import * as imagegen from './imagegen';
 import * as update from './update';
 import { pendingPrompt, mentionedIds } from './transcript';
 import os from 'node:os';
-import type { ThreadEvent, ThreadItem } from '@openai/codex-sdk';
+import type { ThreadEvent, ThreadItem, Usage as CodexUsage } from '@openai/codex-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { APP_TOOLS } from '../shared/types';
 import type {
   ActiveRun, Approval, Attachment, Bot, Broadcast, Conv, Effect, Initiator, LoginStatus, McpServer, Message, ModelInfo,
-  Provider, Routine, Rule, RunRecord, Section, Settings, Skill, State, Usage,
+  Provider, Routine, Rule, RunRecord, Section, Session, Settings, Skill, State, Usage,
 } from '../shared/types';
 import type { Call } from './gateway';
 import type { ClaudeUsage, GateResult } from './agent';
@@ -435,13 +435,13 @@ async function turnWithFallback(conv: Conv, bot: Bot, initiator: Initiator, sign
 // tag: fields stamped on every message of this turn ({ threadOf } or { viaBotId }).
 async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: AbortSignal, { tag, appIds }: TurnContext, modelOverride?: string): Promise<boolean> {
   conv.sessions ||= {};
-  const session = conv.sessions[bot.id] || { id: null, cursor: 0 };
-  const cursorBefore = session.cursor;
   // ChatGPT models run on Codex; switching engines starts a new session that
   // gets the whole chat so far.
   const model = modelOverride || bot.model || state.settings.model;
   const engine: 'codex' | 'claude' = model.startsWith('openai:') ? 'codex' : 'claude';
-  if ((session.engine || 'claude') !== engine) Object.assign(session, { id: null, cursor: 0, engine });
+  const existing = conv.sessions[bot.id];
+  const session: Session = existing && (existing.engine || 'claude') === engine ? existing : { id: null, cursor: 0, engine };
+  const cursorBefore = session.cursor;
   // The last message this prompt covers. Team members can answer at the same
   // time, so the cursor moves only past what this bot was actually shown.
   const seenId = conv.messages.at(-1)?.id;
@@ -698,14 +698,13 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         default: return null;
       }
     };
+    let totals: CodexUsage | undefined;
     const on = (ev: ThreadEvent) => {
       if (sender.signal.aborted) return;
       if (ev.type === 'turn.started') setPhase('thinking');
       if (ev.type === 'turn.failed') failure = ev.error.message;
       if (ev.type === 'error') failure = ev.message;
-      if (ev.type === 'turn.completed') {
-        countUsage(bot.id, model, 0, ev.usage.input_tokens + ev.usage.cached_input_tokens, ev.usage.output_tokens);
-      }
+      if (ev.type === 'turn.completed') totals = ev.usage;
       if (!('item' in ev)) return;
       const it = ev.item;
       if (it.type === 'agent_message') {
@@ -751,13 +750,25 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         },
       });
       permissions.signal.throwIfAborted();
-      session.id = await imagegen.runTurn({
+      const id = await imagegen.runTurn({
         home: codexHome(), threadId: session.id, prompt: text, images: files, cwd: ws, model: model.slice('openai:'.length),
         instructions: `${systemPrompt(bot, conv)}\n\n(이 실행 환경에서는 octocrew MCP 서버의 도구(ask_user, remember, message_bot 등)만 쓸 수 있고, 사용자 계정과 연동된 앱은 없습니다.)`,
         ...permissions, additionalDirectories: conv.kind === 'group' ? conv.botIds.filter((id) => id !== bot.id && findBot(id)).map((id) => workspace(id)) : [],
         denyRead: gateway.secretPaths(os.homedir(), dataDir()),
         appTools, on,
       });
+      // Codex 0.163 reports thread totals. Input already includes cache hits.
+      if (!session.id || session.id !== id) session.codexUsage = { inputTokens: 0, outputTokens: 0 };
+      session.id = id;
+      if (totals) {
+        const { input_tokens: inputTokens, output_tokens: outputTokens } = totals;
+        const previous = session.codexUsage;
+        // A legacy thread has no baseline. A missing usage event can produce 0/0.
+        if (inputTokens || outputTokens) session.codexUsage = { inputTokens, outputTokens };
+        if (!previous || (!inputTokens && !outputTokens)) countUsage(bot.id, model, 0, 0, 0);
+        else if (inputTokens < previous.inputTokens || outputTokens < previous.outputTokens) countUsage(bot.id, model, 0, inputTokens, outputTokens);
+        else countUsage(bot.id, model, 0, inputTokens - previous.inputTokens, outputTokens - previous.outputTokens);
+      }
     } finally {
       appTools?.close();
       for (const f of files) fs.rmSync(f, { force: true });
