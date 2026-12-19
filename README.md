@@ -143,7 +143,7 @@ The app picks up your Claude Code login on first launch. If it does not, open ì„
 
 - **Subscription first**: Claude Bots use the Claude Code OAuth login; ChatGPT Bots use the Codex login. API keys are optional, for those who want them, and are stored encrypted.
 - **A main Bot that orchestrates**: one Bot is â˜… main. Its system prompt lists the team with each role and tells it to delegate through `message_bot`, collect results, and report. Independent tasks are sent in parallel. The main Bot cannot be deleted until another takes its place.
-- **Bot-to-Bot delegation**: `message_bot` drops a message in the target Bot's DM and returns its answer. If the target is busy, the call waits up to 10 minutes rather than fail.
+- **Bot-to-Bot delegation**: `message_bot` drops a message in the target Bot's DM and returns its answer. If the target is busy, the call waits up to 10 minutes. Stopping the sender cancels its queued requests and stops the work it started in DMs and team chats. Other conversations keep running. Files and messages already delivered stay in the chat.
 - **Threads where Bots talk to each other**: mentions in a thread reach any Bot; without a mention the thread's participants answer. Replies hand off from Bot to Bot inside the thread.
 - **Who is doing what**: pulsing dots in the Bot's color while it works, an activity row naming every Bot at work, and a tasks panel with the last 30 runs.
 - **Memory you can edit.** You can save up to 500 facts per Bot, add up to 2,000 characters per fact and import up to 200 at a time. Bots can use `remember` and `forget`. Each prompt includes up to 12,000 characters of memory, starting with the latest edits. Older entries that exceed the limits stay on disk. You can shorten or delete them.
