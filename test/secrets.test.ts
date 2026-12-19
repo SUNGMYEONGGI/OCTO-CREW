@@ -10,6 +10,12 @@ import { SecretStorage } from '../src/main/secrets';
 const encode = (text: string) => Buffer.from('test:' + Buffer.from(text).toString('base64'));
 const blob = (data: object) => encode(JSON.stringify(data));
 
+function pixelBlob(data: object) {
+  const key = crypto.pbkdf2Sync('test-key', 'saltysalt', 1003, 16, 'sha1');
+  const cipher = crypto.createCipheriv('aes-128-cbc', key, Buffer.alloc(16, ' '));
+  return Buffer.concat([Buffer.from('v10'), cipher.update(JSON.stringify(data)), cipher.final()]);
+}
+
 async function fixture(t: TestContext, password = async (_name?: string): Promise<string | null> => null) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'octocrew-secrets-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -127,14 +133,40 @@ test('two unreadable files never overwrite each other', async (t) => {
   assert.equal(await fs.readFile(file + '.legacy', 'utf8'), 'v10other');
 });
 
+test('denying PixelBot once keeps keys and OAuth tokens for a single retry and restart (#91)', async (t) => {
+  const prompts: string[] = [];
+  const { store, file, safe } = await fixture(t, async (name) => {
+    prompts.push(name!);
+    if (prompts.length === 1) throw new Error('Deny');
+    return 'test-key';
+  });
+  const old = { DEMO: 'value', __provider_test: 'key', __oauth: { demo: { tokens: { access_token: 'test' } } } };
+  const data = pixelBlob(old);
+  await fs.writeFile(file, data);
+  await store.load();
+  assert.equal(await store.importLegacy(), false);
+  assert.deepEqual(prompts, ['PixelBot']);
+  assert.equal(store.legacyStatus, 'failed');
+  assert.deepEqual(store.read(), {});
+  assert.deepEqual(await fs.readFile(file + '.legacy'), data);
+  const retry = store.importLegacy();
+  assert.equal(store.importLegacy(), retry);
+  assert.equal(await retry, true);
+  assert.deepEqual(prompts, ['PixelBot', 'PixelBot']);
+  assert.equal(store.legacyStatus, null);
+  await assert.rejects(fs.stat(file + '.legacy'), { code: 'ENOENT' });
+  const restarted = new SecretStorage(file, safe, () => {}, async () => assert.fail('unexpected prompt'));
+  await restarted.load();
+  assert.equal(restarted.legacyStatus, null);
+  assert.deepEqual(restarted.read(), old);
+});
+
 test('legacy recovery does not block new writes and merges the latest keys per account', async (t) => {
   let allow!: (s: string) => void;
   const password = new Promise<string>((resolve) => { allow = resolve; });
   const { store, file } = await fixture(t, async () => password);
   const old = { A: 'old', B: 'carry', __oauth: { one: {}, two: {} }, __clients: { old: { client_id: 'old' } }, __webhooks: { first: 'token' } };
-  const key = crypto.pbkdf2Sync('test-key', 'saltysalt', 1003, 16, 'sha1');
-  const cipher = crypto.createCipheriv('aes-128-cbc', key, Buffer.alloc(16, ' '));
-  const legacy = Buffer.concat([Buffer.from('v10'), cipher.update(JSON.stringify(old)), cipher.final()]);
+  const legacy = pixelBlob(old);
   await fs.writeFile(file, legacy);
   await store.load();
   assert.equal(store.needsLegacyImport, true);

@@ -660,6 +660,34 @@ test('rename runs both migrations when upgrading from PixelBot 0.3 (#91)', (t) =
   assert.deepEqual(fs.readdirSync(projects), [`${key(ws)}-bot-a`]);
 });
 
+test('PixelBot sessions remain resumable when the new Claude project already has chats (#91)', (t) => {
+  const root = tempDir(t);
+  const from = path.join(root, 'PixelBot'), data = path.join(root, 'OCTO CREW');
+  const projects = path.join(root, 'projects'), ws = data + ' Workspaces';
+  const state = store.defaultState();
+  const bot = state.bots[0].id, id = crypto.randomUUID();
+  state.convs[0].sessions[bot] = { id, cursor: 2 };
+  const workspace = path.join(from, 'workspaces', bot);
+  fs.mkdirSync(workspace, { recursive: true });
+  store.save(path.join(from, 'state.json'), state);
+  const project = (cwd: string) => path.join(projects, cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+  const before = project(workspace), after = project(path.join(ws, bot));
+  for (const dir of [before, after]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(before, id + '.jsonl'), 'history');
+  fs.writeFileSync(path.join(before, 'shared.jsonl'), 'original');
+  fs.writeFileSync(path.join(after, 'shared.jsonl'), 'newer');
+  rename.moveDataDir(from, data, projects);
+  rename.moveWorkspaces(data, ws, projects);
+  const session = store.load(path.join(data, 'state.json')).convs[0].sessions[bot];
+  assert.deepEqual(session, { id, cursor: 2 });
+  assert.equal(fs.readFileSync(path.join(after, session.id + '.jsonl'), 'utf8'), 'history');
+  assert.equal(fs.readFileSync(path.join(after, 'shared.jsonl'), 'utf8'), 'newer');
+  assert.ok(fs.readdirSync(projects).some((name) => {
+    const file = path.join(projects, name, 'shared.jsonl');
+    return fs.existsSync(file) && fs.readFileSync(file, 'utf8') === 'original';
+  }));
+});
+
 test('rename distinguishes a missing Keychain item from cancellation and timeout', () => {
   assert.equal(rename.keychainResult(null, 'pw\n'), 'pw');
   assert.equal(rename.keychainResult(Object.assign(new Error('not found'), { code: 44 }), ''), null);

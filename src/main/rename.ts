@@ -15,6 +15,33 @@ export const LEGACY_NAMES = ['PixelBot', LEGACY_NAME];
 // non-alphanumeric character turned into "-">.
 const projectKey = (dir: string): string => dir.replace(/[^a-zA-Z0-9]/g, '-');
 
+// Keep collisions at the old path. Never merge through a symlink.
+function moveFolder(src: string, dest: string): void {
+  const to = fs.lstatSync(dest, { throwIfNoEntry: false });
+  if (!to) return fs.renameSync(src, dest);
+  const from = fs.lstatSync(src);
+  if (!from.isDirectory() || !to.isDirectory()) return;
+  // On case-insensitive volumes …-workspaces- and …-Workspaces- can be one folder.
+  if (from.dev === to.dev && from.ino === to.ino) return fs.renameSync(src, dest);
+  for (const entry of fs.readdirSync(src)) {
+    const target = path.join(dest, entry);
+    if (!fs.lstatSync(target, { throwIfNoEntry: false })) fs.renameSync(path.join(src, entry), target);
+  }
+  try { fs.rmdirSync(src); } catch {} // still holds a conflicting entry
+}
+
+function moveSessions(projects: string, from: string, to: string): void {
+  const oldKey = projectKey(from) + '-', newKey = projectKey(to) + '-';
+  let names: string[];
+  try { names = fs.readdirSync(projects); } catch { return; } // Claude is optional.
+  for (const name of names) {
+    if (!name.startsWith(oldKey)) continue;
+    try {
+      moveFolder(path.join(projects, name), path.join(projects, newKey + name.slice(oldKey.length)));
+    } catch { /* An inaccessible project must not block other Bots' sessions. */ }
+  }
+}
+
 const profileData = (name: string) => /^(state\.json|agents\.json|secrets\.bin)(\.|$)|^(workspaces|codex|icons)$/i.test(name);
 
 // Only update absolute paths, never quotations in chat, prompts or saved memories.
@@ -48,14 +75,7 @@ export function moveDataDir(from: string, to: string, claudeProjects = path.join
     if (backup) fs.renameSync(backup, to);
     throw err;
   }
-  const oldKey = `${projectKey(from)}-workspaces-`;
-  const newKey = `${projectKey(to)}-workspaces-`;
-  try {
-    for (const name of fs.readdirSync(claudeProjects)) {
-      const dest = path.join(claudeProjects, newKey + name.slice(oldKey.length));
-      if (name.startsWith(oldKey) && !fs.existsSync(dest)) fs.renameSync(path.join(claudeProjects, name), dest);
-    }
-  } catch {}
+  moveSessions(claudeProjects, path.join(from, 'workspaces'), path.join(to, 'workspaces'));
   return true;
 }
 
@@ -74,16 +94,7 @@ export function moveWorkspaces(dataDir: string, to: string, claudeProjects = pat
   }
   const saved = readProfile(dataDir);
   fs.mkdirSync(to, { recursive: true });
-  for (const name of names) {
-    const src = path.join(from, name), dest = path.join(to, name);
-    if (!fs.existsSync(dest)) fs.renameSync(src, dest);
-    else if (fs.statSync(src).isDirectory()) {
-      // An earlier run (or an older app) already made this Bot's new folder: merge,
-      // keeping what's there, and leave any clash in the old folder.
-      for (const entry of fs.readdirSync(src)) if (!fs.existsSync(path.join(dest, entry))) fs.renameSync(path.join(src, entry), path.join(dest, entry));
-      try { fs.rmdirSync(src); } catch {}
-    }
-  }
+  for (const name of names) moveFolder(path.join(from, name), path.join(to, name));
   // Include folders moved before an interrupted write. Leave the old root for retries.
   if (saved) {
     const text = movePaths(saved.text, from, to, (relative) => {
@@ -96,18 +107,7 @@ export function moveWorkspaces(dataDir: string, to: string, claudeProjects = pat
     if (text !== saved.text) writeStateFile(path.join(dataDir, saved.name), text);
   }
   try { fs.rmdirSync(from); } catch {} // left in place if anything couldn't move
-  const oldKey = `${projectKey(from)}-`;
-  const newKey = `${projectKey(to)}-`;
-  try {
-    for (const name of fs.readdirSync(claudeProjects)) {
-      if (!name.startsWith(oldKey)) continue;
-      const src = path.join(claudeProjects, name);
-      const dest = path.join(claudeProjects, newKey + name.slice(oldKey.length));
-      // The keys can differ only in case (…-workspaces- vs …-Workspaces-), which
-      // the default macOS volume sees as the same folder: rename it anyway.
-      if (!fs.existsSync(dest) || src.toLowerCase() === dest.toLowerCase()) fs.renameSync(src, dest);
-    }
-  } catch {}
+  moveSessions(claudeProjects, from, to);
   return true;
 }
 
