@@ -272,6 +272,9 @@ textarea.field { min-height: 120px; resize: vertical; line-height: 1.5; }
 .pick-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 12px; width: 100%; text-align: left; }
 .pick-row:hover { background: var(--soft); }
 .pick-row.sel { background: var(--hover); }
+.skill-detail { display: grid; gap: 6px; overflow-wrap: anywhere; min-width: 0; user-select: text; }
+.skill-detail + .skill-detail { border-top: 1px solid var(--stroke); padding-top: 16px; margin-top: 6px; }
+.skill-body { white-space: pre-wrap; padding: 12px; border: 1px solid var(--stroke); border-radius: 10px; line-height: 1.6; }
 .dialog.wide { width: min(780px, 92vw); }
 .gallery { display: grid; grid-template-columns: 260px 1fr; gap: 16px; min-height: 380px; }
 .gallery-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; max-height: 52vh; }

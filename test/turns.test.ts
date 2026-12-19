@@ -19,7 +19,7 @@ import type { Broadcast, Routine, State } from '../src/shared/types';
 // Exercise the main process before app.whenReady, with no login shell, account or keychain.
 const file = path.resolve(__dirname, '../src/main/main.ts');
 const local = createRequire(file);
-const source = fs.readFileSync(file, 'utf8') + '\nexport { actions, state, runtime, sync }';
+const source = fs.readFileSync(file, 'utf8') + '\nexport { actions, state, runtime, sync }; export function fakeWindow() { win = { isDestroyed: () => true } }';
 const load = compileFunction(transformSync(source, { loader: 'ts', format: 'cjs', target: 'node22' }).code,
   ['require', 'module', 'process', '__dirname'], { filename: file });
 
@@ -27,6 +27,7 @@ function setup(t: TestContext, sdk: {
   claude?: (turn: TurnOptions) => void | Promise<void>;
   codex?: (turn: CodexTurn) => Promise<string | null>;
   summarize?: typeof import('../src/main/agent').summarize;
+  dialog?: Partial<Pick<Electron.Dialog, 'showOpenDialog' | 'showMessageBox' | 'showSaveDialog'>>;
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-turn-'));
   const paths: Record<string, string> = { appData: dir };
@@ -38,7 +39,7 @@ function setup(t: TestContext, sdk: {
   };
   const calls: TurnOptions[] = [];
   const mocks: Record<string, unknown> = {
-    electron: { app, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail } },
+    electron: { app, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail, ...sdk.dialog } },
     'node:child_process': { execFileSync: () => '', execFile: assert.fail },
     './rename': { LEGACY_NAMES: [], moveWorkspaces() {}, recoverSessions() {} },
     './tools': { ...local('./tools'), openHttpTurn: async (ctx: ToolCtx) => ({ ctx, close() {} }) },
@@ -48,8 +49,9 @@ function setup(t: TestContext, sdk: {
       runTurn: async (o: TurnOptions) => { calls.push(o); await sdk.claude?.(o); },
     },
   };
-  const mod = {} as { exports: { actions: Actions; state: State; sync: StateSync; runtime: Pick<Broadcast['runtime'], 'active' | 'pending' | 'history'> } };
+  const mod = {} as { exports: { fakeWindow(): void; actions: Actions; state: State; sync: StateSync; runtime: Pick<Broadcast['runtime'], 'active' | 'pending' | 'history'> } };
   load((id: string) => mocks[id] ?? local(id), mod, { env: { HOME: dir }, platform: process.platform }, path.dirname(file));
+  if (sdk.dialog) mod.exports.fakeWindow();
   const { state, sync } = mod.exports;
   state.settings.notifications = false;
   t.after(() => { try { assert.ok(sync.flush()); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
@@ -502,4 +504,58 @@ test('revoking Codex network access clears progress and seals the audit before t
   await setImmediate();
   assert.equal(state.audit.length, 1);
   assert.deepEqual(active.plans, {});
+});
+
+test('a disabled plugin can be read in full from both confirmation dialogs without running it', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-skills-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const body = 'read this '.repeat(50) + '\n<end>';
+  fs.writeFileSync(path.join(dir, 'plugin.json'), '{"name":"Review kit"}');
+  fs.mkdirSync(path.join(dir, 'skills'));
+  fs.writeFileSync(path.join(dir, 'skills', 'review.md'), body);
+  let choice = '스킬 전문 보기';
+  const { actions, state } = setup(t, { dialog: {
+    showOpenDialog: async () => ({ canceled: false, filePaths: [dir] }),
+    showMessageBox: async (...args: unknown[]) => {
+      const options = args.at(-1) as Electron.MessageBoxOptions;
+      assert.equal(options.cancelId, 0);
+      assert.equal(options.defaultId, 0);
+      const response = options.buttons!.indexOf(choice);
+      assert.ok(response >= 0, choice);
+      return { response, checkboxChecked: false };
+    },
+  } });
+  const preview = await actions.installPlugin();
+  assert.equal(preview?.skills[0].body, body);
+  const [plugin] = state.plugins;
+  assert.equal(preview?.id, plugin.id);
+  assert.throws(() => actions.saveSkill({ ...state.skills[0], body: 'changed' }), /읽기 전용/);
+  assert.throws(() => actions.deleteSkill(state.skills[0].id), /읽기 전용/);
+  assert.equal(plugin.enabled, false);
+  assert.equal(state.skills[0].disabled, true);
+  const before = structuredClone(state);
+  assert.deepEqual(await actions.setPluginEnabled(plugin.id, true), preview);
+  assert.deepEqual(state, before);
+  choice = '취소';
+  await actions.setPluginEnabled(plugin.id, true);
+  assert.deepEqual(state, before);
+  choice = '추가';
+  await actions.setPluginEnabled(plugin.id, true);
+  assert.equal(state.skills[0].disabled, false);
+  await assert.rejects(actions.setPluginEnabled('user', false));
+});
+
+test('a disabled skill cannot be invoked or replayed from earlier messages', async (t) => {
+  const { state, actions, chat, calls } = setup(t);
+  const id = actions.saveSkill({ name: 'brief', description: '', body: 'PRIVATE INSTRUCTION' });
+  actions.send(chat.id, 'first', [], id);
+  await setImmediate();
+  assert.match(calls[0].prompt, /PRIVATE INSTRUCTION/);
+  state.skills[0].disabled = true;
+  assert.throws(() => actions.send(chat.id, 'stale', [], id), /스킬/);
+  actions.compactConv(chat.id);
+  actions.send(chat.id, 'next');
+  await setImmediate();
+  assert.match(calls[1].prompt, /first/);
+  assert.doesNotMatch(calls[1].prompt, /PRIVATE INSTRUCTION/);
 });

@@ -15,6 +15,8 @@ async function smoke() {
   const initial = store.defaultState();
   initial.settings.onboarded = true;
   initial.bots[0].name = 'Demo';
+  initial.plugins.push({ id: 'kit', name: 'Demo kit', description: '', path: '', version: '', enabled: false });
+  initial.skills.push({ id: 'preview', name: 'Review', description: '요약', body: 'abc '.repeat(120) + '\n<img src=x>끝', source: 'kit', disabled: true });
   store.save(file, initial);
 
   const win = new BrowserWindow({
@@ -43,6 +45,7 @@ async function smoke() {
     return true;
   });
   ipcMain.handle('act', (_event, name, id, patch, status) => {
+    if (name === 'hostInfo') return null;
     if (name === 'getUsage') return { available: false, chatgpt: null };
     if (name === 'setTaskStatus') {
       assert.deepEqual([id, patch, status], [state.convs[0].id, 0, 'done']);
@@ -84,6 +87,25 @@ async function smoke() {
 
   await win.loadFile(path.join(out, 'renderer/index.html'));
   await expectView('Demo');
+  async function clickButton(selector: string, label: string) {
+    const clicked = await page.executeJavaScript(`(() => {
+      const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find(b => b.innerText.trim() === ${JSON.stringify(label)});
+      button?.click();
+      return !!button;
+    })()`);
+    assert.ok(clicked, `Expected button ${label} in ${selector}`);
+  }
+  await page.executeJavaScript("document.querySelector('.user-chip').click()");
+  await clickButton('.popover button', '설정');
+  await clickButton('.settings nav button', '스킬');
+  await clickButton('.settings .srow button', '전문 보기');
+  assert.equal(await page.executeJavaScript("document.querySelector('.skill-body').textContent"), initial.skills[0].body);
+  assert.ok(await page.executeJavaScript(`(() => {
+    const el = document.querySelector('.skill-detail');
+    return el.innerText.includes('Demo kit') && el.innerText.includes('꺼짐') && !el.querySelector('img,textarea,input');
+  })()`));
+  await page.executeJavaScript("document.querySelector('.dialog-head button').click()");
+  assert.equal(state.skills[0].disabled, true);
   await page.executeJavaScript(`(() => {
     const input = document.querySelector('#panel .name-input');
     input.focus();

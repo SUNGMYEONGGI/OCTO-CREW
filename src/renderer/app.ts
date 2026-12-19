@@ -709,6 +709,7 @@ function renderGoal(c: Conv) {
 const input = () => $<HTMLTextAreaElement>('#chat textarea');
 
 function renderComposerState() {
+  if (ui.skillId && !S.skills.some((s) => s.id === ui.skillId && !s.disabled)) ui.skillId = null;
   const running = isRunning(ui.convId);
   const btn = $('#chat .composer .action');
   const idle = !input().value.trim() && !ui.attachments.length && !ui.skillId;

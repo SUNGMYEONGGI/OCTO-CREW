@@ -1186,25 +1186,36 @@ async function runRoutine(routine: Routine, conv: Conv, event: string | null = n
 
 // ---------- plugins ----------
 
-async function installPlugin(dir: string): Promise<void> {
+async function installPlugin(dir: string) {
   const plugin = plugins.readPlugin(dir);
   if (state.plugins.some((p) => p.name === plugin.name)) throw new Error(`"${plugin.name}" 플러그인이 이미 설치되어 있습니다`);
   const servers = serverList(plugin.mcpServers as Record<string, ServerInput>);
   // Declined: installed turned off, so the user can read it in 설정 first.
-  const run = await confirmRun(servers, skillList(plugin.skills), true);
+  let inspect = false;
+  const run = await confirmRun(servers, skillList(plugin.skills), true, () => { inspect = true; });
   validateNewServers(servers);
   const pluginId = store.id('plg');
   state.plugins.push({ id: pluginId, name: plugin.name, description: plugin.description, version: plugin.version, path: dir, enabled: run });
   for (const cfg of servers) addServer(cfg, pluginId, run);
   for (const skill of plugin.skills) addSkill(skill, pluginId).disabled = !run;
   syncMcp();
+  if (inspect) return { id: pluginId, name: plugin.name, skills: plugin.skills };
 }
 
-async function setPluginEnabled(pluginId: string, enabled: boolean): Promise<void> {
-  const plugin = state.plugins.find((p) => p.id === pluginId);
-  if (enabled && !(await confirmRun(state.mcpServers.filter((sv) => sv.source === pluginId && !sv.enabled), skillList(state.skills.filter((sk) => sk.source === pluginId && sk.disabled)), true))) return;
+async function setPluginEnabled(pluginId: string, enabled: boolean) {
+  const plugin = findIn(state.plugins, pluginId);
+  if (enabled) {
+    const servers = state.mcpServers.filter((sv) => sv.source === pluginId && !sv.enabled);
+    const skills = state.skills.filter((sk) => sk.source === pluginId && sk.disabled);
+    let inspect = false;
+    if (!await confirmRun(servers, skillList(skills), true, () => { inspect = true; })) {
+      if (inspect) return { id: pluginId, name: plugin.name, skills: skills.map(({ name, description, body }) => ({ name, description, body })) };
+      return;
+    }
+    if (!state.plugins.includes(plugin)) return;
+  }
   if (enabled) mcp.validateNames(state.mcpServers.filter((s) => s.source === pluginId), state.mcpServers.filter((s) => s.source !== pluginId));
-  if (plugin) plugin.enabled = enabled;
+  plugin.enabled = enabled;
   for (const s of state.mcpServers) if (s.source === pluginId) s.enabled = enabled;
   for (const s of state.skills) if (s.source === pluginId) s.disabled = !enabled;
   syncMcp();
@@ -1226,7 +1237,7 @@ const needsOk = (sv: Partial<McpServer>): boolean => Boolean(sv.command || (sv.u
 const skillList = (skills: { name?: string; description?: string; body?: string }[]): string => (skills.length
   ? `\n\n모든 Bot이 따르게 되는 스킬:\n${skills.map((x) => `• ${x.name}: ${x.description || ''}\n   ${String(x.body || '').replace(/\s+/g, ' ').slice(0, 200)}${String(x.body || '').length > 200 ? '…' : ''}`).join('\n')}`
   : '');
-async function confirmRun(servers: Partial<Pick<McpServer, 'name' | 'command' | 'args' | 'env' | 'url' | 'headers'>>[], extra = '', imported = false): Promise<boolean> {
+async function confirmRun(servers: Partial<Pick<McpServer, 'name' | 'command' | 'args' | 'env' | 'url' | 'headers'>>[], extra = '', imported = false, inspect?: () => void): Promise<boolean> {
   const local = servers.filter((sv) => sv.command);
   const remote = imported ? servers.filter((sv) => !sv.command && sv.url && secretRefs(sv).length) : [];
   if (!local.length && !remote.length && !extra) return true;
@@ -1242,11 +1253,12 @@ async function confirmRun(servers: Partial<Pick<McpServer, 'name' | 'command' | 
   }
   const { response } = await dialog.showMessageBox(mainWindow(), {
     // Cancel first, so Return and Escape both decline.
-    type: 'warning', buttons: ['취소', local.length ? '실행' : '추가'], defaultId: 0, cancelId: 0,
+    type: 'warning', buttons: ['취소', local.length ? '실행' : '추가', ...(extra && inspect ? ['스킬 전문 보기'] : [])], defaultId: 0, cancelId: 0,
     message: local.length ? (local.length > 1 ? `MCP 서버 ${local.length}개를 이 Mac에서 실행할까요?` : `"${local[0].name}" MCP 서버를 이 Mac에서 실행할까요?`)
       : remote.length ? '저장된 시크릿을 이 서버로 보내도 될까요?' : '이 스킬들을 추가할까요?',
     detail: `${lines.join('\n')}${extra}`.trim() + '\n\n믿을 수 있는 출처만 허용하세요. 취소하면 꺼진 상태로 추가돼요.',
   });
+  if (response === 2) inspect?.();
   return response === 1;
 }
 const RUN_FIELDS = ['command', 'args', 'env', 'url', 'headers'] as const;
@@ -1330,8 +1342,10 @@ const actions = {
   },
   send(convId: string, content: string, attachments: Attachment[] = [], skillId: string | null = null, extra: Partial<Message> = {}) {
     const conv = findConv(convId);
-    const skillOnly = skillId && state.skills.some(s => s.id === skillId && content === `/${s.name}`);
-    postUserMessage(conv, { content, attachments, skillId, ...extra }, skillOnly ? '' : content);
+    const skill = skillId && state.skills.find((s) => s.id === skillId && !s.disabled);
+    if (skillId && !skill) throw new Error('지금 사용할 수 없는 스킬이에요');
+    const skillOnly = skill && content === `/${skill.name}`;
+    postUserMessage(conv, { content, attachments, ...extra, skillId }, skillOnly ? '' : content);
   },
   stop(convId: string) {
     runtime.running.get(convId)?.abort();
@@ -1391,10 +1405,13 @@ const actions = {
   },
   saveSkill(skill: { id?: string; name: string; description: string; body: string }): string {
     if (!skill.id) return addSkill(skill).id;
-    Object.assign(findIn(state.skills, skill.id), { name: skill.name, description: skill.description, body: skill.body });
+    const stored = findIn(state.skills, skill.id);
+    if (stored.source !== 'user') throw new Error('읽기 전용 스킬이에요');
+    Object.assign(stored, { name: skill.name, description: skill.description, body: skill.body });
     return skill.id;
   },
   deleteSkill(id: string) {
+    if (findIn(state.skills, id).source !== 'user') throw new Error('읽기 전용 스킬이에요');
     state.skills = state.skills.filter((s) => s.id !== id);
     for (const bot of state.bots) bot.skillIds = bot.skillIds.filter((x) => x !== id);
   },
@@ -1713,7 +1730,7 @@ const actions = {
   },
   async installPlugin() {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow(), { properties: ['openDirectory'], title: '플러그인 폴더 선택' });
-    if (!canceled) await installPlugin(filePaths[0]);
+    if (!canceled) return installPlugin(filePaths[0]);
   },
   setPluginEnabled,
   removePlugin,

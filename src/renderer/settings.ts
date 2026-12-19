@@ -2,7 +2,7 @@
 import type { Actions } from '../main/main';
 import { APP_TOOLS, UNATTENDED } from '../shared/types';
 import type { Broadcast, Effect, Provider, Settings, Skill, Usage } from '../shared/types';
-import { h, fill, $, act, icon, editing, openModal, closeModal, userAvatar, toggle, avatar, popover, toast, modelName, modelOptions, outcomeLabel, type Child } from './ui';
+import { h, fill, $, act, icon, editing, openModal, closeModal, userAvatar, toggle, avatar, popover, toast, modelName, modelOptions, outcomeLabel, dialog, skillDetail, type Child } from './ui';
 import { LOGOS } from './logos';
 
 type Tab = 'general' | 'computer' | 'usage' | 'update' | 'skills' | 'routines' | 'activity';
@@ -12,14 +12,12 @@ type ProviderView = { id?: string; kind: Provider['kind'] | 'chatgpt'; name?: st
 type ModelItem = { value: string; label: string };
 type ModelGroup = { name: string; logo: Child; items: ModelItem[] };
 
-// Four tabs in the nav. Skills, routines and the activity log have no nav entry;
-// they open from the command palette, Bot 설정 and 지원.
 export const SETTINGS_TABS: [Tab, string, string, boolean?][] = [
   ['general', '일반', 'gear'],
   ['computer', '컴퓨터', 'monitor'],
   ['usage', '사용량 및 청구', 'chart'],
   ['update', '업데이트', 'update'],
-  ['skills', '스킬', 'sparkle', true],
+  ['skills', '스킬', 'sparkle'],
   ['routines', '루틴', 'clock', true],
   ['activity', '활동 기록', 'list', true],
 ];
@@ -65,6 +63,12 @@ function draw(force: boolean): void {
   if (!tab) return;
   fill(content, h('h2', {}, SETTINGS_TABS.find(([k]) => k === tab)?.[1]), ...VIEWS[tab]());
   if (!force) content.scrollTop = scroll;
+}
+
+function skillSource(s: Skill): string {
+  if (s.source === 'user') return '사용자';
+  if (s.source === 'template') return '템플릿';
+  return '플러그인 · ' + (S.plugins.find((p) => p.id === s.source)?.name || '알 수 없음');
 }
 
 const row = (label: string, control: Child, desc: string | null = null) => h('div', { class: 'srow' }, h('div', { class: 'grow' }, h('div', { class: 'label' }, label), desc ? h('div', { class: 'desc' }, desc) : null), control);
@@ -425,7 +429,10 @@ const VIEWS: Record<Tab, () => Child[]> = {
       h('div', { class: 'btns', style: 'margin:0 0 14px' }, h('button', { class: 'btn primary', onclick: () => { editingSkill = {}; draw(true); } }, '새 스킬 추가')),
       h('div', { class: 'group' }, S.skills.length ? S.skills.map((s) => h('div', { class: 'srow' },
         icon('sparkle', 17),
-        h('div', { class: 'grow' }, h('div', { class: 'label' }, s.name, s.source !== 'user' ? h('span', { class: 'badge', style: 'margin-left:6px' }, S.plugins.find((p) => p.id === s.source)?.name || '플러그인') : null), h('div', { class: 'desc' }, s.description)),
+        h('div', { class: 'grow' }, h('div', { class: 'label' }, s.name, h('span', { class: 'badge', style: 'margin-left:6px' }, skillSource(s), s.disabled ? ' · 꺼짐' : '')), h('div', { class: 'desc' }, s.description)),
+        h('button', { class: 'btn', onclick: () => openModal(dialog('스킬 전문',
+          skillDetail(s, skillSource(s) + (s.disabled ? ' · 꺼짐' : '')),
+          h('button', { class: 'btn', onclick: () => openSettings('skills') }, '스킬 목록'), 'wide')) }, '전문 보기'),
         s.source === 'user' ? h('button', { class: 'btn', onclick: () => { editingSkill = s; draw(true); } }, '편집') : null,
         s.source === 'user' ? h('button', { class: 'x', onclick: () => act('deleteSkill', s.id) }, '×') : null))
         : h('div', { class: 'srow muted' }, '아직 스킬이 없어요')),

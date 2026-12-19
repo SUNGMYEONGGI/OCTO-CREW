@@ -18,9 +18,9 @@ Superpowers의 executing-plans로 하나의 기능 브랜치에서 순서대로 
 
 ### Task 1: 스킬 전문과 출처
 
-- [ ] `test/turns.test.ts`와 `test/electron.ts`에서 꺼진 스킬의 전문 끝부분, 읽기 전용 표시 및 재전송 차단을 확인한다.
-- [ ] `src/main/main.ts`, `src/main/transcript.ts`와 렌더러의 `settings.ts`, `apps.ts`, `ui.ts`에서 설치·활성화 확인과 설정에 같은 일반 텍스트 뷰를 연결한다.
-- [ ] 공통 검사를 통과하고 #96을 커밋한다.
+- [x] `test/turns.test.ts`와 `test/electron.ts`에서 꺼진 스킬의 전문 끝부분, 읽기 전용 표시 및 재전송 차단을 확인한다.
+- [x] `src/main/main.ts`, `src/main/transcript.ts`와 렌더러의 `settings.ts`, `apps.ts`, `ui.ts`에서 설치·활성화 확인과 설정에 같은 일반 텍스트 뷰를 연결한다.
+- [x] 공통 검사를 통과하고 #96을 커밋한다.
 
 ### Task 2: 내 템플릿과 공유
 
