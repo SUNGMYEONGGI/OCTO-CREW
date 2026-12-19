@@ -44,6 +44,7 @@ export interface Bot {
   skillIds: string[];
   serverIds: string[];
   memories: Memory[];
+  fromTemplate?: boolean; // keep imported instructions out of the main Bot's team list
   drafts?: boolean; // false: outside-app writes skip the approval card
   fallbackModel?: string; // tried once when the model is out of quota, rate limited or gone
 }
@@ -98,6 +99,7 @@ export interface Message {
   voice?: { dataUrl: string; duration: number };
   voiceChat?: boolean;
   routineId?: string;
+  routineNotice?: boolean;
   event?: string;
   fromBotId?: string;
   brief?: boolean; // a maker Bot's hidden note that made this Bot say hello
@@ -123,6 +125,7 @@ export interface Message {
 export interface Session {
   id: string | null;
   cursor: number;
+  skillIds?: string[];
   engine?: 'claude' | 'codex';
   codexUsage?: Pick<Usage, 'inputTokens' | 'outputTokens'>; // last totals for this thread
 }
@@ -140,12 +143,12 @@ export interface Conv {
   messages: Message[];
   sessions: Record<string, Session>;
   updatedAt: number;
-  summary?: { upto: number; text: string; ts: number } | null;
+  summary?: { upto: number; text: string; ts: number; excludesSkills?: boolean } | null;
   sectionId?: string;
   pinned?: boolean;
   unread?: boolean;
   hidden?: boolean;
-  tasks?: { goal: string; items: Task[] } | null; // track_tasks: the chat's goal and its checklist
+  tasks?: { goal: string; items: Task[]; botId?: string } | null; // track_tasks: the chat's goal and its checklist
 }
 
 export interface Section {
@@ -159,8 +162,20 @@ export interface Skill {
   name: string;
   description: string;
   body: string;
-  source: string; // 'user' or a plugin id
+  source: string; // 'user', 'template' or a plugin id
+  ownerId?: string; // template instructions belong only to the Bot that imported them
   disabled?: boolean;
+}
+
+export interface SharedTemplate {
+  octocrewTemplate: 1;
+  name: string;
+  label: string;
+  color?: string;
+  shape?: number;
+  systemPrompt: string;
+  model: string;
+  skills: Pick<Skill, 'name' | 'description' | 'body'>[];
 }
 
 export interface OauthConfig {
@@ -193,9 +208,14 @@ export interface Plugin {
   enabled: boolean;
 }
 
-export type Schedule =
+export type TimeSchedule =
   | { type: 'interval'; minutes: number }
   | { type: 'daily'; time: string }
+  | { type: 'weekly'; days: number[]; time: string }
+  | { type: 'monthly'; day: number; time: string }
+  | { type: 'cron'; expression: string };
+
+export type Schedule = TimeSchedule
   | { type: 'webhook'; key: string }
   | { type: 'file'; path: string }
   | { type: 'github'; repo: string };
@@ -209,6 +229,7 @@ export interface Routine {
   enabled: boolean;
   createdAt: number;
   lastRun: number;
+  scheduleChangedAt?: number;
   failures: number;
   pending?: string[];
 }
@@ -261,6 +282,8 @@ export interface Settings {
   accent: string;
   spellcheck: boolean;
   notifications: boolean;
+  pauseRoutinesWhenIdle: boolean;
+  routineIdleHours: number;
   timezone: string;
   autoReview: boolean;
   reviewRules: ReviewRule[];
@@ -287,9 +310,11 @@ export interface State {
   convs: Conv[];
   sections: Section[];
   skills: Skill[];
+  templates: (SharedTemplate & { id: string })[];
   mcpServers: McpServer[];
   plugins: Plugin[];
   routines: Routine[];
+  routinePause: { id: string; notified: boolean } | null;
   rules: Rule[];
   audit: AuditEntry[];
   usage: Usage;
@@ -305,16 +330,28 @@ export interface Approval {
   args: Record<string, unknown>;
 }
 
+export interface Handoff {
+  botId: string;
+  convId: string;
+  state: 'waiting' | 'running' | 'done' | 'error' | 'stopped';
+}
+
+export interface BotStatus {
+  phase: 'thinking' | 'working';
+  subject?: string;
+  verb?: string;
+  subagents?: number; // sub-agents (Task calls) still working
+}
+
 export interface ActiveRun {
   botId: string;
-  phase: 'thinking' | 'working';
   queue: string[];
   delegates?: string[];
-  subagents?: number; // sub-agents (Task calls) still working
   plans?: Record<string, { done: number; total: number }>; // live Codex counts by Bot, separate from Conv.tasks
   threadOf?: string;
   viaBotId?: string;
-  status?: { subject: string; verb: string }; // set_status: "학회 정보 검색 중"
+  statuses: Record<string, BotStatus>;
+  handoffs?: Handoff[];
 }
 
 export interface RunRecord {
@@ -325,6 +362,7 @@ export interface RunRecord {
   end: number;
   ok: boolean;
   stopped: boolean;
+  handoffs?: Handoff[];
 }
 
 export interface LoginStatus {
@@ -349,7 +387,7 @@ export interface McpStatus {
 }
 
 export interface Broadcast extends State {
-  routineInfo: Record<string, { when: string; url: string | null; error: string | null }>;
+  routineInfo: Record<string, { when: string; nextRun: number | null; url: string | null; error: string | null }>;
   runtime: {
     pending: Approval[];
     running: string[];

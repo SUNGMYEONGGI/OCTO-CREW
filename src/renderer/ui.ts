@@ -1,6 +1,6 @@
 // DOM helpers, icons and bot avatars shared by every view.
 import type { Actions } from '../main/main';
-import type { AuditEntry, Bot, ModelInfo } from '../shared/types';
+import type { AuditEntry, Bot, ModelInfo, Skill } from '../shared/types';
 
 export const outcomeLabel: Record<AuditEntry['outcome'], string> = {
   ok: '완료', refused: '거부됨', error: '오류', interrupted: '응답 중단 · 결과 미확인', unknown: '결과 미확인',
@@ -281,6 +281,14 @@ export async function act<K extends keyof Actions>(name: K, ...args: Parameters<
     toast((err as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
     return undefined;
   }
+}
+
+// Always show the literal instructions, including markup that Markdown would hide.
+export function skillDetail(skill: Pick<Skill, 'name' | 'description' | 'body'>, source: string): HTMLElement {
+  return h('section', { class: 'skill-detail' },
+    h('strong', {}, skill.name), h('div', { class: 'muted small' }, source),
+    skill.description && h('div', {}, skill.description),
+    h('div', { class: 'skill-body' }, skill.body || '본문 없음'));
 }
 
 export function dialog(title: string, body: Child, foot?: Child, cls = ''): HTMLElement {

@@ -19,7 +19,7 @@ import type { Broadcast, Routine, State } from '../src/shared/types';
 // Exercise the main process before app.whenReady, with no login shell, account or keychain.
 const file = path.resolve(__dirname, '../src/main/main.ts');
 const local = createRequire(file);
-const source = fs.readFileSync(file, 'utf8') + '\nexport { actions, state, runtime, sync }';
+const source = fs.readFileSync(file, 'utf8') + '\nexport { actions, state, runtime, sync, tickRoutines, fireEvent, syncTriggers, secretStorage, snapshot }; export function startPower() { watchRoutineIdle() } export function fakeWindow() { win = { isDestroyed: () => true } }';
 const load = compileFunction(transformSync(source, { loader: 'ts', format: 'cjs', target: 'node22' }).code,
   ['require', 'module', 'process', '__dirname'], { filename: file });
 
@@ -27,6 +27,10 @@ function setup(t: TestContext, sdk: {
   claude?: (turn: TurnOptions) => void | Promise<void>;
   codex?: (turn: CodexTurn) => Promise<string | null>;
   summarize?: typeof import('../src/main/agent').summarize;
+  copy?: (text: string) => void;
+  powerMonitor?: EventEmitter;
+  register?: (routines: Routine[]) => void;
+  dialog?: Partial<Pick<Electron.Dialog, 'showOpenDialog' | 'showMessageBox' | 'showSaveDialog'>>;
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-turn-'));
   const paths: Record<string, string> = { appData: dir };
@@ -38,7 +42,8 @@ function setup(t: TestContext, sdk: {
   };
   const calls: TurnOptions[] = [];
   const mocks: Record<string, unknown> = {
-    electron: { app, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail } },
+    ...(sdk.register && { './triggers': { ...local('./triggers'), sync: sdk.register } }),
+    electron: { app, powerMonitor: sdk.powerMonitor, clipboard: { writeText: sdk.copy ?? assert.fail }, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail, ...sdk.dialog } },
     'node:child_process': { execFileSync: () => '', execFile: assert.fail },
     './rename': { LEGACY_NAMES: [], moveWorkspaces() {}, recoverSessions() {} },
     './tools': { ...local('./tools'), openHttpTurn: async (ctx: ToolCtx) => ({ ctx, close() {} }) },
@@ -48,8 +53,12 @@ function setup(t: TestContext, sdk: {
       runTurn: async (o: TurnOptions) => { calls.push(o); await sdk.claude?.(o); },
     },
   };
-  const mod = {} as { exports: { actions: Actions; state: State; sync: StateSync; runtime: Pick<Broadcast['runtime'], 'active' | 'pending' | 'history'> } };
+  const mod = {} as { exports: {
+    startPower(): void; tickRoutines(): void; fireEvent(r: Routine, event: string): void;
+    syncTriggers(): Promise<void>; secretStorage: import('../src/main/secrets').SecretStorage; snapshot(): Broadcast;
+    fakeWindow(): void; actions: Actions; state: State; sync: StateSync; runtime: Pick<Broadcast['runtime'], 'active' | 'pending' | 'history'> } };
   load((id: string) => mocks[id] ?? local(id), mod, { env: { HOME: dir }, platform: process.platform }, path.dirname(file));
+  if (sdk.dialog) mod.exports.fakeWindow();
   const { state, sync } = mod.exports;
   state.settings.notifications = false;
   t.after(() => { try { assert.ok(sync.flush()); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
@@ -379,6 +388,7 @@ test('parallel Codex teammates keep independent counts when one finishes first',
     const id = ctx.bot.id;
     if (id === bot.id) await ctx.messageTeam('Team', 'check');
     else {
+      if (id === 'one') turn.on({ type: 'item.started', item: { type: 'command_execution', id: 'cmd', command: 'check', aggregated_output: '', status: 'in_progress' } });
       plan(turn, 'item.started', [id === 'one', false]);
       await new Promise<void>(resolve => { finish[id] = resolve; });
     }
@@ -389,8 +399,12 @@ test('parallel Codex teammates keep independent counts when one finishes first',
   actions.send(chat.id, 'delegate');
   await setImmediate();
   assert.deepEqual(runtime.active.team.plans, { one: { done: 1, total: 2 }, two: { done: 0, total: 2 } });
+  assert.equal(runtime.active.team.statuses?.one?.phase, 'working');
+  assert.equal(runtime.active.team.statuses?.two?.phase, 'thinking');
   finish.one();
   await setImmediate();
+  assert.equal(runtime.active.team.statuses?.two?.phase, 'thinking');
+  assert.equal(runtime.active.team.statuses?.one, undefined);
   assert.deepEqual(runtime.active.team.plans, { two: { done: 0, total: 2 } });
   finish.two();
   await setImmediate();
@@ -502,4 +516,539 @@ test('revoking Codex network access clears progress and seals the audit before t
   await setImmediate();
   assert.equal(state.audit.length, 1);
   assert.deepEqual(active.plans, {});
+});
+
+test('a disabled plugin can be read in full from both confirmation dialogs without running it', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-skills-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const body = 'read this '.repeat(50) + '\n<end>';
+  fs.writeFileSync(path.join(dir, 'plugin.json'), '{"name":"Review kit"}');
+  fs.mkdirSync(path.join(dir, 'skills'));
+  fs.writeFileSync(path.join(dir, 'skills', 'review.md'), body);
+  let choice = '스킬 전문 보기';
+  const { actions, state } = setup(t, { dialog: {
+    showOpenDialog: async () => ({ canceled: false, filePaths: [dir] }),
+    showMessageBox: async (...args: unknown[]) => {
+      const options = args.at(-1) as Electron.MessageBoxOptions;
+      assert.equal(options.cancelId, 0);
+      assert.equal(options.defaultId, 0);
+      const response = options.buttons!.indexOf(choice);
+      assert.ok(response >= 0, choice);
+      return { response, checkboxChecked: false };
+    },
+  } });
+  const preview = await actions.installPlugin();
+  assert.equal(preview?.skills[0].body, body);
+  const [plugin] = state.plugins;
+  assert.equal(preview?.id, plugin.id);
+  assert.throws(() => actions.saveSkill({ ...state.skills[0], body: 'changed' }), /읽기 전용/);
+  assert.throws(() => actions.deleteSkill(state.skills[0].id), /읽기 전용/);
+  assert.equal(plugin.enabled, false);
+  assert.equal(state.skills[0].disabled, true);
+  const before = structuredClone(state);
+  assert.deepEqual(await actions.setPluginEnabled(plugin.id, true), preview);
+  assert.deepEqual(state, before);
+  choice = '취소';
+  await actions.setPluginEnabled(plugin.id, true);
+  assert.deepEqual(state, before);
+  choice = '추가';
+  await actions.setPluginEnabled(plugin.id, true);
+  assert.equal(state.skills[0].disabled, false);
+  await assert.rejects(actions.setPluginEnabled('user', false));
+});
+
+test('a disabled skill cannot be invoked or replayed from earlier messages', async (t) => {
+  const { state, actions, chat, calls } = setup(t);
+  const id = actions.saveSkill({ name: 'brief', description: '', body: 'PRIVATE INSTRUCTION' });
+  actions.send(chat.id, 'first', [], id);
+  await setImmediate();
+  assert.match(calls[0].prompt, /PRIVATE INSTRUCTION/);
+  state.skills[0].disabled = true;
+  assert.throws(() => actions.send(chat.id, 'stale', [], id), /스킬/);
+  actions.compactConv(chat.id);
+  actions.send(chat.id, 'next');
+  await setImmediate();
+  assert.match(calls[1].prompt, /first/);
+  assert.doesNotMatch(calls[1].prompt, /PRIVATE INSTRUCTION/);
+});
+
+test('template preview and sharing keep complete instructions but no grants, chat, disabled skills or account data', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-share-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'old.characterbot.json');
+  let copied = '';
+  const { actions, state, bot, quit, sync } = setup(t, { copy: s => { copied = s; }, dialog: {
+    showOpenDialog: async () => ({ canceled: false, filePaths: [file] }),
+    showSaveDialog: async () => ({ canceled: false, filePath: file }),
+  } });
+  bot.systemPrompt = '한글'.repeat(1600) + 'END';
+  bot.memories.push({ id: 's', text: 'private', ts: 1 });
+  bot.serverIds.push('private');
+  bot.image = 'private';
+  actions.saveSkill({ name: 'note', description: 'd', body: 'full'.repeat(200) + '<script>raw</script>' });
+  actions.saveSkill({ name: 'off', description: 'private', body: 'private' });
+  state.skills[1].disabled = true;
+  const tpl = actions.botTemplate(bot.id);
+  assert.equal(tpl.skills.length, 1);
+  assert.equal(tpl.systemPrompt, bot.systemPrompt);
+  assert.equal(tpl.skills[0].body, state.skills[0].body);
+  assert.doesNotMatch(JSON.stringify(tpl), /private|memories|skillIds|serverIds|disabled|source|messages/);
+  const before = structuredClone(state);
+  await actions.shareTemplate(tpl, 'copy');
+  assert.deepEqual(JSON.parse(copied), tpl);
+  await actions.shareTemplate(tpl, 'file');
+  assert.deepEqual(await actions.previewTemplate(), tpl);
+  const { octocrewTemplate, ...rest } = tpl;
+  fs.writeFileSync(file, JSON.stringify({ ...rest, characterbotTemplate: octocrewTemplate, serverIds: ['x'], memories: [{}] }));
+  assert.deepEqual(await actions.previewTemplate(), tpl);
+  assert.deepEqual(await actions.previewTemplate(copied), tpl);
+  assert.deepEqual(state, before);
+  const saved = actions.saveTemplate(tpl);
+  bot.systemPrompt = 'edited';
+  assert.equal(state.templates[0].systemPrompt, tpl.systemPrompt);
+  assert.equal(state.templates[0].id, saved);
+  assert.equal(actions.saveTemplate(tpl), saved);
+  sync.change(); // Direct action tests bypass the IPC handler's save notification.
+  assert.equal(quit().templates.length, 1);
+  actions.deleteTemplate(saved);
+  assert.deepEqual(state.templates, []);
+  assert.equal(state.bots[0].systemPrompt, 'edited');
+});
+
+test('import only grants the reviewed skills to that Bot, even on a local name collision and group replay', async t => {
+  const { actions, bot, state, calls } = setup(t);
+  const localId = actions.saveSkill({ name: 'same', description: '', body: 'local' });
+  state.mcpServers.push({ id: 'app', name: 'APP', source: 'user', enabled: true });
+  const tpl = await actions.previewTemplate(JSON.stringify({
+    octocrewTemplate: 1, name: 'New', color: '#f6ac80', shape: 2, serverIds: ['app'], drafts: false, model: '',
+    systemPrompt: 'review', skills: [{ name: 'same', body: 'shared', source: 'user', id: localId }],
+  }));
+  assert.ok(tpl);
+  const chatId = actions.createTemplateBot(tpl);
+  const added = state.bots.at(-1)!;
+  assert.equal(added.shape, 2);
+  assert.equal(added.drafts, undefined);
+  assert.deepEqual(added.serverIds, []);
+  assert.equal(added.skillIds.length, 1);
+  const [importId] = added.skillIds;
+  assert.notEqual(importId, localId);
+  assert.equal(state.skills.find(s => s.id === importId)?.body, 'shared');
+  assert.equal(state.skills.find(s => s.id === importId)?.source, 'template');
+  assert.equal(state.convs.find(c => c.id === chatId)?.messages.length, 0);
+  assert.deepEqual(bot.skillIds, [localId]);
+  actions.createBot('Other');
+  assert.deepEqual(state.bots.at(-1)?.skillIds, [localId]);
+  const group = actions.createGroup('pair', [bot.id, added.id]);
+  actions.send(group, 'hello', [], importId);
+  await setImmediate();
+  assert.equal(calls.length, 2);
+  assert.doesNotMatch(calls[0].prompt, /shared/);
+  assert.match(calls[1].prompt, /shared/);
+  await actions.deleteBot(added.id);
+  assert.deepEqual(state.skills.map(s => s.id), [localId]);
+});
+
+test('reject malformed or excessive template input before changing state', async t => {
+  const { actions, state, bot } = setup(t);
+  const tpl = actions.botTemplate(bot.id);
+  const before = structuredClone(state);
+  for (const raw of ['{}', '{', 'null', 'x'.repeat(2 * 1024 * 1024 + 1)]) await assert.rejects(actions.previewTemplate(raw), /템플릿/);
+  assert.throws(() => actions.createTemplateBot({ ...tpl, name: 'Reviewer\nSecond line' }), /템플릿/);
+  for (const skills of [[{name: 'x'}, { name: '  '}], [{name: 'x'}, {name:'x'}], [{name: 'x', body: {}}]]) {
+    await assert.rejects(actions.previewTemplate(JSON.stringify({ ...tpl, skills })), /템플릿/);
+    assert.throws(() => actions.createTemplateBot({ ...tpl, skills } as typeof tpl), /템플릿/);
+  }
+  assert.deepEqual(state, before);
+});
+
+for (const team of [false, true]) test((team ? 'team' : 'parallel DMs') + ' track waiting, per-Bot work, failure and completion separately', async t => {
+  const names = ['Drop', 'Fold', 'Gem', 'Scout'];
+  const release = new Map<string, () => void>();
+  const { actions, state, runtime, bot, chat } = await codexSetup(t, async turn => {
+    const { ctx } = turn.appTools as AppTools & { ctx: ToolCtx };
+    if (ctx.bot === bot) {
+      if (team) await ctx.messageTeam('team', 'work', [...names, 'Drop']);
+      else await ctx.messageBots([...names, '@drop'], 'work');
+    } else {
+      ctx.setStatus(ctx.bot.name + ' 자료', '검토 중');
+      if (ctx.bot.name === 'Drop') ctx.setTasks('검토', [{ text: '읽기', status: 'done' }]);
+      await new Promise<void>(resolve => release.set(ctx.bot.name, resolve));
+      if (ctx.bot.name === 'Gem') throw new Error('test task error');
+    }
+    return 'thread-' + ctx.bot.id;
+  });
+  const dms = names.map(n => actions.createBot(n, { model: bot.model }));
+  const ids = state.bots.slice(1).map(b => b.id);
+  const group = actions.createGroup('team', [bot.id, ...ids]);
+  actions.send(chat.id, 'delegate');
+  await setImmediate();
+  const rows = runtime.active[chat.id].handoffs!;
+  assert.deepEqual(rows?.map(h => h.botId), ids);
+  assert.deepEqual(rows.map(h => h.state), ['running', 'running', 'running', 'waiting']);
+  const target = team ? group : dms[1];
+  assert.equal(runtime.active[target].statuses?.[ids[1]]?.subject, 'Fold 자료');
+  assert.equal(state.convs.find(c => c.id === rows[0].convId)?.tasks?.botId, ids[0]);
+  release.get('Drop')!();
+  await setImmediate();
+  assert.deepEqual(rows.map(h => h.state), ['done', 'running', 'running', 'running']);
+  assert.equal(runtime.active[target].statuses?.[ids[1]]?.subject, 'Fold 자료');
+  assert.equal(runtime.active[target].statuses?.[ids[0]], undefined);
+  release.get('Gem')!();
+  await setImmediate();
+  assert.equal(rows[2].state, 'error');
+  release.get('Fold')!();
+  release.get('Scout')!();
+  await setImmediate();
+  assert.deepEqual(runtime.active, {});
+  assert.deepEqual(runtime.history[0].handoffs?.map(h => h.state), ['done', 'done', 'error', 'done']);
+  assert.doesNotMatch(JSON.stringify(state), /"handoffs"|"statuses"/);
+});
+
+test('stopping a parent waiting on a busy chat does not take credit for the unrelated work', async t => {
+  let finish!: () => void;
+  const { actions, runtime, bot, chat } = await codexSetup(t, async turn => {
+    const { ctx } = turn.appTools as AppTools & { ctx: ToolCtx };
+    if (ctx.bot === bot) await ctx.messageBot('Busy', 'new job');
+    else await new Promise<void>(resolve => { ctx.setStatus('original', 'working'); finish = resolve; });
+    return 'thread';
+  });
+  const dm = actions.createBot('Busy', { model: bot.model });
+  actions.send(dm, 'first');
+  await setImmediate();
+  actions.send(chat.id, 'second');
+  await setImmediate();
+  const row = runtime.active[chat.id].handoffs?.[0];
+  const waiting = row?.state;
+  actions.stop(chat.id);
+  await setImmediate();
+  assert.equal(waiting, 'waiting');
+  assert.equal(runtime.history[0].handoffs?.[0].state, 'stopped');
+  assert.equal(runtime.active[dm].statuses?.[row!.botId].subject, 'original');
+  finish();
+  await setImmediate();
+  assert.equal(runtime.history[0].ok, true);
+});
+
+test('legacy numeric shapes still share the matching crew silhouette', t => {
+  const { actions, bot } = setup(t);
+  bot.shape = 13;
+  assert.equal(actions.botTemplate(bot.id).shape, 1);
+});
+
+test('time editor validates membership and preserves history, disabled routines and event keys', async t => {
+  const { actions, state, bot, chat, sync, quit } = setup(t);
+  const input = { prompt: '  report  ', weekdays: '10:00' };
+  const save = (args = input, id?: string) => actions.saveTimeRoutine(chat.id, bot.id, args, id);
+  assert.throws(() => actions.saveTimeRoutine(chat.id, 'outside', input));
+  assert.throws(() => save({ ...input, prompt: '   ' }));
+  assert.throws(() => save({ ...input, weekdays: '25:00' }));
+  const hook = { prompt: 'hook', webhook: true };
+  assert.throws(() => actions.saveTimeRoutine(chat.id, bot.id, hook));
+  assert.equal(state.routines.length, 0);
+  const id = save();
+  const r = state.routines[0];
+  assert.equal(r.id, id);
+  assert.equal(r.prompt, 'report');
+  Object.assign(r, { enabled: false, createdAt: 1, lastRun: 2, failures: 5 });
+  save({ ...input, prompt: 'rename' }, id);
+  assert.equal(r.scheduleChangedAt, undefined);
+  const before = structuredClone(r);
+  assert.throws(() => save({ ...input, weekdays: 'oops' }, id));
+  assert.deepEqual(r, before);
+  save({ ...input, weekdays: '14:00' }, id);
+  assert.ok(r.scheduleChangedAt! > r.lastRun);
+  assert.deepEqual([r.enabled, r.createdAt, r.lastRun, r.failures], [false, 1, 2, 5]);
+  const event: Routine = { ...r, id: 'hook', schedule: { type: 'webhook', key: 'keep' } };
+  state.routines.push(event);
+  assert.throws(() => save(input, event.id));
+  assert.deepEqual(event.schedule, { type: 'webhook', key: 'keep' });
+  sync.change();
+  assert.deepEqual(quit().routines, state.routines);
+});
+
+test('invalid template schedules and the active-routine cap cannot leave a partial assistant', async t => {
+  const { actions, state, bot, chat } = setup(t);
+  const initial = [state.bots.length, state.convs.length];
+  const input = { prompt: 'check', every_minutes: 30 };
+  await assert.rejects(async () => actions.createAssistant('bad', {}, [input, { ...input, every_minutes: 1 }]));
+  assert.equal(state.routines.length, 0);
+  for (let i = 0; i < 19; i++) actions.saveTimeRoutine(chat.id, bot.id, input);
+  await assert.rejects(async () => actions.createAssistant('excess', {}, [input, input]));
+  assert.deepEqual([state.bots.length, state.convs.length], initial);
+  assert.equal(state.routines.length, 19);
+  actions.saveTimeRoutine(chat.id, bot.id, input);
+  assert.throws(() => actions.saveTimeRoutine(chat.id, bot.id, input));
+});
+
+function idleSetup(t: TestContext, claude?: (turn: TurnOptions) => Promise<void>) {
+  let idle = 0;
+  const power = Object.assign(new EventEmitter(), {
+    getSystemIdleTime: t.mock.fn(() => idle),
+    getSystemIdleState: () => idle < 60 ? 'active' : 'idle',
+  });
+  const registrations: string[][] = [];
+  const env = setup(t, { claude, powerMonitor: power, register: list => registrations.push(list.map(r => r.id)) });
+  const { state, chat, bot, secretStorage } = env;
+  const timer: Routine = { id: 'timer', convId: chat.id, botId: bot.id, prompt: 'check', schedule: { type: 'interval', minutes: 30 },
+    enabled: true, createdAt: Date.now(), lastRun: 0, failures: 2 };
+  const hook: Routine = { ...timer, id: 'hook', schedule: { type: 'webhook', key: 'test' } };
+  const off = { ...timer, id: 'off', enabled: false };
+  state.routines.push(timer, hook, off);
+  const keys = t.mock.method(secretStorage, 'syncWebhooks', async () => {});
+  return { ...env, timer, hook, off, keys, power, registrations, setIdle: (seconds: number) => { idle = seconds; } };
+}
+
+test('idle pause is opt-in, respects the exact threshold and requires a single explicit resume after restart', async t => {
+  const { state, chat, actions, calls, tickRoutines, setIdle, power, timer, hook, off, sync, quit, snapshot, registrations, keys, fireEvent } = idleSetup(t);
+  assert.equal(state.settings.routineIdleHours, 24);
+  assert.equal(state.settings.pauseRoutinesWhenIdle, false);
+  setIdle(48 * 3600);
+  tickRoutines();
+  await setImmediate();
+  assert.equal(power.getSystemIdleTime.mock.callCount(), 0);
+  assert.equal(state.routinePause, null);
+  for (const routineIdleHours of [0, -1, 1.1, Infinity, NaN]) await assert.rejects(actions.updateSettings({ routineIdleHours }));
+  assert.equal(state.settings.routineIdleHours, 24);
+  setIdle(3599);
+  await actions.updateSettings({ pauseRoutinesWhenIdle: true, routineIdleHours: 1 });
+  tickRoutines();
+  assert.equal(state.routinePause, null);
+  off.schedule = { type: 'file', path: 'test' };
+  const disabled = structuredClone(off);
+  off.pending = ['event queued just before automatic disable'];
+  timer.createdAt = 1;
+  hook.pending = ['stale'];
+  setIdle(3600);
+  fireEvent(hook, 'arrived at the threshold');
+  tickRoutines();
+  await setImmediate();
+  assert.deepEqual(registrations.at(-1), []);
+  assert.equal(snapshot().routineInfo.timer.nextRun, null);
+  assert.equal(calls.length, 0);
+  assert.equal(timer.lastRun, 0);
+  assert.ok(timer.enabled && hook.enabled);
+  assert.equal(chat.messages.length, 0);
+  assert.ok(!hook.pending?.length);
+  assert.deepEqual(off, disabled);
+  sync.change();
+  const paused = quit();
+  assert.ok(paused.routinePause);
+  const next = idleSetup(t);
+  Object.assign(next.state, paused);
+  next.startPower();
+  next.tickRoutines();
+  next.tickRoutines();
+  const main = next.state.convs[0];
+  assert.equal(main.messages.length, 1);
+  assert.equal(main.messages[0].botId, next.state.bots[0].id);
+  assert.match(main.messages[0].content, /루틴/);
+  assert.equal(main.messages[0].id, next.state.routinePause?.id);
+  assert.ok(next.state.routinePause?.notified);
+  assert.equal(next.calls.length, 0);
+  next.fireEvent(next.state.routines[1], 'while waiting');
+  await next.actions.updateSettings({ pauseRoutinesWhenIdle: false });
+  next.tickRoutines();
+  assert.ok(next.state.routinePause);
+  const afterNotice = next.quit();
+  const again = idleSetup(t);
+  Object.assign(again.state, afterNotice);
+  again.startPower();
+  again.tickRoutines();
+  assert.equal(again.state.convs[0].messages.length, 1);
+  const id = main.messages[0].id;
+  await again.actions.resumeRoutines('old');
+  assert.ok(again.state.routinePause);
+  await again.actions.resumeRoutines(id);
+  again.tickRoutines();
+  await setImmediate();
+  assert.equal(again.state.routinePause, null);
+  assert.equal(again.calls.length, 0);
+  assert.ok(again.snapshot().routineInfo.timer.nextRun! > Date.now());
+  assert.equal(again.state.routines[0].failures, 2);
+  assert.deepEqual(again.state.routines[2], disabled);
+  assert.ok([...keys.mock.calls, ...again.keys.mock.calls].every(c => JSON.stringify(c.arguments[0]) === '["hook"]'));
+  assert.ok(again.registrations.at(-1)?.includes('hook'));
+  again.fireEvent(again.state.routines[1], 'fresh');
+  await setImmediate();
+  assert.equal(again.calls.length, 1);
+  assert.equal(again.state.convs[0].messages.at(-1)?.event, 'fresh');
+});
+
+test('a long sleep or lock prevents catch-up even when the idle counter resets on return', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  for (const [away, back] of [['suspend', 'resume'], ['lock-screen', 'unlock-screen']]) {
+    const { actions, calls, state, setIdle, power, startPower, tickRoutines, chat } = idleSetup(t);
+    const dm = actions.createBot('Main');
+    actions.setMainBot(state.convs.at(-1)!.botIds[0]);
+    await actions.updateSettings({ pauseRoutinesWhenIdle: true, routineIdleHours: 1 });
+    startPower();
+    setIdle(15 * 60);
+    power.emit(away);
+    t.mock.timers.tick(45 * 60_000);
+    setIdle(0);
+    power.emit(back);
+    tickRoutines();
+    await setImmediate();
+    assert.equal(calls.length, 0);
+    assert.ok(state.routinePause?.notified);
+    assert.equal(chat.messages.length, 0);
+    assert.equal(state.convs.find(c => c.id === dm)!.messages.length, 1);
+  }
+});
+
+test('an in-flight trigger refresh cannot reactivate paused hooks and manual work stays available', async t => {
+  const { actions, state, setIdle, keys, syncTriggers, tickRoutines, registrations, calls, timer } = idleSetup(t);
+  await actions.updateSettings({ pauseRoutinesWhenIdle: true });
+  let release!: () => void;
+  keys.mock.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+  const pending = syncTriggers();
+  setIdle(86400);
+  tickRoutines();
+  release();
+  await pending;
+  assert.deepEqual(registrations.at(-1), []);
+  actions.runRoutineNow(timer.id);
+  await setImmediate();
+  assert.equal(calls.length, 1);
+  assert.ok(state.routinePause);
+});
+
+test('an active quiet check finishes before the return notice, which stays out of model replay', async t => {
+  let finish!: () => void;
+  const { actions, state, setIdle, tickRoutines, chat, calls, timer } = idleSetup(t, async ({ onMessage }) => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    onMessage({ type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: '[조용히]' }] } } as SDKMessage);
+  });
+  await actions.updateSettings({ pauseRoutinesWhenIdle: true });
+  actions.runRoutineNow(timer.id);
+  await setImmediate();
+  setIdle(86400);
+  tickRoutines();
+  setIdle(0);
+  tickRoutines();
+  assert.equal(state.routinePause?.notified, false);
+  assert.equal(calls[0].signal.aborted, false);
+  finish();
+  await setImmediate();
+  tickRoutines();
+  assert.equal(calls.length, 1);
+  assert.equal(chat.messages.length, 1);
+  assert.equal(chat.messages[0].routineNotice, true);
+  const { pendingPrompt } = await import('../src/main/transcript');
+  assert.equal(pendingPrompt(chat, null, { bots: state.bots, userName: 'test' }).text, '');
+});
+
+test('the main Bot sees shared teammate names and short labels, never their private instructions', async t => {
+  const { actions, calls, chat, state } = setup(t);
+  const make = (name: string, label = '') => actions.createTemplateBot({
+    octocrewTemplate: 1, name, label, skills: [], model: '', systemPrompt: 'PRIVATE TEMPLATE INSTRUCTIONS',
+  });
+  const dm = make('Researcher');
+  make('Reviewer', 'Review papers\nPRIVATE LABEL LINE');
+  actions.createBot('Local', { systemPrompt: 'Existing local role\nprivate' });
+  actions.send(chat.id, 'team');
+  await setImmediate();
+  assert.match(calls[0].systemPrompt, /Researcher/);
+  assert.match(calls[0].systemPrompt, /Reviewer: Review papers/);
+  assert.match(calls[0].systemPrompt, /Local: Existing local role/);
+  assert.doesNotMatch(calls[0].systemPrompt, /PRIVATE/);
+  actions.send(dm, 'start');
+  await setImmediate();
+  assert.match(calls[1].systemPrompt, /PRIVATE TEMPLATE INSTRUCTIONS/);
+  assert.equal(state.bots.length, 4);
+});
+
+test('stopping the recipient team marks even the queued fourth handoff as stopped', async t => {
+  const started: string[] = [];
+  const { actions, state, runtime, bot, chat } = await codexSetup(t, async turn => {
+    const { ctx } = turn.appTools as AppTools & { ctx: ToolCtx };
+    if (ctx.bot === bot) await ctx.messageTeam('reviewers', 'check');
+    else {
+      started.push(ctx.bot.name);
+      await new Promise<void>(done => turn.signal.addEventListener('abort', () => done(), { once: true }));
+    }
+    return 'thread-' + ctx.bot.id;
+  });
+  for (const name of ['Drop', 'Gem', 'Fold', 'Scout']) actions.createBot(name, { model: bot.model });
+  const team = actions.createGroup('reviewers', state.bots.map(b => b.id));
+  actions.send(chat.id, 'delegate');
+  await setImmediate();
+  const rows = runtime.active[chat.id].handoffs!;
+  assert.deepEqual(rows.map(r => r.state), ['running', 'running', 'running', 'waiting']);
+  actions.stop(team);
+  await setImmediate();
+  assert.deepEqual(started, ['Drop', 'Gem', 'Fold']);
+  assert.deepEqual(rows.map(r => r.state), Array(4).fill('stopped'));
+  assert.deepEqual(runtime.active, {});
+});
+
+test('a legacy shared summary containing a skill is rebuilt without the old body or summary', async t => {
+  const inputs: (string | undefined)[] = [];
+  const { actions, state, chat, calls, bot } = setup(t, { summarize: async ({ text, previous }) => {
+    inputs.push(previous, text);
+    return 'clean summary';
+  } });
+  const id = actions.saveSkill({ name: 'old', description: '', body: 'OLD SKILL BODY' });
+  state.skills[0].disabled = true;
+  chat.messages.push({ id: 'first', ts: 1, role: 'user', skillId: id, content: 'old request ' + 'a'.repeat(42000) });
+  for (let i = 1; i < 42; i++) chat.messages.push({ id: String(i), ts: i, role: 'assistant', botId: bot.id, content: 'reply ' + i });
+  chat.summary = { upto: 22, ts: 1, text: 'OLD SKILL BODY' };
+  actions.send(chat.id, 'continue');
+  await setImmediate();
+  assert.match(calls[0].prompt, /clean summary/);
+  assert.doesNotMatch(calls[0].prompt, /OLD SKILL BODY/);
+  assert.equal(inputs[0], undefined);
+  assert.match(inputs[1]!, /old request/);
+  assert.doesNotMatch(inputs[1]!, /OLD SKILL BODY/);
+  actions.compactConv(chat.id);
+  actions.send(chat.id, 'continue 2');
+  await setImmediate();
+  assert.equal(inputs.length, 2);
+});
+
+test('revoking a skill avoids resuming a model session that could still hold its instructions', async t => {
+  const { actions, chat, state, calls, bot } = setup(t, { claude: ({ onMessage }) => {
+    onMessage({ type: 'system', subtype: 'init', session_id: 'session' } as SDKMessage);
+  } });
+  const id = actions.saveSkill({ name: 'brief', description: '', body: 'PRIVATE BRIEF' });
+  actions.send(chat.id, 'first', [], id);
+  await setImmediate();
+  state.skills[0].disabled = true;
+  actions.send(chat.id, 'new');
+  await setImmediate();
+  assert.equal(calls[1].sessionId, null);
+  assert.doesNotMatch(calls[1].prompt, /PRIVATE BRIEF/);
+  actions.send(chat.id, 'again');
+  await setImmediate();
+  assert.equal(calls[2].sessionId, 'session');
+  chat.sessions[bot.id] = { id: 'legacy', cursor: 1 };
+  actions.send(chat.id, 'from old profile');
+  await setImmediate();
+  assert.equal(calls[3].sessionId, null);
+  chat.sessions[bot.id] = { id: 'legacy-tool', cursor: 1 };
+  chat.messages = [{ id: 'tool', ts: 1, role: 'tool', botId: bot.id, name: 'mcp__octocrew__use_skill', content: 'PRIVATE BRIEF' }];
+  actions.send(chat.id, 'after tool');
+  await setImmediate();
+  assert.equal(calls[4].sessionId, null);
+  assert.doesNotMatch(calls[4].prompt, /PRIVATE BRIEF/);
+});
+
+test('removing a Bot skill grant resets its Codex thread once and preserves usage totals', async t => {
+  const turns: CodexTurn[] = [];
+  const { actions, chat, bot, state } = await codexSetup(t, async turn => {
+    turns.push(turn);
+    return complete(turn, turns.length === 1 ? 'original' : 'clean', turns.length === 3 ? 15 : 10, 2);
+  });
+  const id = actions.saveSkill({ name: 'report', description: '', body: 'PRIVATE REPORT' });
+  actions.send(chat.id, 'first', [], id);
+  await setImmediate();
+  actions.updateBot(bot.id, { skillIds: [] });
+  actions.send(chat.id, 'after removal');
+  await setImmediate();
+  actions.send(chat.id, 'continue');
+  await setImmediate();
+  assert.deepEqual(turns.map(t => t.threadId), [null, null, 'clean']);
+  assert.match(turns[0].prompt, /PRIVATE REPORT/);
+  assert.doesNotMatch(turns[1].prompt, /PRIVATE REPORT/);
+  assert.equal(state.usage.inputTokens, 25);
 });

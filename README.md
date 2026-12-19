@@ -145,10 +145,14 @@ The app picks up your Claude Code login on first launch. If it does not, open �
 - **A main Bot that orchestrates**: one Bot is ★ main. Its system prompt lists the team with each role and tells it to delegate through `message_bot`, collect results, and report. Independent tasks are sent in parallel. The main Bot cannot be deleted until another takes its place.
 - **Bot-to-Bot delegation**: `message_bot` drops a message in the target Bot's DM and returns its answer. If the target is busy, the call waits up to 10 minutes. Stopping the sender cancels its queued requests and stops the work it started in DMs and team chats. Other conversations keep running. Files and messages already delivered stay in the chat.
 - **Threads where Bots talk to each other**: mentions in a thread reach any Bot; without a mention the thread's participants answer. Replies hand off from Bot to Bot inside the thread.
-- **Who is doing what**: pulsing dots in the Bot's color while it works, an activity row naming every Bot at work, and a tasks panel with the last 30 runs.
+- **Who is doing what.** The 크루 gallery includes Drop for research, Fold for writing and Gem for review. Track each recipient from request through work, approval, completion, cancellation or error. Questions and approvals identify the Bot. The tasks panel keeps the last 30 runs of this session.
 - **Memory you can edit.** You can save up to 500 facts per Bot, add up to 2,000 characters per fact and import up to 200 at a time. Bots can use `remember` and `forget`. Each prompt includes up to 12,000 characters of memory, starting with the latest edits. Older entries that exceed the limits stay on disk. You can shorten or delete them.
 - **Conversation history.** A fresh session includes the Bot’s own replies. Above 40,000 characters, Haiku summarizes older messages and the Bot reads at least the last 20 in full. OCTO CREW reuses that summary until more than 40 messages follow it. 대화 압축 starts a fresh session on the next turn.
-- **Scheduled routines.** Run daily at `HH:MM` or at intervals of 15 minutes or more. You can enable up to 20 routines. Ten consecutive failures disable a routine. While a Bot is answering, 지금 실행 is unavailable in that chat. A blocked attempt leaves the schedule and failure count unchanged.
+- **Scheduled routines.** Use 일정 추가 in a chat or 설정 › 루틴 to pick a Bot and preview the next run. Edit a time or prompt without resetting the failure count. Up to 20 routines can be active. Ten consecutive failures disable a routine. 지금 실행 is available only when the chat is idle.
+  - `schedule_routine` takes one schedule. Use `every_minutes` (minimum 15), `daily_time` or `weekdays` (both `HH:MM`), `weekly` (e.g. `{"days":[1,5],"time":"17:00"}`) or `monthly` (e.g. `{"day":31,"time":"09:00"}`).
+  - For `cron`, use five numeric fields in the order minute, hour, day of month, month, weekday (0 Sunday through 6 Saturday). Use `*` for either day of month or weekday. Lists, ranges and steps work, with a minimum slot spacing of 15 minutes. For example, `0 9 * * 1-5` runs on weekday mornings.
+  - Times follow the Mac's local clock. Missing dates and clock times are skipped. A repeated time runs only on its first occurrence.
+- **Pause while away.** Enable 장기 부재 시 일시정지 in 설정 › 루틴 and choose how many hours to wait (default 24). This is off by default. On return, use 다시 시작 in the main Bot's DM or settings. Running work can finish, and 지금 실행 is still available. Pausing clears queued events. Resuming skips missed runs, preserves disabled routines and keeps webhook tokens.
 - **Routines on events**:
   - **Webhook**: `POST http://127.0.0.1:47819/hook/<key>` with `Authorization: Bearer <token>` and any body (up to 64 KB). Loopback only. The token lives encrypted in `secrets.bin`, never in the URL or the chat: copy a ready-made curl line with **호출 명령** in the chat's routine list, and **토큰 교체** makes a new one. Requests without it get `401`; web pages can't send it. The body reaches the Bot fenced off as outside data.
   - **Folder**: any change under a folder, recursively, debounced by 5 seconds.
@@ -160,10 +164,11 @@ The app picks up your Claude Code login on first launch. If it does not, open �
 - **Rich answers**: Markdown, Mermaid diagrams, KaTeX math, CSV as tables, HTML files previewed in-app, generated images inline. The library also previews PDFs (Chromium's viewer) and `.xlsx` workbooks, one tab per sheet (values only, read with macOS `unzip`).
 - **Search past messages**: type two or more characters in `⌘K` to find messages in every chat and thread; picking one opens the chat and highlights it. Bots search the chats they are in with `search_conversations`.
 - **Goals and task lists.** Use the `track_tasks` checklist above the composer to tick tasks or clear the list. When a Codex Bot uses `update_plan`, you also see its live count under Codex 계획. Only the checklist stays after the turn.
-- **Skills**: instructions a Bot loads by name with `use_skill`. A Bot can propose one with `propose_skill`, and it is saved only when you press the button on the card.
+- **Skills.** Read the source and full text of any skill in 설정 › 스킬, even when disabled. Open 스킬 전문 보기 from the plugin prompt to review instructions before enabling them. A Bot can load enabled skills by name with `use_skill` or propose one with `propose_skill`. Save a proposal with the button on its card. Removing a skill from a Bot starts a fresh model session on its next turn. Prior chat messages stay in history.
 - **Apps over MCP**: remote (URL, OAuth) and local (stdio) MCP servers, a catalog of 51, `mcp.json` import, and per-Bot grants. Google apps take a Google OAuth client you register once. To add an app for a Claude turn, type its full name as a separate mention, such as `@Gmail`, in your message or saved routine prompt. Mentions in replayed replies, attachments, email addresses and event payloads grant no access. If you need that app again, include the mention in a new message.
 - **Notifications**: a system notification and a Dock badge for every approval or question waiting on you.
-- **Import and export**: Bots export to `<name>.octocrew.json` templates and import back (files from before v0.4.1, `.characterbot.json`, still import); Bots import in bulk from CSV (up to 50).
+- **Share a Bot.** Open Bot 템플릿 내보내기 and check the full instructions and enabled skills for private text before copying the JSON or saving a file. Templates include the Bot's name, label, model and basic appearance. Accounts, app grants, memories, conversations, routines and custom images stay local.
+  - In the template gallery, paste a code or import an `.octocrew.json` or legacy `.characterbot.json` file. Preview before creating the Bot or saving a local copy under 내 템플릿. Each template can contain up to 256 skills and 2 MiB of JSON. Imported skills belong to the new Bot. The main Bot sees the imported Bot’s name and short label in its team list. Its instructions stay out of that list. Bulk import from CSV still accepts up to 50 Bots.
 
 ## Bot tools
 
@@ -173,10 +178,10 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 | --- | --- |
 | `ask_user` | Shows a question card with options; the Bot ends its turn and waits for the answer. |
 | `remember` / `forget` | Adds or removes an entry in the Bot's memory. |
-| `message_bot` | Sends another Bot a DM and returns its reply. |
-| `schedule_routine` | Creates a routine in this chat: `every_minutes`, `daily_time`, `webhook`, `watch_path` or `github_repo`. |
+| `message_bot` / `message_bots` | Sends a DM to one or more Bots and returns each reply. Duplicate mentions of the same Bot count once. |
+| `schedule_routine` | Creates a routine in this chat using `every_minutes`, `daily_time`, `weekdays`, `weekly`, `monthly`, `cron`, `webhook`, `watch_path` or `github_repo`. |
 | `cancel_routine` | Switches a routine off. |
-| `use_skill` | Loads a skill's full instructions. |
+| `use_skill` | Loads the full text of a skill enabled for this Bot. |
 | `propose_skill` | Proposes a new skill as a card; saved on your click. |
 | `set_status` | Shows what the Bot is doing under its avatar, e.g. "학회 정보 검색 중". |
 | `list_models` | Lists the models a new Bot can run on. |

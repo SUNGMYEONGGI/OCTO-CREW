@@ -1,7 +1,8 @@
 // "앱 연결": a catalog of MCP servers and skills, plus custom MCP and plugins.
 import type { Broadcast, McpServer, McpStatus, Skill } from '../shared/types';
-import { h, fill, $, act, icon, openModal, closeModal, toast, popover, type Child } from './ui';
+import { h, fill, $, act, icon, dialog, skillDetail, openModal, closeModal, toast, popover, type Child } from './ui';
 import { LOGOS } from './logos';
+import { importTemplate } from './share';
 
 interface CatalogItem {
   name: string;
@@ -291,6 +292,12 @@ function catalogItems(list: CatalogItem[]) {
 
 const iconTile = (name: string) => h('div', { class: 'tile logo', style: 'width:50px;height:50px;border-radius:13px' }, icon(name, 24));
 
+function showPluginSkills(plugin: { name: string; skills: Pick<Skill, 'name' | 'description' | 'body'>[] } | undefined) {
+  if (!plugin) return draw();
+  openModal(dialog('스킬 전문', plugin.skills.map(s => skillDetail(s, '플러그인 · ' + plugin.name)),
+    h('button', { class: 'btn', onclick: () => openApps('connected') }, '플러그인으로 돌아가기'), 'wide'));
+}
+
 function skillItems(list: Skill[]) {
   return h('div', { class: 'app-grid' }, list.map((s) => appItem({ tile: iconTile('sparkle'), title: s.name, desc: s.description || '스킬', added: true })));
 }
@@ -310,7 +317,7 @@ function drawCatalog(head: Element, body: Element) {
         todo ? h('span', { class: 'attn-pill' }, `확인 필요 ${todo}`) : null, icon('chevron', 14))),
     h('div', { class: 'search-row' },
       h('label', { class: 'search-box' }, icon('search', 16), search),
-      h('button', { class: 'outline-btn', onclick: async () => { const id = await act('importBot'); if (id) { closeModal(); window.app.select(id); } } },
+      h('button', { class: 'outline-btn', onclick: () => importTemplate() },
         h('span', { class: 'tpl-dot' }), 'Bot 템플릿', icon('external', 14)),
       h('button', { class: 'outline-btn', onclick: () => { cat = '사용자 지정'; draw(); } }, icon('plus', 14), '직접 추가')),
     h('div', { class: 'cats' }, ['전체', ...MAIN_CATS].map((c) => h('button', { class: `cat${cat === c ? ' active' : ''}`, onclick: () => { cat = c; draw(); } }, c)), more),
@@ -339,7 +346,7 @@ function drawCatalogBody(body: Element): void {
     ...[...MAIN_CATS, ...MORE_CATS.slice(0, 4)].flatMap((c) => { const list = take(apps.filter((a) => a.cat === c), 4); return list.length ? section(c, catalogItems(list), c) : []; }),
     ...section('사용자 지정', h('div', { class: 'app-grid' },
       appItem({ tile: iconTile('tool'), title: 'MCP 서버', desc: 'JSON 설정으로 MCP 서버를 직접 추가해요.', onAdd: () => { cat = '사용자 지정'; draw(); } }),
-      appItem({ tile: iconTile('folder'), title: '플러그인', desc: '폴더에서 Claude Code/Cursor 플러그인을 설치해요.', onAdd: () => act('installPlugin'), addLabel: '설치' }))),
+      appItem({ tile: iconTile('folder'), title: '플러그인', desc: '폴더에서 Claude Code/Cursor 플러그인을 설치해요.', onAdd: () => act('installPlugin').then(showPluginSkills), addLabel: '설치' }))),
   );
 }
 
@@ -352,7 +359,7 @@ function customView() {
     h('div', { class: 'btns' }, h('button', { class: 'btn primary', onclick: async () => { if (json.value.trim() && (await act('addMcpJson', json.value)) !== undefined) { toast('추가했어요'); view = 'connected'; draw(); } } }, '추가')),
     h('h3', {}, '플러그인'),
     h('p', { class: 'muted small' }, 'MCP 서버와 스킬 묶음이에요. plugin.json 또는 .claude-plugin/plugin.json, .mcp.json, skills/*/SKILL.md 구조를 지원해요.'),
-    h('div', { class: 'btns' }, h('button', { class: 'btn', onclick: () => act('installPlugin') }, '폴더에서 설치')),
+    h('div', { class: 'btns' }, h('button', { class: 'btn', onclick: () => act('installPlugin').then(showPluginSkills) }, '폴더에서 설치')),
   ];
 }
 
@@ -405,11 +412,13 @@ function drawConnected(head: Element, body: Element) {
     ...group(todo.length ? '앱' : '', rest),
     S.plugins.length ? [h('h3', {}, '플러그인'), h('div', { class: 'list' }, S.plugins.map((p) => {
       const servers = S.mcpServers.filter((s) => s.source === p.id);
+      const skills = S.skills.filter((s) => s.source === p.id);
       return h('div', { class: 'plugin-card' },
         h('div', { class: 'row' },
           h('div', { class: 'tile logo', style: 'width:36px;height:36px;border-radius:10px' }, icon('folder', 18)),
           h('div', { class: 'grow' }, h('b', {}, p.name), h('div', { class: 'muted small ellipsis' }, p.description || p.path)),
-          h('input', { type: 'checkbox', class: 'toggle', checked: p.enabled, onchange: (e) => void Promise.resolve(act('setPluginEnabled', p.id, e.target.checked)).finally(draw) }),
+          skills.length ? h('button', { class: 'btn', onclick: () => showPluginSkills({ name: p.name, skills }) }, '스킬 전문 보기') : null,
+          h('input', { type: 'checkbox', class: 'toggle', checked: p.enabled, onchange: (e) => act('setPluginEnabled', p.id, e.target.checked).then(showPluginSkills) }),
           h('button', { class: armed === p.id ? 'btn danger small' : 'x', title: '삭제', onclick: () => confirmDelete(p.id, () => act('removePlugin', p.id)) }, armed === p.id ? '삭제할까요?' : '×')),
         servers.length ? h('div', { class: 'plugin-servers' }, servers.map((s) => serverRow(s, true))) : null);
     }))] : null,

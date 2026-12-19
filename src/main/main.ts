@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, clipboard, Notification, nativeTheme, nativeImage, systemPreferences } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, clipboard, Notification, powerMonitor, nativeTheme, nativeImage, systemPreferences } from 'electron';
 import fs from 'node:fs';
 import { aborted, isDeepStrictEqual, promisify } from 'node:util';
 import path from 'node:path';
@@ -17,6 +17,7 @@ import { authorize, clearReviewCache, setMeetingReply, useMeetingReply } from '.
 import * as routines from './routines';
 import * as triggers from './triggers';
 import * as plugins from './plugins';
+import { HEX_COLOR, MODEL_ID, template, parseTemplate, readTemplate } from './templates';
 import * as oauth from './oauth';
 import * as providers from './providers';
 import * as rename from './rename';
@@ -28,8 +29,8 @@ import type { ThreadEvent, ThreadItem, Usage as CodexUsage } from '@openai/codex
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { APP_TOOLS } from '../shared/types';
 import type {
-  ActiveRun, Approval, Attachment, Bot, Broadcast, Conv, Effect, Initiator, LoginStatus, McpServer, Message, ModelInfo,
-  Provider, Routine, Rule, RunRecord, Section, Session, Settings, Skill, State, Usage,
+  ActiveRun, Approval, Attachment, Bot, BotStatus, Broadcast, Conv, Effect, Handoff, Initiator, LoginStatus, McpServer, Message, ModelInfo,
+  Provider, Routine, Rule, RunRecord, Section, Session, Settings, SharedTemplate, Skill, State, Usage,
 } from '../shared/types';
 import type { Call } from './gateway';
 import type { ClaudeUsage, GateResult } from './agent';
@@ -126,7 +127,9 @@ function snapshot(): Broadcast {
   return {
     ...state,
     routineInfo: Object.fromEntries(state.routines.map((r) => [r.id, {
-      when: routines.describe(r.schedule), url: r.schedule.type === 'webhook' ? triggers.webhookUrl(r.schedule.key) : null, error: triggers.status(r),
+      when: routines.describe(r.schedule),
+      nextRun: !state.routinePause && r.enabled && !routines.isEvent(r.schedule) ? routines.nextRun(r) : null,
+      url: r.schedule.type === 'webhook' ? triggers.webhookUrl(r.schedule.key) : null, error: state.routinePause ? null : triggers.status(r),
     }])),
     runtime: { pending: runtime.pending, running: [...runtime.running.keys()], active: runtime.active, started: runtime.started, history: runtime.history },
     mcpStatus: mcp.status(),
@@ -266,8 +269,6 @@ function imageColor(dataUrl: string): string | null {
 }
 // Bot looks come from the renderer, templates and CSV files: keep only a
 // #rrggbb color, a data: image and a plain model id.
-const HEX_COLOR = /^#[0-9a-f]{6}$/i;
-const MODEL_ID = /^[\w.:/[\]-]{0,100}$/;
 function cleanLook<T extends Partial<Bot>>(patch: T): T {
   const p = { ...patch };
   if (p.color !== undefined && !HEX_COLOR.test(String(p.color))) delete p.color;
@@ -317,6 +318,8 @@ const touch = (conv: Conv) => { conv.updatedAt = Date.now(); };
 // bots and hands work to them with message_bot.
 const mainBot = (): Bot | undefined => findBot(state.settings.mainBotId) || state.bots[0];
 
+const enabledSkills = (bot: Bot) => state.skills.filter(s => bot.skillIds.includes(s.id) && !s.disabled);
+
 function systemPrompt(bot: Bot, conv: Conv): string {
   const timeZone = state.settings.timezone === 'auto' ? undefined : state.settings.timezone;
   const parts = [bot.systemPrompt, `현재 시각: ${new Date().toLocaleString('ko-KR', { timeZone, dateStyle: 'full', timeStyle: 'long' })}\n사용자 이름: ${state.settings.userName}`];
@@ -330,13 +333,13 @@ function systemPrompt(bot: Bot, conv: Conv): string {
   parts.push(`현재 작업 폴더가 당신의 컴퓨터입니다. 만든 파일은 이 폴더에 저장하면 사용자의 라이브러리에 표시됩니다. 사용자에게 결정을 물을 때는 ${APP_TOOLS}ask_user를, 오래 기억할 사실은 ${APP_TOOLS}remember를, 반복 작업 요청은 ${APP_TOOLS}schedule_routine을 쓰세요. 다른 Bot에게 일을 맡기거나 물어볼 때는 ${APP_TOOLS}message_bot을, 사용자가 Bot이나 팀을 만들어 달라고 하면 ${APP_TOOLS}create_bot·create_team으로 직접 만들고(모델을 골라야 하면 list_models, 기존 Bot의 모델·지침 변경은 update_bot), 팀 전체에 일을 맡길 때는 ${APP_TOOLS}message_team을, 사용자가 요청하지 않은 회의 초대를 발견하면 ${APP_TOOLS}request_meeting_approval을 쓰세요. 여러 단계로 된 일은 ${APP_TOOLS}track_tasks로 목표와 작업 목록을 보여 주고, 지난 대화 내용이 필요하면 ${APP_TOOLS}search_conversations로 찾으세요.`);
   const team = state.bots.filter((b) => b.id !== bot.id);
   if (bot.id === mainBot()?.id && team.length) {
-    const role = (b: Bot) => (b.label || b.systemPrompt.split('\n')[0]).slice(0, 160);
+    const role = (b: Bot) => (b.label || (b.fromTemplate ? '' : b.systemPrompt)).split(/[\r\n\u2028\u2029]/, 1)[0].slice(0, 160);
     parts.push(`당신은 사용자의 메인 Bot입니다. 사용자가 가장 먼저 찾는 창구로서, 다른 Bot의 전문 분야에 맞는 일은 ${APP_TOOLS}message_bot으로 맡기고 받은 결과를 모아 정리해 보고하세요. 서로 의존하지 않는 일은 여러 Bot에게 한 번에(동시에) 맡겨도 됩니다. 간단한 일은 직접 처리하세요.\n팀 Bot:\n${team.map((b) => `- ${b.name}: ${role(b)}`).join('\n')}`);
   }
   if (state.settings.blockAccountWrites !== false) parts.push('사용자 계정과 연동된 앱(Slack, Gmail, 캘린더, Notion 등)은 읽기만 하세요. 메시지·메일 발송, 일정 생성·응답, 페이지 작성 같은 쓰기는 막혀 있으니 시도하지 말고, 보낼 내용은 채팅에 초안으로 보여주세요.');
   parts.push('답에서 다이어그램은 ```mermaid 코드 블록으로, 수식은 $...$ / $$...$$ (KaTeX)로 쓰면 채팅에 그려집니다. D3·Three.js 같은 인터랙티브 시각화는 단일 HTML 파일로 작업 폴더에 저장하면 라이브러리에서 바로 열립니다.');
   if (conv.tasks) parts.push(`이 대화의 작업 목록 (${APP_TOOLS}track_tasks로 갱신, 사용자가 직접 체크했을 수 있어요):\n목표: ${conv.tasks.goal}\n${conv.tasks.items.map((t) => `- [${t.status}] ${t.text}`).join('\n')}`);
-  const skills = state.skills.filter((s) => bot.skillIds.includes(s.id) && !s.disabled);
+  const skills = enabledSkills(bot);
   if (skills.length) parts.push(`사용 가능한 스킬 (use_skill로 전체 지침을 불러오세요):\n${skills.map((s) => `- ${s.name}: ${s.description}`).join('\n')}`);
   return parts.join('\n\n') + memoryPrompt(bot.memories);
 }
@@ -360,15 +363,25 @@ function askApproval(conv: Conv, bot: Bot, call: Call, signal: AbortSignal): Pro
   });
 }
 
+function checkCapacity(count = 1) {
+  if (state.routines.filter(r => r.enabled).length + count > routines.MAX_ENABLED) throw new Error(`활성 루틴은 최대 ${routines.MAX_ENABLED}개입니다`);
+}
+
+function routinePrompt(value: string) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('루틴으로 실행할 작업을 입력해 주세요');
+  return value.trim();
+}
+
+function newRoutine(convId: string, botId: string, prompt: string, schedule: Routine['schedule']): Routine {
+  return { id: store.id('rtn'), convId, botId, prompt, schedule, enabled: true, createdAt: Date.now(), lastRun: 0, failures: 0 };
+}
+
 async function createRoutine(conv: Conv, bot: Bot, args: ScheduleInput & { prompt: string }): Promise<Routine> {
-  if (state.routines.filter((r) => r.enabled).length >= routines.MAX_ENABLED) throw new Error(`활성 루틴은 최대 ${routines.MAX_ENABLED}개입니다`);
-  const routine: Routine = {
-    id: store.id('rtn'), convId: conv.id, botId: bot.id, prompt: args.prompt,
-    schedule: routines.validateSchedule(args), enabled: true, createdAt: Date.now(), lastRun: 0, failures: 0,
-  };
+  checkCapacity();
+  const routine = newRoutine(conv.id, bot.id, routinePrompt(args.prompt), routines.validateSchedule(args));
   state.routines.push(routine);
   try {
-    await syncTriggers(routine.schedule.type === 'webhook' ? routine.id : undefined);
+    if (routines.isEvent(routine.schedule)) await syncTriggers(routine.schedule.type === 'webhook' ? routine.id : undefined);
     sync.change();
   } catch (err) {
     state.routines = state.routines.filter((r) => r.id !== routine.id);
@@ -383,17 +396,23 @@ function agentEnv(secrets: SecretStore): NodeJS.ProcessEnv {
   return providers.env(process.env, provider, providerKey(secrets, provider?.id), Object.keys(userSecretsFrom(secrets)));
 }
 
-const promptOpts = () => ({ bots: state.bots, userName: state.settings.userName, skills: state.skills });
+// A conversation summary is shared by all members. Never embed a Bot's private skill body in it.
+const promptOpts = (bot?: Bot) => ({
+  bots: state.bots, userName: state.settings.userName,
+  skills: bot ? enabledSkills(bot) : [],
+});
 
 // A new session gets the whole chat. Past COMPACT_CHARS, everything but the
 // recent tail goes in as a summary (cached on the conversation, extended as it grows).
 const COMPACT_CHARS = 40_000;
 const KEEP_RECENT = 20; // messages replayed verbatim
-async function replayPrompt(conv: Conv, signal: AbortSignal): Promise<Prompt> {
-  const full = pendingPrompt(conv, null, promptOpts());
+async function replayPrompt(conv: Conv, signal: AbortSignal, bot: Bot): Promise<Prompt> {
+  const full = pendingPrompt(conv, null, promptOpts(bot));
   const end = conv.messages.length;
   const cut = end - KEEP_RECENT;
   if (full.text.length <= COMPACT_CHARS || cut <= 0) return full;
+  // A summary saved before skill filtering may include the invoked skill's body.
+  if (conv.summary && !conv.summary.excludesSkills && conv.messages.slice(0, conv.summary.upto).some(m => m.skillId)) conv.summary = null;
   if (!conv.summary || conv.messages.length - conv.summary.upto > 2 * KEEP_RECENT) {
     const from = conv.summary?.upto || 0;
     const older = pendingPrompt({ kind: 'group', messages: conv.messages.slice(from, cut) }, null, promptOpts()).text;
@@ -402,14 +421,14 @@ async function replayPrompt(conv: Conv, signal: AbortSignal): Promise<Prompt> {
         previous: conv.summary?.text, text: older.slice(-200_000), env: agentEnv(readSecrets()), abortController,
       }));
       if (signal.aborted) return full;
-      conv.summary = { upto: cut, text, ts: Date.now() };
+      conv.summary = { upto: cut, text, ts: Date.now(), excludesSkills: true };
     } catch {
       if (signal.aborted || !conv.summary) return full; // no summary: fall back to the full replay
     }
   }
   const summary = conv.summary;
   if (!summary) return full;
-  const recent = pendingPrompt({ kind: conv.kind, messages: conv.messages.slice(0, end) }, null, promptOpts(), summary.upto);
+  const recent = pendingPrompt({ kind: conv.kind, messages: conv.messages.slice(0, end) }, null, promptOpts(bot), summary.upto);
   return { text: `(앞선 대화 요약)\n${summary.text}\n\n(최근 대화)\n${recent.text}`, images: recent.images };
 }
 
@@ -439,15 +458,23 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   // gets the whole chat so far.
   const model = modelOverride || bot.model || state.settings.model;
   const engine: 'codex' | 'claude' = model.startsWith('openai:') ? 'codex' : 'claude';
+  const activity: BotStatus = { phase: 'thinking' };
+  runtime.active[conv.id].statuses[bot.id] = activity;
   const existing = conv.sessions[bot.id];
-  const session: Session = existing && (existing.engine || 'claude') === engine ? existing : { id: null, cursor: 0, engine };
+  // Resuming the SDK session can restore revoked instructions even when replay filters them.
+  const skillIds = enabledSkills(bot).map(s => s.id);
+  const revoked = existing?.id && (existing.skillIds
+    ? existing.skillIds.some(id => !skillIds.includes(id))
+    : conv.messages.some(m => (m.skillId && !skillIds.includes(m.skillId)) ||
+        (m.role === 'tool' && m.botId === bot.id && m.name === APP_TOOLS + 'use_skill')));
+  const session: Session = existing && !revoked && (existing.engine || 'claude') === engine ? existing : { id: null, cursor: 0, engine };
   const cursorBefore = session.cursor;
   // The last message this prompt covers. Team members can answer at the same
   // time, so the cursor moves only past what this bot was actually shown.
   const seenId = conv.messages.at(-1)?.id;
   const pending = session.id
-    ? pendingPrompt(conv, bot.id, promptOpts(), session.cursor)
-    : await replayPrompt(conv, signal);
+    ? pendingPrompt(conv, bot.id, promptOpts(bot), session.cursor)
+    : await replayPrompt(conv, signal, bot);
   if (signal.aborted) return false;
   const { images } = pending;
   const available = mcp.usableServers(state.mcpServers);
@@ -472,7 +499,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const sender = { bot, conv, initiator, signal: permissions?.signal ?? signal };
   const toolCtx: ToolCtx = {
     bot, state,
-    messageBot: (name, message, files) => messageBot(sender, dmRecipient(bot, name), message, files),
+    messageBot: (name, message, files) => messageBot(sender, dmRecipient(sender, name), message, files),
     messageBots: (names, message, files) => messageBots(sender, names, message, files),
     createRoutine: (args) => createRoutine(conv, bot, args),
     webhookUrl: triggers.webhookUrl,
@@ -499,16 +526,17 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     },
     messageTeam: (name, message, mention, files) => messageTeam(sender, teamNamed(name), message, mention || [], files),
     setStatus: (subject, verb) => {
-      const a = runtime.active[conv.id];
-      if (a?.botId === bot.id) { a.status = { subject: subject.slice(0, 40), verb: verb.slice(0, 20) }; sync.refresh(); }
+      if (!sender.signal.aborted && runtime.active[conv.id]?.statuses[bot.id] === activity) {
+        activity.subject = subject.slice(0, 40);
+        activity.verb = verb.slice(0, 20);
+        sync.refresh();
+      }
     },
     setTasks: (goal, items) => {
-      conv.tasks = items.length ? { goal: goal.slice(0, 200), items: items.map((t) => ({ text: t.text.slice(0, 200), status: t.status })) } : null;
+      conv.tasks = items.length ? { botId: bot.id, goal: goal.slice(0, 200), items: items.map((t) => ({ text: t.text.slice(0, 200), status: t.status })) } : null;
       sync.change();
     },
   };
-
-  const setPhase = (phase: ActiveRun['phase']) => { if (runtime.active[conv.id]?.botId === bot.id) runtime.active[conv.id].phase = phase; };
 
   const newAssistant = (): Message => {
     const msg: Message = { id: store.id('msg'), role: 'assistant', botId: bot.id, content: '', toolCalls: [], ts: Date.now(), ...tag };
@@ -584,7 +612,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   // the audit log, nested under the Task call (컴퓨터 tab).
   const subs = new Set<string>(); // Task calls whose sub-agent is working
   const tasks = new Map<string, { call: string; run?: string; background: boolean }>();
-  const countSubs = () => { const a = runtime.active[conv.id]; if (a?.botId === bot.id) { a.subagents = subs.size; sync.refresh(); } };
+  const countSubs = () => { activity.subagents = subs.size; sync.refresh(); };
   // The SDK's final permission_denials can arrive after a generic tool error.
   const refuse = (id: string) => {
     decisions.set(id, 'deny');
@@ -647,7 +675,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     if (m.type === 'system' && m.subtype === 'init') session.id = m.session_id;
     if (m.type === 'stream_event') {
       const ev = m.event;
-      if (ev.type === 'message_start') { current = entryFor(ev.message.id); setPhase('thinking'); }
+      if (ev.type === 'message_start') { current = entryFor(ev.message.id); activity.phase = 'thinking'; }
       if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta' && current) {
         sync.stream(conv.id, current, ev.delta.text);
       }
@@ -667,7 +695,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         const toolMsg: Message = { id: store.id('msg'), role: 'tool', botId: bot.id, toolCallId: b.id, name: b.name, args: sent.get(b.id) || input, content: '', ts: Date.now(), effect: decisions.get(b.id), ...(sent.has(b.id) ? { sent: true } : {}), ...(parent ? { parent } : tag) };
         toolMsgs.set(b.id, toolMsg);
         if (msg) {
-          setPhase('working');
+          activity.phase = 'working';
           (msg.toolCalls ||= []).push({ id: b.id, name: b.name, args: input });
           conv.messages.push(toolMsg);
         }
@@ -753,7 +781,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     let closed = false;
     const on = (ev: ThreadEvent) => {
       if (closed || sender.signal.aborted) return;
-      if (ev.type === 'turn.started') setPhase('thinking');
+      if (ev.type === 'turn.started') activity.phase = 'thinking';
       if (ev.type === 'turn.failed') failure = ev.error.message;
       if (ev.type === 'error') failure = ev.message;
       if (ev.type === 'turn.completed') totals = ev.usage;
@@ -779,7 +807,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       }
       const t = asTool(it);
       if (!t) return;
-      setPhase('working');
+      activity.phase = 'working';
       let toolMsg = toolMsgs.get(it.id);
       if (toolMsg?.outcome) return;
       if (!toolMsg) {
@@ -849,6 +877,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const unavailable = Boolean(failed && agent.modelDown(failed));
   const down = unavailable && !toolMsgs.size;
   if (down) session.cursor = Math.min(cursorBefore, session.cursor);
+  if (session.id) session.skillIds = skillIds;
   conv.sessions[bot.id] = session;
   if (failed) {
     const note = unavailable && toolMsgs.size ? '\n도구를 이미 호출했어요. 다시 시도하기 전에 작업 기록에서 결과를 확인해 주세요.' : '';
@@ -872,7 +901,7 @@ function notify(bot: Bot, body: string | undefined): void {
 
 // Runs the responders in order; in a group, a reply that @mentions another
 // member hands the conversation to it (bounded so bots can't loop forever).
-async function respond(conv: Conv, botIds: string[], initiator: Initiator, { request = '', ...tag }: Tag & { request?: string } = {}, child?: AbortController): Promise<boolean> {
+async function respond(conv: Conv, botIds: string[], initiator: Initiator, { request = '', ...tag }: Tag & { request?: string } = {}, child?: AbortController, incoming?: Handoff[]): Promise<boolean> {
   const controller = child ?? new AbortController();
   if (controller.signal.aborted || runtime.running.has(conv.id)) return false;
   // Resolve app access once from the direct request, never from replay, files or another Bot.
@@ -881,10 +910,20 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, { req
   runtime.running.set(conv.id, controller);
   runtime.started[conv.id] = Date.now();
   const ran = new Set<string>();
+  const handoffs: Handoff[] = [];
   let ok = true;
   const run = async (bot: Bot) => {
     ran.add(bot.id);
-    if (!(await turnWithFallback(conv, bot, initiator, controller.signal, context))) ok = false;
+    const request = incoming?.find(row => row.botId === bot.id);
+    if (request) request.state = 'running';
+    let success = false;
+    try {
+      success = await turnWithFallback(conv, bot, initiator, controller.signal, context);
+      if (!success) ok = false;
+    } finally {
+      if (request) request.state = controller.signal.aborted ? 'stopped' : success ? 'done' : 'error';
+      sync.refresh();
+    }
   };
   try {
     if (child && conv.kind === 'group') {
@@ -896,7 +935,7 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, { req
       const bot = findBot(queue.shift());
       if (!bot) continue;
       const before = conv.messages.length;
-      runtime.active[conv.id] = { botId: bot.id, phase: 'thinking', queue, ...tag }; // queue: bots still to answer
+      runtime.active[conv.id] = { botId: bot.id, statuses: {}, queue, handoffs, ...tag }; // queue: bots still to answer
       await run(bot);
       if (conv.kind !== 'group' && !tag.threadOf) continue;
       const reply = conv.messages.slice(before).filter((m) => m.role === 'assistant').map((m) => m.content).join('\n');
@@ -907,7 +946,11 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, { req
     ok = false;
     throw err;
   } finally {
-    runtime.history = [{ convId: conv.id, botIds: [...ran], initiator, start: runtime.started[conv.id], end: Date.now(), ok: ok && !controller.signal.aborted, stopped: controller.signal.aborted }, ...runtime.history].slice(0, 30);
+    // A stopped batch can leave recipients that never entered deliver().
+    for (const row of [...handoffs, ...(incoming || [])]) {
+      if (row.state === 'waiting' || row.state === 'running') row.state = controller.signal.aborted ? 'stopped' : 'error';
+    }
+    runtime.history = [{ convId: conv.id, botIds: [...ran], ...(handoffs.length ? { handoffs } : {}), initiator, start: runtime.started[conv.id], end: Date.now(), ok: ok && !controller.signal.aborted, stopped: controller.signal.aborted }, ...runtime.history].slice(0, 30);
     delete runtime.started[conv.id];
     runtime.running.delete(conv.id);
     delete runtime.active[conv.id];
@@ -923,8 +966,9 @@ async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal
   const queue = botIds.filter((id) => findBot(id));
   const working: string[] = [];
   const plans: NonNullable<ActiveRun['plans']> = {};
+  const statuses: ActiveRun['statuses'] = {};
   const show = () => {
-    if (working.length) runtime.active[conv.id] = { botId: working[0], phase: runtime.active[conv.id]?.phase || 'thinking', delegates: working.slice(1), queue, plans };
+    if (working.length) runtime.active[conv.id] = { botId: working[0], delegates: working.slice(1), queue, plans, statuses };
     sync.refresh();
   };
   await runBatch(queue, signal, async (id) => {
@@ -933,6 +977,7 @@ async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal
     try {
       await run(getBot(id));
     } finally {
+      delete statuses[id];
       working.splice(working.indexOf(id), 1);
       show();
     }
@@ -993,8 +1038,20 @@ const helper = (i: Initiator): Initiator => (i === 'routine' ? 'routine-bot' : i
 
 type Sender = { bot: Bot; conv: Conv; initiator: Initiator; signal: AbortSignal };
 
-function deliver(sender: Sender, chat: Conv, targets: string[], text: string, files: string[] | undefined, busy: string): Promise<Message[]> {
-  const { bot, conv, initiator, signal } = sender;
+// Register before the three-worker limit and before waiting on a busy chat.
+// Two requests to the same Bot have separate rows and independent outcomes.
+function requestWork(sender: Sender, chat: Conv, targets: string[]): Handoff[] {
+  const rows = targets.map(botId => ({ botId, convId: chat.id, state: 'waiting' as const }));
+  if (!delegated(sender.initiator) && !sender.signal.aborted) {
+    runtime.active[sender.conv.id]?.handoffs?.push(...rows);
+    sync.refresh();
+  }
+  return rows;
+}
+
+function deliver(sender: Sender, chat: Conv, rows: Handoff[], text: string, files: string[] | undefined, busy: string): Promise<Message[]> {
+  const { bot, initiator, signal } = sender;
+  const targets = rows.map(row => row.botId);
   const members = chat.kind === 'dm' ? targets : [...chat.botIds];
   return runDelegated(runtime.running, chat.id, signal, busy, async (child) => {
     if (!state.convs.includes(chat) || !isDeepStrictEqual(chat.botIds, members)) throw new Error('기다리는 동안 대화 상대가 바뀌었어요. 다시 확인해 주세요.');
@@ -1003,25 +1060,22 @@ function deliver(sender: Sender, chat: Conv, targets: string[], text: string, fi
     const attachments = handFiles(bot, files, recipients);
     const tag = chat.kind === 'dm' ? { viaBotId: bot.id } : {};
     const start = chat.messages.length;
-    const active = runtime.active[conv.id];
-    if (active) active.delegates = [...(active.delegates || []), ...targets];
     chat.messages.push({ id: store.id('msg'), role: 'user', ts: Date.now(), content: text, fromBotId: bot.id, attachments, ...tag });
     touch(chat);
-    try {
-      await respond(chat, targets, helper(initiator), tag, child);
-    } finally {
-      if (active) active.delegates = (active.delegates || []).filter((id) => !targets.includes(id));
-      sync.refresh();
-    }
+    await respond(chat, targets, helper(initiator), tag, child, rows);
     return chat.messages.slice(start).filter((m) => m.role === 'assistant' && (m.content || m.error));
+  }).finally(() => {
+    for (const row of rows) if (row.state === 'waiting') row.state = signal.aborted ? 'stopped' : 'error';
+    sync.refresh();
   });
 }
 
-const byName = (name: string) => (b: Bot) => b.name.toLowerCase() === name.trim().replace(/^@/, '').toLowerCase();
-function dmRecipient(from: Bot, name: string) {
-  const target = state.bots.filter((b) => b.id !== from.id).find(byName(name));
+const recipientKey = (name: string) => name.trim().replace(/^@/, '').toLowerCase();
+const byName = (name: string) => (b: Bot) => b.name.toLowerCase() === recipientKey(name);
+function dmRecipient(sender: Sender, name: string) {
+  const target = state.bots.filter((b) => b.id !== sender.bot.id).find(byName(name));
   const dm = target && state.convs.find((c) => c.kind === 'dm' && c.botIds[0] === target.id);
-  return { name, target, dm };
+  return { name, target, dm, rows: target && dm ? requestWork(sender, dm, [target.id]) : [] };
 }
 
 async function messageBot(sender: Sender, recipient: ReturnType<typeof dmRecipient>, text: string, files?: string[]): Promise<string> {
@@ -1030,17 +1084,23 @@ async function messageBot(sender: Sender, recipient: ReturnType<typeof dmRecipie
   if (delegated(initiator)) throw new Error('다른 Bot이 맡긴 일을 하는 중에는 또 다른 Bot에게 보낼 수 없어요');
   if (!target) throw new Error(`"${name}" Bot이 없어요. 보낼 수 있는 Bot: ${state.bots.filter((b) => b.id !== from.id).map((b) => b.name).join(', ')}`);
   if (dm?.kind !== 'dm') throw new Error(`${target.name}과(와)의 대화가 없어요`);
-  const replies = await deliver(sender, dm, [target.id], text, files, `${target.name}이(가) 계속 다른 일을 하고 있어요. 나중에 다시 보내세요`);
+  const replies = await deliver(sender, dm, recipient.rows, text, files, `${target.name}이(가) 계속 다른 일을 하고 있어요. 나중에 다시 보내세요`);
   const reply = replies.map((m) => m.content || `오류: ${m.error}`).join('\n\n');
   return reply || `${target.name}이(가) 답하지 않았어요`;
 }
 
 // The same task to several bots at once (message_bots), each in its own DM.
 async function messageBots(sender: Sender, names: string[], text: string, files?: string[]): Promise<string> {
-  const targets = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+  const seen = new Set<string>();
+  const targets = names.map(n => n.trim()).filter(name => {
+    const key = recipientKey(name);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   if (targets.length < 2) throw new Error('Bot을 2개 이상 고르세요. 하나면 message_bot을 쓰세요');
   // A name can be reassigned while earlier recipients are still working.
-  const recipients = targets.map((name) => dmRecipient(sender.bot, name));
+  const recipients = targets.map((name) => dmRecipient(sender, name));
   const replies: string[] = new Array(targets.length);
   await runBatch(recipients, sender.signal, async (recipient, i) => {
     replies[i] = await messageBot(sender, recipient, text, files).catch((err: Error) => `오류: ${err.message}`);
@@ -1111,15 +1171,62 @@ async function messageTeam(sender: Sender, team: Conv, text: string, mention: st
   const { bot: from, initiator } = sender;
   if (delegated(initiator)) throw new Error('다른 Bot이 맡긴 일을 하는 중에는 팀에 보낼 수 없어요');
   const members = team.botIds.filter((id) => id !== from.id);
-  const targets = mention.length ? botsNamed(mention).map((b) => b.id).filter((id) => members.includes(id)) : members;
+  const targets = [...new Set(mention.length ? botsNamed(mention).map((b) => b.id).filter((id) => members.includes(id)) : members)];
   if (!targets.length) throw new Error(`"${team.name}" 팀에 답할 Bot이 없어요`);
-  const replies = await deliver(sender, team, targets, text, files, `"${team.name}" 팀이 계속 다른 일을 하고 있어요`);
+  const replies = await deliver(sender, team, requestWork(sender, team, targets), text, files, `"${team.name}" 팀이 계속 다른 일을 하고 있어요`);
   return replies.map((m) => `[${findBot(m.botId)?.name}] ${m.content || `오류: ${m.error}`}`).join('\n\n') || '팀에서 아무도 답하지 않았어요';
 }
 
 // ---------- routines ----------
 
+// The idle counter can reset on wake. Include the time spent locked or asleep.
+let locked = false, sleeping = false;
+let inactiveSince: number | undefined;
+
+function watchRoutineIdle() {
+  powerMonitor.on('lock-screen', () => { locked = true; routinesPaused(); });
+  powerMonitor.on('unlock-screen', () => { locked = false; routinesPaused(true); });
+  powerMonitor.on('suspend', () => { sleeping = true; routinesPaused(); });
+  powerMonitor.on('resume', () => { sleeping = false; routinesPaused(); });
+  routinesPaused();
+}
+
+function routinesPaused(unlocked = false): boolean {
+  if (!state.settings.pauseRoutinesWhenIdle || (!state.routinePause && !state.routines.some(r => r.enabled))) {
+    inactiveSince = undefined;
+    return !!state.routinePause;
+  }
+  const now = Date.now();
+  const idle = powerMonitor.getSystemIdleTime();
+  const away = sleeping || locked || (!unlocked && powerMonitor.getSystemIdleState(60) === 'locked');
+  const since = Math.min(inactiveSince ?? now, now - idle * 1000);
+  inactiveSince = away ? since : undefined;
+  if (!state.routinePause && now - since >= state.settings.routineIdleHours * 3_600_000) {
+    state.routinePause = { id: store.id('pause'), notified: false };
+    for (const r of state.routines) delete r.pending;
+    triggers.sync([], fireEvent);
+    sync.change();
+  }
+  const pause = state.routinePause;
+  if (pause && !pause.notified && !away && (unlocked || idle < 60)) {
+    const bot = mainBot();
+    const dm = bot && state.convs.find(c => c.kind === 'dm' && c.botIds[0] === bot.id);
+    // A quiet run may still remove its own messages. Wait until the DM is free.
+    if (bot && dm && !runtime.running.has(dm.id)) {
+      const content = '오랫동안 자리를 비워 루틴을 일시정지했어요. 다시 시작하면 다음 일정과 새 이벤트부터 실행해요.';
+      dm.messages.push({ id: pause.id, role: 'assistant', botId: bot.id, content, ts: now, routineNotice: true });
+      Object.assign(dm, { unread: true, hidden: false });
+      touch(dm);
+      pause.notified = true;
+      sync.change();
+      notify(bot, content);
+    }
+  }
+  return !!pause;
+}
+
 function tickRoutines() {
+  if (routinesPaused()) return;
   const now = Date.now();
   for (const routine of state.routines) {
     const conv = state.convs.find((c) => c.id === routine.convId);
@@ -1143,6 +1250,7 @@ const QUIET = '[조용히]';
 // An event trigger fired: run now, or hold the event until the chat is free
 // (and at most once a minute per routine).
 function fireEvent(routine: Routine, event: string): void {
+  if (routinesPaused() || !state.routines.includes(routine)) return;
   const conv = state.convs.find((c) => c.id === routine.convId);
   if (!conv || !routine.enabled) return;
   if (runtime.running.has(conv.id) || Date.now() - routine.lastRun < 60_000) {
@@ -1163,7 +1271,11 @@ async function syncTriggers(rotate?: string) {
     if (rotate) throw err;
     // Keep existing hooks live. Missing tokens fail closed (401).
   }
-  triggers.sync(state.routines, fireEvent, readSecrets().__webhooks);
+  registerTriggers();
+}
+
+function registerTriggers() {
+  if (!routinesPaused()) triggers.sync(state.routines, fireEvent, readSecrets().__webhooks);
 }
 
 async function runRoutine(routine: Routine, conv: Conv, event: string | null = null): Promise<void> {
@@ -1186,25 +1298,36 @@ async function runRoutine(routine: Routine, conv: Conv, event: string | null = n
 
 // ---------- plugins ----------
 
-async function installPlugin(dir: string): Promise<void> {
+async function installPlugin(dir: string) {
   const plugin = plugins.readPlugin(dir);
   if (state.plugins.some((p) => p.name === plugin.name)) throw new Error(`"${plugin.name}" 플러그인이 이미 설치되어 있습니다`);
   const servers = serverList(plugin.mcpServers as Record<string, ServerInput>);
   // Declined: installed turned off, so the user can read it in 설정 first.
-  const run = await confirmRun(servers, skillList(plugin.skills), true);
+  let inspect = false;
+  const run = await confirmRun(servers, skillList(plugin.skills), true, () => { inspect = true; });
   validateNewServers(servers);
   const pluginId = store.id('plg');
   state.plugins.push({ id: pluginId, name: plugin.name, description: plugin.description, version: plugin.version, path: dir, enabled: run });
   for (const cfg of servers) addServer(cfg, pluginId, run);
   for (const skill of plugin.skills) addSkill(skill, pluginId).disabled = !run;
   syncMcp();
+  if (inspect) return { id: pluginId, name: plugin.name, skills: plugin.skills };
 }
 
-async function setPluginEnabled(pluginId: string, enabled: boolean): Promise<void> {
-  const plugin = state.plugins.find((p) => p.id === pluginId);
-  if (enabled && !(await confirmRun(state.mcpServers.filter((sv) => sv.source === pluginId && !sv.enabled), skillList(state.skills.filter((sk) => sk.source === pluginId && sk.disabled)), true))) return;
+async function setPluginEnabled(pluginId: string, enabled: boolean) {
+  const plugin = findIn(state.plugins, pluginId);
+  if (enabled) {
+    const servers = state.mcpServers.filter((sv) => sv.source === pluginId && !sv.enabled);
+    const skills = state.skills.filter((sk) => sk.source === pluginId && sk.disabled);
+    let inspect = false;
+    if (!await confirmRun(servers, skillList(skills), true, () => { inspect = true; })) {
+      if (inspect) return { id: pluginId, name: plugin.name, skills: skills.map(({ name, description, body }) => ({ name, description, body })) };
+      return;
+    }
+    if (!state.plugins.includes(plugin)) return;
+  }
   if (enabled) mcp.validateNames(state.mcpServers.filter((s) => s.source === pluginId), state.mcpServers.filter((s) => s.source !== pluginId));
-  if (plugin) plugin.enabled = enabled;
+  plugin.enabled = enabled;
   for (const s of state.mcpServers) if (s.source === pluginId) s.enabled = enabled;
   for (const s of state.skills) if (s.source === pluginId) s.disabled = !enabled;
   syncMcp();
@@ -1226,7 +1349,7 @@ const needsOk = (sv: Partial<McpServer>): boolean => Boolean(sv.command || (sv.u
 const skillList = (skills: { name?: string; description?: string; body?: string }[]): string => (skills.length
   ? `\n\n모든 Bot이 따르게 되는 스킬:\n${skills.map((x) => `• ${x.name}: ${x.description || ''}\n   ${String(x.body || '').replace(/\s+/g, ' ').slice(0, 200)}${String(x.body || '').length > 200 ? '…' : ''}`).join('\n')}`
   : '');
-async function confirmRun(servers: Partial<Pick<McpServer, 'name' | 'command' | 'args' | 'env' | 'url' | 'headers'>>[], extra = '', imported = false): Promise<boolean> {
+async function confirmRun(servers: Partial<Pick<McpServer, 'name' | 'command' | 'args' | 'env' | 'url' | 'headers'>>[], extra = '', imported = false, inspect?: () => void): Promise<boolean> {
   const local = servers.filter((sv) => sv.command);
   const remote = imported ? servers.filter((sv) => !sv.command && sv.url && secretRefs(sv).length) : [];
   if (!local.length && !remote.length && !extra) return true;
@@ -1242,11 +1365,12 @@ async function confirmRun(servers: Partial<Pick<McpServer, 'name' | 'command' | 
   }
   const { response } = await dialog.showMessageBox(mainWindow(), {
     // Cancel first, so Return and Escape both decline.
-    type: 'warning', buttons: ['취소', local.length ? '실행' : '추가'], defaultId: 0, cancelId: 0,
+    type: 'warning', buttons: ['취소', local.length ? '실행' : '추가', ...(extra && inspect ? ['스킬 전문 보기'] : [])], defaultId: 0, cancelId: 0,
     message: local.length ? (local.length > 1 ? `MCP 서버 ${local.length}개를 이 Mac에서 실행할까요?` : `"${local[0].name}" MCP 서버를 이 Mac에서 실행할까요?`)
       : remote.length ? '저장된 시크릿을 이 서버로 보내도 될까요?' : '이 스킬들을 추가할까요?',
     detail: `${lines.join('\n')}${extra}`.trim() + '\n\n믿을 수 있는 출처만 허용하세요. 취소하면 꺼진 상태로 추가돼요.',
   });
+  if (response === 2) inspect?.();
   return response === 1;
 }
 const RUN_FIELDS = ['command', 'args', 'env', 'url', 'headers'] as const;
@@ -1330,8 +1454,10 @@ const actions = {
   },
   send(convId: string, content: string, attachments: Attachment[] = [], skillId: string | null = null, extra: Partial<Message> = {}) {
     const conv = findConv(convId);
-    const skillOnly = skillId && state.skills.some(s => s.id === skillId && content === `/${s.name}`);
-    postUserMessage(conv, { content, attachments, skillId, ...extra }, skillOnly ? '' : content);
+    const skill = skillId && state.skills.find((s) => s.id === skillId && !s.disabled);
+    if (skillId && !skill) throw new Error('지금 사용할 수 없는 스킬이에요');
+    const skillOnly = skill && content === `/${skill.name}`;
+    postUserMessage(conv, { content, attachments, ...extra, skillId }, skillOnly ? '' : content);
   },
   stop(convId: string) {
     runtime.running.get(convId)?.abort();
@@ -1391,10 +1517,13 @@ const actions = {
   },
   saveSkill(skill: { id?: string; name: string; description: string; body: string }): string {
     if (!skill.id) return addSkill(skill).id;
-    Object.assign(findIn(state.skills, skill.id), { name: skill.name, description: skill.description, body: skill.body });
+    const stored = findIn(state.skills, skill.id);
+    if (stored.source !== 'user') throw new Error('읽기 전용 스킬이에요');
+    Object.assign(stored, { name: skill.name, description: skill.description, body: skill.body });
     return skill.id;
   },
   deleteSkill(id: string) {
+    if (findIn(state.skills, id).source !== 'user') throw new Error('읽기 전용 스킬이에요');
     state.skills = state.skills.filter((s) => s.id !== id);
     for (const bot of state.bots) bot.skillIds = bot.skillIds.filter((x) => x !== id);
   },
@@ -1402,7 +1531,7 @@ const actions = {
   createBot(name?: string, look: Partial<Bot> = {}, hello = false): string {
     const bot: Bot = { ...store.newBot(name || `Bot ${state.bots.length + 1}`, state.bots.length), ...withImageColor(look) };
     bot.serverIds = state.mcpServers.map((s) => s.id);
-    bot.skillIds = state.skills.map((s) => s.id);
+    bot.skillIds = state.skills.filter(s => !s.ownerId).map((s) => s.id);
     state.bots.push(bot);
     const conv = store.newConv('dm', [bot.id]);
     state.convs.push(conv);
@@ -1410,6 +1539,7 @@ const actions = {
     return conv.id;
   },
   updateBot(id: string, patch: Partial<Bot>) {
+    if (patch.skillIds) patch.skillIds = patch.skillIds.filter(key => state.skills.some(s => s.id === key && (!s.ownerId || s.ownerId === id)));
     Object.assign(getBot(id), withImageColor(patch));
   },
   setMainBot(id: string) {
@@ -1418,6 +1548,7 @@ const actions = {
   deleteBot(id: string) {
     if (id === mainBot()?.id) throw new Error('메인 Bot은 삭제할 수 없어요. 먼저 다른 Bot을 메인 Bot으로 지정하세요');
     state.bots = state.bots.filter((b) => b.id !== id);
+    state.skills = state.skills.filter(s => s.ownerId !== id);
     state.convs = state.convs.filter((c) => !(c.kind === 'dm' && c.botIds[0] === id));
     for (const c of state.convs) c.botIds = c.botIds.filter((b) => b !== id);
     state.routines = state.routines.filter((r) => r.botId !== id);
@@ -1479,6 +1610,9 @@ const actions = {
       k === 'mainBotId' ? typeof v === 'string'
         : !['providers', 'reviewRules'].includes(k) && Object.hasOwn(defaults, k) && typeof v === typeof defaults[k])) as Partial<Settings>;
     if (clean.computerAccess && !['allow', 'ask', 'deny'].includes(clean.computerAccess)) delete clean.computerAccess;
+    if (clean.routineIdleHours !== undefined && (!Number.isSafeInteger(clean.routineIdleHours) || clean.routineIdleHours < 1)) {
+      throw new Error('부재 시간은 1 이상의 정수로 입력해 주세요');
+    }
     const risky = [
       clean.blockAccountWrites === false && cur.blockAccountWrites !== false ? '계정과 연동된 앱(Slack, Gmail 등)에 쓰기 허용' : '',
       clean.autoReview === false && cur.autoReview ? '자동 검토 끄기 (기본 보호 항목 외에는 묻지 않고 실행)' : '',
@@ -1492,6 +1626,7 @@ const actions = {
       if (response !== 0) for (const k of ['blockAccountWrites', 'autoReview', 'computerAccess'] as const) delete clean[k];
     }
     Object.assign(state.settings, clean);
+    if (clean.pauseRoutinesWhenIdle !== undefined || clean.routineIdleHours !== undefined) routinesPaused();
     if (clean.blockAccountWrites || clean.computerAccess === 'ask' || clean.computerAccess === 'deny') imagegen.revokeNetwork();
     if (clean.updateCheck) void checkAppUpdate();
     if (clean.theme) nativeTheme.themeSource = clean.theme; // native menus, scrollbars, dialogs
@@ -1713,22 +1848,49 @@ const actions = {
   },
   async installPlugin() {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow(), { properties: ['openDirectory'], title: '플러그인 폴더 선택' });
-    if (!canceled) await installPlugin(filePaths[0]);
+    if (!canceled) return installPlugin(filePaths[0]);
   },
   setPluginEnabled,
   removePlugin,
+  async resumeRoutines(id: string) {
+    if (!state.routinePause || state.routinePause.id !== id) return false;
+    const now = Date.now();
+    for (const r of state.routines) if (r.enabled && !routines.isEvent(r.schedule)) r.scheduleChangedAt = now;
+    state.routinePause = null;
+    sync.change();
+    await syncTriggers();
+    return true;
+  },
+  saveTimeRoutine(convId: string, botId: string, input: routines.TimeInput & { prompt: string }, id?: string): string {
+    const conv = findConv(convId);
+    if (!conv.botIds.includes(botId) || !findBot(botId)) throw new Error('대화에 참여한 Bot을 골라 주세요');
+    const prompt = routinePrompt(input.prompt);
+    const schedule = routines.timeSchedule(input);
+    if (id !== undefined) {
+      const r = findIn(state.routines, id);
+      if (r.convId !== convId || r.botId !== botId || routines.isEvent(r.schedule)) throw new Error('이 시간 루틴을 편집할 수 없어요');
+      if (!isDeepStrictEqual(schedule, r.schedule)) r.scheduleChangedAt = Date.now();
+      Object.assign(r, { prompt, schedule });
+      return r.id;
+    }
+    checkCapacity();
+    const r = newRoutine(convId, botId, prompt, schedule);
+    state.routines.push(r);
+    return r.id;
+  },
   setRoutineEnabled(id: string, enabled: boolean) {
     const routine = findIn(state.routines, id);
-    if (enabled && state.routines.filter((r) => r.enabled).length >= routines.MAX_ENABLED) throw new Error(`활성 루틴은 최대 ${routines.MAX_ENABLED}개입니다`);
+    if (enabled && !routine.enabled) checkCapacity();
     Object.assign(routine, { enabled, failures: 0 });
     return syncTriggers();
   },
   // An assistant template: the bot plus the routines that make it proactive.
-  async createAssistant(name: string, look: Partial<Bot>, routineList: (ScheduleInput & { prompt: string })[] = []): Promise<string> {
-    const convId = actions.createBot(name, look);
-    const conv = findConv(convId);
-    for (const r of routineList) await createRoutine(conv, getBot(conv.botIds[0]), r);
-    return convId;
+  async createAssistant(name: string, look: Partial<Bot>, routineList: (routines.TimeInput & { prompt: string })[] = []): Promise<string> {
+    checkCapacity(routineList.length);
+    const drafts = routineList.map(r => ({ prompt: routinePrompt(r.prompt), schedule: routines.timeSchedule(r) }));
+    const conv = findConv(actions.createBot(name, look));
+    for (const r of drafts) state.routines.push(newRoutine(conv.id, conv.botIds[0], r.prompt, r.schedule));
+    return conv.id;
   },
   deleteRoutine(id: string) {
     state.routines = state.routines.filter((r) => r.id !== id);
@@ -1847,36 +2009,47 @@ const actions = {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow(), { properties: ['openFile', 'multiSelections'] });
     return canceled ? [] : filePaths.map(readAttachment);
   },
-  async exportBot(id: string) {
+  botTemplate(id: string) {
     const bot = getBot(id);
-    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow(), { defaultPath: `${bot.name}.octocrew.json` });
-    if (canceled || !filePath) return;
-    const skills = state.skills.filter((s) => bot.skillIds.includes(s.id)).map(({ name, description, body }) => ({ name, description, body }));
-    const { name, label, color, systemPrompt: prompt, model } = bot;
-    fs.writeFileSync(filePath, JSON.stringify({ octocrewTemplate: 1, name, label, color, systemPrompt: prompt, model, skills }, null, 2));
+    const skills = enabledSkills(bot);
+    return template({ ...bot, shape: typeof bot.shape === 'number' ? bot.shape % 4 : undefined, octocrewTemplate: 1, skills });
   },
-  async importBot(): Promise<string | null> {
+  async previewTemplate(text?: string) {
+    if (text !== undefined) return parseTemplate(text);
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow(), { filters: [{ name: 'Bot 템플릿', extensions: ['json'] }] });
-    if (canceled) return null;
-    const tpl = JSON.parse(fs.readFileSync(filePaths[0], 'utf8'));
-    // Templates exported before v0.4.1 use the old key.
-    if (tpl.octocrewTemplate !== 1 && tpl.characterbotTemplate !== 1) throw new Error('Bot 템플릿 파일이 아닙니다');
-    const skills = (Array.isArray(tpl.skills) ? tpl.skills : []).filter((x: unknown) => typeof (x as { name?: unknown })?.name === 'string') as { name: string; description?: string; body?: string }[];
-    // A shared template can carry hidden instructions: show them before creating the Bot.
-    const prompt = typeof tpl.systemPrompt === 'string' ? tpl.systemPrompt : '';
-    const { response } = await dialog.showMessageBox(mainWindow(), {
-      type: 'question', buttons: ['만들기', '취소'], defaultId: 1, cancelId: 1,
-      message: `"${String(tpl.name || 'Bot')}" Bot을 템플릿에서 만들까요?`,
-      detail: `지시문:\n${prompt.slice(0, 1500)}${prompt.length > 1500 ? '\n…' : ''}${skillList(skills).replace('모든 Bot이 따르게 되는 스킬', '이 Bot에 추가되는 스킬')}`,
-    });
-    if (response !== 0) return null;
-    const convId = actions.createBot(typeof tpl.name === 'string' ? tpl.name : undefined);
+    if (!canceled) return readTemplate(filePaths[0]);
+  },
+  async shareTemplate(input: SharedTemplate, target: 'copy' | 'file') {
+    const tpl = template(input);
+    const code = JSON.stringify(tpl);
+    if (target === 'copy') clipboard.writeText(code);
+    else if (target === 'file') {
+      const name = tpl.name.replace(/[/\\:\x00-\x1f]/g, '_');
+      const { canceled, filePath } = await dialog.showSaveDialog(mainWindow(), { defaultPath: name + '.octocrew.json' });
+      if (canceled || !filePath) return false;
+      fs.writeFileSync(filePath, code);
+    } else throw new Error('공유 방법을 확인해 주세요');
+    return true;
+  },
+  saveTemplate(input: SharedTemplate) {
+    const tpl = template(input);
+    const match = state.templates.find(({ id, ...saved }) => isDeepStrictEqual(saved, tpl));
+    if (match) return match.id;
+    const id = store.id('tpl');
+    state.templates.push({ id, ...tpl });
+    return id;
+  },
+  deleteTemplate(id: string) {
+    state.templates = state.templates.filter(t => t.id !== id);
+  },
+  createTemplateBot(input: SharedTemplate): string {
+    const { name, skills, octocrewTemplate, ...look } = template(input);
+    const convId = actions.createBot(name, look);
     const bot = getBot(findConv(convId).botIds[0]);
-    Object.assign(bot, cleanLook({ label: typeof tpl.label === 'string' ? tpl.label : '', ...(tpl.color ? { color: tpl.color } : {}), systemPrompt: prompt, model: typeof tpl.model === 'string' ? tpl.model : '' }));
-    for (const s of skills) {
-      const existing = state.skills.find((x) => x.name === s.name);
-      if (existing) { if (!bot.skillIds.includes(existing.id)) bot.skillIds.push(existing.id); } else addSkill(s, 'user', [bot]);
-    }
+    bot.fromTemplate = true;
+    bot.serverIds = [];
+    bot.skillIds = [];
+    for (const skill of skills) addSkill(skill, 'template', [bot]).ownerId = bot.id;
     return convId;
   },
 };
@@ -1884,7 +2057,7 @@ export type Actions = typeof actions;
 
 // These actions leave state.json alone. Login status publishes its own refresh.
 const QUERIES = new Set<keyof Actions>([
-  'listFiles', 'hostInfo', 'getUsage', 'checkUpdates', 'openFile', 'revealWorkspace', 'generateIcon', 'readFile', 'micAccess', 'transcribe',
+  'botTemplate', 'previewTemplate', 'shareTemplate', 'listFiles', 'hostInfo', 'getUsage', 'checkUpdates', 'openFile', 'revealWorkspace', 'generateIcon', 'readFile', 'micAccess', 'transcribe',
   'refreshClaude', 'refreshChatgpt', 'logoutClaude', 'logoutChatgpt',
 ]);
 // Only the app's own page may call actions: not a subframe, not a navigated-away page.
@@ -1940,9 +2113,10 @@ app.whenReady().then(async () => {
   refreshClaude();
   refreshChatgpt();
   refreshModels();
+  watchRoutineIdle();
   createWindow();
   if (secretStorage.needsLegacyImport) {
-    triggers.sync(state.routines, fireEvent, readSecrets().__webhooks);
+    registerTriggers();
     void importLegacySecrets();
   } else void syncTriggers();
   setInterval(tickRoutines, 30_000);

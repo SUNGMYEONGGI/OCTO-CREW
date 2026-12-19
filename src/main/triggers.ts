@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
-import type { Routine, Schedule } from '../shared/types';
+import type { Routine } from '../shared/types';
+import { isEvent } from '../shared/schedule';
 
 type Fire = (routine: Routine, event: string) => void;
 interface Watch {
@@ -27,7 +28,6 @@ interface Pr {
   url: string;
   author?: { login?: string };
 }
-const isEvent = (s: Schedule): boolean => s.type === 'webhook' || s.type === 'file' || s.type === 'github';
 
 const PORT = 47819; // webhooks: POST http://127.0.0.1:47819/hook/<key> with Authorization: Bearer <token>
 const DEBOUNCE_MS = 5000;
@@ -36,7 +36,7 @@ const GITHUB_POLL_MS = 5 * 60_000;
 let server: http.Server | null = null;
 let port = PORT; // the port actually bound (tests pass 0 for a free one)
 let listening: Promise<boolean> = Promise.resolve(false);
-let byKey = new Map<string, Routine>(); // webhook key -> routine
+const byKey = new Map<string, { routine: Routine }>(); // one registration per live webhook
 let tokens: Record<string, string> = {}; // routine id -> bearer token (kept in secrets.bin, never in the URL)
 const watchers = new Map<string, Watch>(); // routine id -> watched folder
 const github = new Map<string, GithubPoll>(); // routine id -> PR snapshot
@@ -45,15 +45,17 @@ const webhookUrl = (key: string): string => `http://127.0.0.1:${port}/hook/${key
 
 function startServer(fire: Fire, want: number) {
   const srv = http.createServer((req, res) => {
-    const key = req.url?.match(/^\/hook\/([\w-]+)$/)?.[1];
-    const routine = req.method === 'POST' && key ? byKey.get(key) : undefined;
-    if (!routine) return void res.writeHead(404).end();
+    const key = req.url?.match(/^\/hook\/([\w-]+)$/)?.[1] || '';
+    const entry = req.method === 'POST' && byKey.get(key);
+    if (!entry) return void res.writeHead(404).end();
+    const { routine } = entry;
     // The URL is shown in chat and given to the model; the token isn't. A header
     // also keeps web pages out: setting it forces a CORS preflight we never answer.
     if (!authorized(req.headers.authorization, tokens[routine.id])) return void res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
     let body = '';
     req.on('data', (chunk) => { if (body.length < 64_000) body += chunk; });
     req.on('end', () => {
+      if (byKey.get(key) !== entry || !authorized(req.headers.authorization, tokens[routine.id])) return void res.writeHead(409).end();
       res.writeHead(202).end('ok');
       fire(routine, `웹훅 요청 (${req.headers['content-type'] || 'text'}):\n${body.slice(0, 8000) || '(본문 없음)'}`);
     });
@@ -79,10 +81,11 @@ function watchFolder(routine: Routine, path: string, fire: Fire): Watch {
   const entry: Watch = { path, files: new Set(), timer: undefined };
   try {
     entry.watcher = fs.watch(entry.path, { recursive: true }, (_type, file) => {
-      if (!file || file.split('/').some((p) => p.startsWith('.'))) return;
+      if (watchers.get(routine.id) !== entry || !file || file.split('/').some((p) => p.startsWith('.'))) return;
       entry.files.add(file);
       clearTimeout(entry.timer);
       entry.timer = setTimeout(() => {
+        if (watchers.get(routine.id) !== entry) return;
         const files = [...entry.files];
         entry.files.clear();
         fire(routine, `폴더 ${entry.path}에서 바뀐 파일 ${files.length}개:\n${files.slice(0, 50).map((f) => `- ${f}`).join('\n')}`);
@@ -103,7 +106,7 @@ const ghPrs = (repo: string) => new Promise<Pr[]>((resolve, reject) => {
 async function pollGithub(routine: Routine, entry: GithubPoll, fire: Fire) {
   entry.last = Date.now();
   const prs = await ghPrs(entry.repo).catch(() => null);
-  if (!prs) return;
+  if (!prs || github.get(routine.id) !== entry) return;
   const seen = entry.seen;
   const changed = seen ? prs.filter((p) => seen.get(p.number) !== p.updatedAt) : [];
   entry.seen = new Map(prs.map((p) => [p.number, p.updatedAt])); // first poll only records a baseline
@@ -114,8 +117,8 @@ async function pollGithub(routine: Routine, entry: GithubPoll, fire: Fire) {
 function sync(routines: Routine[], fire: Fire, webhookTokens: Record<string, string> = {}, want = PORT): void {
   tokens = webhookTokens;
   const live = routines.filter((r) => r.enabled && isEvent(r.schedule));
-  byKey = new Map();
-  for (const r of live) if (r.schedule.type === 'webhook') byKey.set(r.schedule.key, r);
+  for (const [key, entry] of byKey) if (!live.includes(entry.routine)) byKey.delete(key);
+  for (const r of live) if (r.schedule.type === 'webhook' && !byKey.has(r.schedule.key)) byKey.set(r.schedule.key, { routine: r });
   if (byKey.size && !server) startServer(fire, want);
   for (const [id, w] of watchers) {
     if (!live.some((r) => r.id === id && r.schedule.type === 'file' && r.schedule.path === w.path)) { w.watcher?.close(); clearTimeout(w.timer); watchers.delete(id); }
@@ -138,6 +141,9 @@ function stop(): void {
   server = null;
   for (const w of watchers.values()) { w.watcher?.close(); clearTimeout(w.timer); }
   watchers.clear();
+  byKey.clear();
+  github.clear();
+  tokens = {};
 }
 
 const ready = (): Promise<boolean> => listening;

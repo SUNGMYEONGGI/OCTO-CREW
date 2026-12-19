@@ -2,7 +2,9 @@
 import type { Actions } from '../main/main';
 import { APP_TOOLS, UNATTENDED } from '../shared/types';
 import type { Broadcast, Effect, Provider, Settings, Skill, Usage } from '../shared/types';
-import { h, fill, $, act, icon, editing, openModal, closeModal, userAvatar, toggle, avatar, popover, toast, modelName, modelOptions, outcomeLabel, type Child } from './ui';
+import { h, fill, $, act, icon, editing, openModal, closeModal, userAvatar, toggle, avatar, popover, toast, modelName, modelOptions, outcomeLabel, dialog, skillDetail, type Child } from './ui';
+import { isEvent } from '../shared/schedule';
+import { openRoutine, resumeButton, routineWhen } from './routines';
 import { LOGOS } from './logos';
 
 type Tab = 'general' | 'computer' | 'usage' | 'update' | 'skills' | 'routines' | 'activity';
@@ -12,15 +14,13 @@ type ProviderView = { id?: string; kind: Provider['kind'] | 'chatgpt'; name?: st
 type ModelItem = { value: string; label: string };
 type ModelGroup = { name: string; logo: Child; items: ModelItem[] };
 
-// Four tabs in the nav. Skills, routines and the activity log have no nav entry;
-// they open from the command palette, Bot 설정 and 지원.
 export const SETTINGS_TABS: [Tab, string, string, boolean?][] = [
   ['general', '일반', 'gear'],
   ['computer', '컴퓨터', 'monitor'],
   ['usage', '사용량 및 청구', 'chart'],
   ['update', '업데이트', 'update'],
-  ['skills', '스킬', 'sparkle', true],
-  ['routines', '루틴', 'clock', true],
+  ['skills', '스킬', 'sparkle'],
+  ['routines', '루틴', 'clock'],
   ['activity', '활동 기록', 'list', true],
 ];
 
@@ -65,6 +65,12 @@ function draw(force: boolean): void {
   if (!tab) return;
   fill(content, h('h2', {}, SETTINGS_TABS.find(([k]) => k === tab)?.[1]), ...VIEWS[tab]());
   if (!force) content.scrollTop = scroll;
+}
+
+function skillSource(s: Skill): string {
+  if (s.source === 'user') return '사용자';
+  if (s.source === 'template') return '템플릿';
+  return '플러그인 · ' + (S.plugins.find((p) => p.id === s.source)?.name || '알 수 없음');
 }
 
 const row = (label: string, control: Child, desc: string | null = null) => h('div', { class: 'srow' }, h('div', { class: 'grow' }, h('div', { class: 'label' }, label), desc ? h('div', { class: 'desc' }, desc) : null), control);
@@ -425,7 +431,10 @@ const VIEWS: Record<Tab, () => Child[]> = {
       h('div', { class: 'btns', style: 'margin:0 0 14px' }, h('button', { class: 'btn primary', onclick: () => { editingSkill = {}; draw(true); } }, '새 스킬 추가')),
       h('div', { class: 'group' }, S.skills.length ? S.skills.map((s) => h('div', { class: 'srow' },
         icon('sparkle', 17),
-        h('div', { class: 'grow' }, h('div', { class: 'label' }, s.name, s.source !== 'user' ? h('span', { class: 'badge', style: 'margin-left:6px' }, S.plugins.find((p) => p.id === s.source)?.name || '플러그인') : null), h('div', { class: 'desc' }, s.description)),
+        h('div', { class: 'grow' }, h('div', { class: 'label' }, s.name, h('span', { class: 'badge', style: 'margin-left:6px' }, skillSource(s), s.disabled ? ' · 꺼짐' : '')), h('div', { class: 'desc' }, s.description)),
+        h('button', { class: 'btn', onclick: () => openModal(dialog('스킬 전문',
+          skillDetail(s, skillSource(s) + (s.disabled ? ' · 꺼짐' : '')),
+          h('button', { class: 'btn', onclick: () => openSettings('skills') }, '스킬 목록'), 'wide')) }, '전문 보기'),
         s.source === 'user' ? h('button', { class: 'btn', onclick: () => { editingSkill = s; draw(true); } }, '편집') : null,
         s.source === 'user' ? h('button', { class: 'x', onclick: () => act('deleteSkill', s.id) }, '×') : null))
         : h('div', { class: 'srow muted' }, '아직 스킬이 없어요')),
@@ -435,12 +444,33 @@ const VIEWS: Record<Tab, () => Child[]> = {
   routines() {
     const bot = (id: string) => S.bots.find((b) => b.id === id);
     const conv = (id: string) => S.convs.find((c) => c.id === id);
+    const edit = (r?: Broadcast['routines'][number]) => openRoutine(S, r?.convId, r, () => openSettings('routines'));
+    const optIn = toggle(S.settings.pauseRoutinesWhenIdle, v => {
+      optIn.blur();
+      set({ pauseRoutinesWhenIdle: v });
+    });
+    optIn.setAttribute('aria-label', '장기 부재 시 일시정지');
+    const hours = h('input', { class: 'field', type: 'number', name: 'routineIdleHours', 'aria-label': '부재 기준 시간',
+      min: 1, step: 1, value: S.settings.routineIdleHours, style: 'width:86px' });
+    hours.onchange = () => {
+      if (Number.isSafeInteger(hours.valueAsNumber) && hours.valueAsNumber >= 1) set({ routineIdleHours: hours.valueAsNumber });
+      else {
+        hours.value = String(S.settings.routineIdleHours);
+        toast('부재 시간은 1 이상의 정수로 입력해 주세요');
+      }
+    };
     return [
-      h('p', { class: 'muted small' }, '루틴은 Bot이 일정에 따라 실행하는 반복 작업이에요. 채팅으로 설정해 달라고 요청하세요. 최소 15분 간격, 최대 20개, 10번 연속 실패하면 자동으로 꺼져요.'),
-      h('div', { class: 'group' }, S.routines.length ? S.routines.map((r) => h('div', { class: 'srow' },
+      h('div', { class: 'group routine-idle' },
+        row('장기 부재 시 일시정지', optIn, 'Mac을 사용하지 않으면 시간 루틴과 이벤트 처리를 멈춰요. 돌아오면 메인 Bot이 알려드려요.'),
+        S.settings.pauseRoutinesWhenIdle && row('부재 기준', h('label', { class: 'row' }, hours, '시간')),
+        S.routinePause && row('자동 실행 일시정지 중', resumeButton(S.routinePause.id), '직접 다시 시작할 때까지 기다려요. 놓친 일정과 이벤트는 건너뛰어요.')),
+      h('div', { class: 'row' }, h('p', { class: 'muted small grow' }, '최소 15분 간격으로 최대 20개까지 켤 수 있어요. 10번 연속 실패하면 자동으로 꺼져요.'),
+        h('button', { class: 'btn', onclick: () => edit() }, '일정 추가')),
+      h('div', { class: 'group routine-list' }, S.routines.length ? S.routines.map((r) => h('div', { class: 'srow' },
         avatar(bot(r.botId), 26),
         h('div', { class: 'grow' }, h('div', { class: 'label' }, r.prompt),
-          h('div', { class: 'desc' }, `${S.routineInfo[r.id]?.when || ''} · ${conv(r.convId)?.name || bot(r.botId)?.name || ''} · 마지막 실행 ${r.lastRun ? new Date(r.lastRun).toLocaleString() : '없음'}${r.failures ? ` · 연속 실패 ${r.failures}` : ''}`)),
+          h('div', { class: 'desc' }, `${routineWhen(S, r)} · ${conv(r.convId)?.name || bot(r.botId)?.name || ''} · 마지막 실행 ${r.lastRun ? new Date(r.lastRun).toLocaleString() : '없음'}${r.failures ? ` · 연속 실패 ${r.failures}` : ''}`)),
+        !isEvent(r.schedule) && h('button', { class: 'btn ghost', onclick: () => edit(r) }, '편집'),
         toggle(r.enabled, (v) => act('setRoutineEnabled', r.id, v)),
         h('button', { class: 'x', onclick: () => act('deleteRoutine', r.id) }, '×')))
         : h('div', { class: 'srow muted' }, '아직 루틴이 없어요')),
