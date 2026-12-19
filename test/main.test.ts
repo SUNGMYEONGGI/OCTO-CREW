@@ -728,8 +728,20 @@ test('rename distinguishes a missing Keychain item from cancellation and timeout
   assert.throws(() => rename.keychainResult(Object.assign(new Error('timeout'), { killed: true, signal: 'SIGTERM', code: null }), ''));
 });
 
-test('rename ignores missing macOS Keychain items (#91)', { skip: process.platform !== 'darwin' }, async () => {
-  assert.equal(await rename.legacyPassword(`OCTO CREW Test 91 Missing ${crypto.randomUUID()}`), null);
+test('rename ignores missing macOS Keychain items (#91)', { skip: process.platform !== 'darwin' }, async (t) => {
+  const dir = tempDir(t);
+  fs.writeFileSync(path.join(dir, 'security'), `#!/bin/sh
+[ "$*" = "find-generic-password -w -s Test App Safe Storage" ] || exit 2
+exit 44
+`, { mode: 0o700 });
+  const previous = process.env.PATH;
+  process.env.PATH = dir;
+  try {
+    assert.equal(await rename.legacyPassword('Test App'), null);
+  } finally {
+    if (previous === undefined) delete process.env.PATH;
+    else process.env.PATH = previous;
+  }
 });
 
 test('rename merges workspace folders without overwriting conflicts', (t) => {
