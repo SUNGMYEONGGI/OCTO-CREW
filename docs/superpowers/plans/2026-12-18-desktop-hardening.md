@@ -69,6 +69,6 @@
 
 - [x] `README.md`에서 서버 수명, 셸 제한, 저장 방식, 기억 한도, 테스트 절차를 코드와 비교한다.
 - [x] `npm run typecheck`, `npm test`, `npm run build`, `npm run test:electron`, `npm run site`, `git diff --check`를 실행해 실패 원인을 확인하고 수정한다.
-- [ ] 독립 리뷰와 재검증 결과를 기록한다. 실제 계정 호출과 배포는 제외한다.
+- [x] 독립 리뷰와 재검증 결과를 [TODO.md](../../../TODO.md)에 기록했다. 실제 계정 호출과 배포는 제외했다.
 
 원격 게시 단계에서는 별도 승인 후 각 이슈를 연결해 `develop` 대상 PR을 만든다.
