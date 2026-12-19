@@ -6,7 +6,7 @@
 
 **A team of AI coworkers that lives on your Mac and runs on the subscriptions you already pay for.** Give each Bot a name, a personality, a model, a memory and a folder of its own, then talk to them the way you talk to people: in DMs, in groups and in threads.
 
-Claude Bots run on the Claude Agent SDK with your Claude login. ChatGPT Bots and image generation run on the Codex SDK with your ChatGPT login. No API keys, no server, no database: one desktop app, and everything stays on your machine.
+Claude Bots use your Claude login through the Claude Agent SDK. ChatGPT Bots and image generation use your ChatGPT login through the Codex SDK. OCTO CREW saves chat history on your Mac. The model provider receives your requests and the context the Bot needs, and connected apps receive the arguments you send them.
 
 [**Website**](https://sungmyeonggi.github.io/OCTO-CREW/) · [**Download**](https://github.com/SUNGMYEONGGI/OCTO-CREW/releases/latest/download/OCTO-CREW-arm64.dmg) · [**Quick start**](#quick-start) · [**Features**](#features) · [**Architecture**](#architecture) · [**Security model**](#security-model) · [**Build and release**](#build-and-release)
 
@@ -35,12 +35,12 @@ Each Bot is configuration, not code:
 - a **system prompt** that sets its role and personality,
 - a **model**: any Claude model your subscription offers, or a ChatGPT model through Codex,
 - **skills** it can load on demand and **MCP servers** it may use,
-- a **memory**: a list of facts about you that it reads every turn and you can edit,
+- an editable **memory** of facts, with recent additions and edits first in the prompt,
 - a **workspace**: its own folder, which is "its computer". Files it saves there show up in the library panel.
 
 Bots work together. The main Bot gets a list of the team and their roles in its system prompt, and delegates with `message_bot`. Independent tasks go to several Bots at once. In a thread, anybody, human or Bot, can pull another Bot in with `@name`, and the Bots carry the conversation between themselves while you watch or step in.
 
-Everything a Bot does to your computer or to a connected app passes through one gateway that decides first and records afterwards. See [Security model](#security-model).
+OCTO CREW reviews Claude tool calls and the app tools available to Codex. Codex handles its own shell and file operations in a sandbox. See [Security model](#security-model).
 
 ## Built on two agent SDKs
 
@@ -49,7 +49,7 @@ Everything a Bot does to your computer or to a connected app passes through one 
 | [Claude Agent SDK](https://docs.claude.com/en/docs/agent-sdk/overview) (`@anthropic-ai/claude-agent-sdk`) | Claude Bots, conversation summaries | The Claude Code login on this Mac (subscription), or an Anthropic API key, or any Anthropic-compatible endpoint |
 | [Codex SDK](https://github.com/openai/codex) (`@openai/codex-sdk`) | ChatGPT Bots, image generation, profile icons | The Codex (ChatGPT) login, kept in an app-private `CODEX_HOME` |
 
-Both engines see the same app tools (`ask_user`, `remember`, `message_bot`, ...). Claude Bots use an in-process MCP server. Codex Bots share one loopback HTTP listener on a random port. Each turn has its own bearer token, which expires when the turn ends.
+Both engines see the same app tools (`ask_user`, `remember`, `message_bot`, ...). Claude Bots use an in-process MCP server. Codex Bots share one loopback HTTP listener on a random port. Each turn has its own bearer token, which expires when the turn ends. The Claude SDK opens the external MCP servers you grant to a Bot for each turn. OCTO CREW checks server status and tool lists separately and closes those connections after each check.
 
 ## Requirements
 
@@ -146,7 +146,7 @@ The app picks up your Claude Code login on first launch. If it does not, open �
 - **Bot-to-Bot delegation**: `message_bot` drops a message in the target Bot's DM and returns its answer. If the target is busy, the call waits up to 10 minutes rather than fail.
 - **Threads where Bots talk to each other**: mentions in a thread reach any Bot; without a mention the thread's participants answer. Replies hand off from Bot to Bot inside the thread.
 - **Who is doing what**: pulsing dots in the Bot's color while it works, an activity row naming every Bot at work, and a tasks panel with the last 30 runs.
-- **Memory you can edit**: Bots save facts with `remember` and drop them with `forget`. Edit any entry inline, or import up to 200 at once from another assistant with a copy-paste prompt.
+- **Memory you can edit.** You can save up to 500 facts per Bot, add up to 2,000 characters per fact and import up to 200 at a time. Bots can use `remember` and `forget`. Each prompt includes up to 12,000 characters of memory, starting with the latest edits. Older entries that exceed the limits stay on disk. You can shorten or delete them.
 - **Long conversations stay usable**: when a new session would replay more than 40,000 characters of history, older messages are summarized with Haiku and the last 20 are kept verbatim. The summary is cached and refreshed after 40 more messages. 대화 압축 does it on demand.
 - **Routines on a clock**: daily at `HH:MM`, or every N minutes with a 15-minute floor. At most 20 enabled, and 10 failures in a row switch a routine off.
 - **Routines on events**:
@@ -211,7 +211,7 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 
 ## Configuration
 
-Everything is set in the app; there is no `.env`. What is stored where:
+You can change these settings in the app.
 
 | Path (under `~/Library/Application Support/OCTO CREW/`) | Contents |
 | --- | --- |
@@ -220,6 +220,8 @@ Everything is set in the app; there is no `.env`. What is stored where:
 | `codex/` | The app-private `CODEX_HOME` for ChatGPT Bots. |
 | `icons/`, `codex-inbox/` | Generated images and their inputs. |
 | `bin/stt` | The compiled speech recognition helper. |
+
+OCTO CREW saves plain-text history and encrypted keys in separate, owner-only files. It writes changes to a temporary file before replacing the previous copy. If the app cannot read your history, it stops before opening a new profile. If a save fails, you can cancel quitting, free up space and try again. During an upgrade, look for `OCTO CREW.before-migration-*` next to the data folder if you need files from a folder that existed before the move.
 
 Each Bot's working folder is `~/Library/Application Support/OCTO CREW Workspaces/<botId>/`, next to the data folder rather than inside it, so a step up from a Bot's folder reaches other Bots' folders, never `state.json` or `secrets.bin`. v0.4.6 moves older `workspaces/` folders there on first launch, with their Claude sessions.
 
@@ -240,7 +242,9 @@ Settings worth knowing:
 │                                                                                │
 │  main.ts ── actions, Bot turns, delegation, notifications, broadcast           │
 │     │                                                                          │
-│     ├── store.ts ......... state.json (+ secrets.bin via safeStorage)          │
+│     ├── state-sync.ts .... chat changes, status updates, save timing           │
+│     ├── store.ts ......... state.json                                          │
+│     ├── secrets.ts ....... secrets.bin via safeStorage                         │
 │     ├── gateway.ts ....... allow / ask / deny, account-write block, audit      │
 │     ├── routines.ts ...... schedules and limits                                │
 │     ├── triggers.ts ...... webhook server :47819, folder watch, gh polling     │
@@ -254,7 +258,7 @@ Settings worth knowing:
 │                                                                                │
 └──────────────────────────────────────▲─────────────────────────────────────────┘
                                        │ preload.ts: window.desktop
-                                       │ init() · act(name, ...args) · onState · onStream
+                                       │ init() · act(...) · onState · onPatch · onStream
 ┌──────────────────────────────────────┴───────── Renderer ──────────────────────┐
 │  app.ts (sidebar, chat, threads, panels) · settings.ts · apps.ts               │
 │  rich.ts (Markdown, Mermaid, KaTeX, CSV) · ui.ts (elements, icons, popovers)   │
@@ -275,17 +279,20 @@ The code is TypeScript in strict mode. `tsc` only type-checks; [esbuild](https:/
 | `src/main/providers.ts` | Claude login, API key and custom endpoint providers. |
 | `src/main/mcp.ts`, `oauth.ts`, `plugins.ts` | Outside MCP servers, their OAuth sign-in, plugins. |
 | `src/main/transcript.ts` | Turns a chat (DM, group, thread) into the next prompt. |
-| `src/main/store.ts` | Default state and migrations. |
+| `src/main/store.ts`, `rename.ts` | Default state, file replacement and profile migrations. |
+| `src/main/state-sync.ts`, `src/shared/state-patch.ts` | Detect chat edits, schedule saves and apply updates in the renderer. |
+| `src/main/secrets.ts` | Load keys once, serialize asynchronous writes and recover older keys. |
+| `src/main/memory.ts`, `src/renderer/memory.ts` | Memory limits, prompt selection, editing and imports. |
 | `src/main/stt.swift` | On-device speech recognition. |
-| `src/preload/preload.ts` | The bridge: `init`, `act`, `onState`, `onStream`. |
+| `src/preload/preload.ts` | The bridge between renderer and main process. |
 | `src/renderer/` | The UI: `app.ts`, `settings.ts`, `apps.ts`, `rich.ts`, `ui.ts`, `index.html`, `styles.css`. |
 | `src/shared/types.ts` | Types both processes share: `Bot`, `Conv`, `Message`, `Settings`, `Broadcast`, `DesktopApi`. |
-| `test/main.test.ts` | Unit tests for the gateway, routines, store, tools, transcript, providers, MCP config and plugins. |
+| `test/*.test.ts`, `test/electron.ts` | Independent Node tests and an Electron smoke test with a temporary profile. |
 | `site/` | The landing page at [sungmyeonggi.github.io/OCTO-CREW](https://sungmyeonggi.github.io/OCTO-CREW/). |
 
 The bridge is typed end to end: `act` takes an action name from `Actions` (`typeof actions` in `main.ts`), checks its arguments against that action's parameters and resolves to its return type, so a renamed action or a changed signature fails `npm run typecheck` in the renderer.
 
-The renderer never touches Node. It calls `act(name, ...args)`; the main process runs the action and broadcasts the new state, and streams tokens over `onStream`.
+On startup and reload, the renderer gets a full snapshot via `onState`. After that, the main process sends changed fields and message rows via `onPatch` and answer text via `onStream`. Login and progress updates alone do not write chat history. The main process schedules a save after 400 ms of inactivity or every two seconds during continuous edits. It flushes pending changes before exit.
 
 ## Build and release
 
@@ -359,13 +366,16 @@ npm start                                                       # build and run 
 npm run build && npx electron . --remote-debugging-port=9333   # with DevTools over CDP
 npm run typecheck
 npm test
+npm run build
+npm run test:electron                                          # run after the app build
+npm run site
 ```
 
 Running from source stores data in `~/Library/Application Support/OCTO CREW Dev`; the installed app uses `OCTO CREW` (an older `PixelBot` or `CharacterBot` folder moves over on first launch), so a fresh install starts at the first-run setup (account sign-in, name, starter team, first task).
 
 Optional cloud backup on Supabase: see [docs/supabase.md](docs/supabase.md).
 
-Every change needs `npm run build` (which `npm start` runs) and a restart. Pull requests and branches other than `main` run `.github/workflows/ci.yml`: typecheck, tests, the app build and the site build.
+Rebuild and restart after a change. `npm start` does both. On pull requests and pushes outside `main`, [CI](.github/workflows/ci.yml) runs `npm ci`, `npm audit --audit-level=high` and the five checks above. The Electron test opens the bundled renderer with a temporary profile, edits a Bot, streams a reply, reloads the window and checks the saved history.
 
 ## Limitations
 
