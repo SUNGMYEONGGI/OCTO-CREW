@@ -189,7 +189,7 @@ function specs(ctx: ToolCtx): Spec[] {
     spec('message_team', '팀(그룹 채팅)에 메시지를 올리고 팀원들의 답을 받아옵니다. mention에 이름을 주면 그 Bot들만, 비우면 팀원 모두가 동시에(최대 3명씩) 답합니다. 파일은 attachments로 넘기세요.', {
       team: z.string(), message: z.string(), mention: z.array(z.string()).optional(), attachments,
     }, async ({ team, message, mention, attachments: files }) => ctx.messageTeam(team, message, mention, files)),
-    spec('request_meeting_approval', '사용자가 요청하지 않은 회의 초대를 발견하면 참석 여부를 묻는 회의 카드를 보여줍니다. 호출한 뒤에는 바로 턴을 끝내고 사용자의 결정을 기다리세요. 수락·거절하면 캘린더에 응답할 권한이 한 번 주어집니다.', {
+    spec('request_meeting_approval', '사용자가 요청하지 않은 회의 초대를 발견하면 참석 여부를 묻는 회의 카드를 보여줍니다. 호출한 뒤에는 바로 턴을 끝내고 사용자의 결정을 기다리세요. 사용자가 직접 응답한다고 하면 캘린더에 답하지 마세요.', {
       title: z.string(), start: z.string().describe('시작 시각 (예: 10월 24일 (금) 오후 3:00)'), end: z.string().optional(),
       organizer: z.string().optional(), location: z.string().optional(), event_id: z.string().optional(),
     }, async () => '회의 카드를 보여줬습니다. 턴을 끝내고 사용자의 결정을 기다리세요.'),

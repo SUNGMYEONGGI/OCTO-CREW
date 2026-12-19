@@ -183,7 +183,7 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 | `create_bot` / `update_bot` | Creates a Bot with a name, role, instructions and model, or changes them. |
 | `create_team` / `add_to_team` | Creates a team chat with the given Bots, or adds members. |
 | `message_team` | Posts to a team chat and returns the members' replies. |
-| `request_meeting_approval` | Asks whether to accept a meeting invite you did not request; your answer grants one calendar reply. |
+| `request_meeting_approval` | Asks whether to accept an invitation. With account writes enabled and one Google Calendar connection, the same Bot can send the selected reply once in that chat within five minutes. A different event, calendar, comment or response still goes through normal review. |
 | `search_conversations` | Finds messages in the chats this Bot is in (all words, newest first). |
 | `track_tasks` | Shows this chat's goal and checklist above the composer; each call replaces the list. |
 

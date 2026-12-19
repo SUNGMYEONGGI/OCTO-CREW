@@ -12,7 +12,7 @@ import * as agent from './agent';
 import * as mcp from './mcp';
 import * as tools from './tools';
 import * as gateway from './gateway';
-import { authorize, clearReviewCache } from './review';
+import { authorize, clearReviewCache, setMeetingReply, useMeetingReply } from './review';
 import * as routines from './routines';
 import * as triggers from './triggers';
 import * as plugins from './plugins';
@@ -96,8 +96,6 @@ const runtime = {
   history: [] as RunRecord[],
 };
 const approvals = new Map<string, ApprovalDone>(); // approval id -> resolve
-// botId -> the one calendar reply the user okayed on a meeting card: that chat, that event, for 5 minutes.
-const grants = new Map<string, { convId: string; eventId: string; until: number }>();
 
 // ---------- persistence & broadcast ----------
 
@@ -537,15 +535,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       state, servers, turnKeys, signal: toolSignal,
       where: { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() },
       judge: (rules) => agent.judgeRules({ rules, call, env: agentEnv(secrets) }),
-      skipDraft: () => {
-        const grant = grants.get(bot.id);
-        if (/calendar|event/i.test(call.name) && grant && grant.convId === conv.id && Date.now() < grant.until
-          && JSON.stringify(call.args).includes(grant.eventId)) {
-          grants.delete(bot.id);
-          return true;
-        }
-        return bot.drafts === false;
-      },
+      skipDraft: () => (initiator === 'user' && useMeetingReply(bot.id, conv.id, call, servers)) || bot.drafts === false,
     }, () => askApproval(conv, bot, call, toolSignal));
     if (state.rules.length !== before) sync.change();
     const { effect, updatedInput } = decision;
@@ -1249,16 +1239,13 @@ const actions = {
     if (msg.card?.type === 'question') msg.card.answer = option;
     postUserMessage(conv, { content: option, ...(msg.threadOf ? { threadOf: msg.threadOf } : {}) });
   },
-  // choice: accept | decline | later. Accept/decline lets the bot answer the
-  // invite on the calendar once without another approval.
   answerMeeting(convId: string, msgId: string, choice: 'accept' | 'decline' | 'later') {
     const conv = findConv(convId);
     const msg = editMessage(conv, msgId);
-    if (msg.card?.type !== 'meeting') return;
+    if (msg.card?.type !== 'meeting' || msg.card.answer || !['accept', 'decline', 'later'].includes(choice)) return;
     msg.card.answer = choice;
+    if (msg.botId) setMeetingReply(state, msg.botId, convId, msg.card.event_id, choice);
     if (choice === 'later' || !msg.botId) return;
-    // Without an event id there is nothing to bind the grant to: the reply asks as usual.
-    if (typeof msg.card.event_id === 'string' && msg.card.event_id) grants.set(msg.botId, { convId, eventId: msg.card.event_id, until: Date.now() + 5 * 60_000 });
     const title = msg.card.title;
     const verb = choice === 'accept' ? '수락' : '거절';
     const blocked = state.settings.blockAccountWrites !== false;

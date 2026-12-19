@@ -22,6 +22,29 @@ const external = (call: Call) => call.name.startsWith('mcp__') && !call.name.sta
 const CACHE_LIMIT = 500;
 let cache = new Map<string, Effect | null>();
 
+const grants = new Map<string, { convId: string; eventId: string; serverId: string; response: string; until: number }>();
+const calendar = (s: State['mcpServers'][number]) => s.enabled && s.source === 'user' && s.url === 'https://calendarmcp.googleapis.com/mcp/v1';
+
+export function setMeetingReply(state: State, botId: string, convId: string, eventId: unknown, choice: 'accept' | 'decline' | 'later') {
+  grants.delete(botId);
+  if (state.settings.blockAccountWrites !== false || (choice !== 'accept' && choice !== 'decline') || typeof eventId !== 'string' || !eventId.trim()) return;
+  const calendars = state.mcpServers.filter(calendar);
+  if (calendars.length !== 1) return;
+  const response = choice === 'accept' ? 'accepted' : 'declined';
+  grants.set(botId, { convId, eventId, serverId: calendars[0].id, response, until: Date.now() + 5 * 60_000 });
+}
+
+export function useMeetingReply(botId: string, convId: string, call: Call, servers: State['mcpServers']) {
+  const grant = grants.get(botId);
+  if (!grant || grant.convId !== convId || Date.now() >= grant.until) return false;
+  const matches = servers.filter((s) => `mcp__${slug(s.name)}__respond_to_event` === call.name);
+  if (matches.length !== 1 || matches[0].id !== grant.serverId || !calendar(matches[0])) return false;
+  // Comments, alternate calendars and notification options need their own approval.
+  const { eventId, responseStatus, calendarId = 'primary', ...extra } = call.args;
+  if (eventId !== grant.eventId || responseStatus !== grant.response || calendarId !== 'primary' || Object.keys(extra).length) return false;
+  return grants.delete(botId);
+}
+
 export function clearReviewCache() {
   // Replacing the map also invalidates model calls still in flight.
   cache = new Map();

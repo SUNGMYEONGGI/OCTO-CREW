@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { parseReview } from '../src/main/agent';
-import { authorize, clearReviewCache, review } from '../src/main/review';
+import { authorize, clearReviewCache, review, setMeetingReply, useMeetingReply } from '../src/main/review';
 import { defaultState } from '../src/main/store';
 import { APP_TOOLS, type Initiator } from '../src/shared/types';
 import type { Call } from '../src/main/gateway';
@@ -91,6 +91,34 @@ test('only default drafts can be skipped, never a rule, conflict or failed revie
   ctx.judge = async () => [0, 1];
   assert.equal(await check('user'), 'ask');
   assert.equal(await check('routine'), 'deny');
+});
+
+test('a meeting card authorizes one matching calendar reply and no other action', (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const state = defaultState();
+  const servers = state.mcpServers = [{ id: 's', name: 'calendar', url: 'https://calendarmcp.googleapis.com/mcp/v1', source: 'user', enabled: true }];
+  const reply = { name: 'mcp__calendar__respond_to_event', args: { eventId: 'event-1', responseStatus: 'accepted' } };
+  const use = (call: Call = reply) => useMeetingReply('bot', 'c', call, servers);
+  setMeetingReply(state, 'bot', 'c', 'event-1', 'accept');
+  state.settings.blockAccountWrites = false;
+  assert.ok(!use(), 'no permission was issued while writes were blocked');
+  setMeetingReply(state, 'bot', 'c', 'event-1', 'accept');
+  assert.ok(!useMeetingReply('bot', 'other', reply, servers));
+  assert.ok(!useMeetingReply('other', 'c', reply, servers));
+  assert.ok(!useMeetingReply('bot', 'c', reply, [{ ...servers[0], url: 'https://example.org' }]));
+  assert.ok(!useMeetingReply('bot', 'c', reply, [...servers, { ...servers[0], id: 'other' }]));
+  assert.ok(!use({ ...reply, name: 'mcp__calendar__delete_event' }));
+  for (const patch of [{ eventId: 'event-10' }, { responseStatus: 'declined' }, { responseComment: 'extra' }, { calendarId: 'other' }]) {
+    assert.ok(!use({ ...reply, args: { ...reply.args, ...patch } }));
+  }
+  assert.ok(use());
+  assert.ok(!use());
+  setMeetingReply(state, 'bot', 'c', 'event-1', 'decline');
+  assert.ok(!use());
+  assert.ok(use({ ...reply, args: { ...reply.args, responseStatus: 'declined', calendarId: 'primary' } }));
+  setMeetingReply(state, 'bot', 'c', 'event-1', 'accept');
+  t.mock.timers.tick(5 * 60_000);
+  assert.ok(!use());
 });
 
 test('cached matches are bounded, scoped to input and cleared when rules change', async () => {
