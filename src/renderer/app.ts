@@ -10,6 +10,7 @@ import {
   toggle, popover, relativeDay, shapeOf, shapeMask, SHAPE_COUNT, CREW_COLORS, modelName, modelOptions, setAvatarState,
   type Child, type MenuItem,
 } from './ui';
+import { applyPatch } from '../shared/state-patch';
 import { searchMessages } from '../shared/search';
 import { md, renderDiagrams, openViewer, voiceBubble, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
 import { initOnboarding, renderOnboarding } from './onboarding';
@@ -59,7 +60,7 @@ function convAvatar(c: Conv, size: number): HTMLElement {
 }
 
 function preview(c: Conv): string {
-  const last = [...c.messages].reverse().find((m) => (m.role === 'user' || m.role === 'assistant') && m.content && !m.threadOf);
+  const last = c.messages.findLast((m) => (m.role === 'user' || m.role === 'assistant') && m.content && !m.threadOf);
   if (!last) return '새 대화';
   const who = last.role === 'assistant' && c.kind === 'group' ? `[${botById(last.botId)?.name?.split(' ')[0] || ''}] ` : '';
   return who + last.content.replace(/[*_`#>]/g, '').replace(/\s+/g, ' ');
@@ -1084,7 +1085,7 @@ async function viewFile(botId: string, rel: string) {
 
 function computerTab(c: Conv, bot: Bot): Child[] {
   const running = isRunning(c.id);
-  const lastTool = [...c.messages].reverse().find((m) => m.role === 'tool' && m.botId === bot.id);
+  const lastTool = c.messages.findLast((m) => m.role === 'tool' && m.botId === bot.id);
   const screen = running && lastTool
     ? h('div', { class: 'screen' }, h('pre', {}, `$ ${stepLabel(lastTool)}\n\n${(lastTool.content || '실행 중…').slice(-1500)}`))
     : h('div', { class: 'screen' }, h('div', { class: 'zz' }, 'z z'), h('span', { class: 'avatar', html: avatarSvg(0, '#8e8e8e', 34, { sleeping: true }) }), h('div', { style: 'font-weight:500;font-size:14px' }, '컴퓨터가 잠들어 있어요'));
@@ -1537,7 +1538,8 @@ function restyle(botId: string) {
 const streamIdle = new Map<string, ReturnType<typeof setTimeout>>();
 
 window.addEventListener('focus', () => S && render());
-window.desktop.onState((state) => {
+function receive(state: Broadcast) {
+  pendingStream.clear();
   const first = !S;
   for (const convId of S?.runtime.running || []) {
     const botId = S.runtime.active?.[convId]?.botId;
@@ -1550,7 +1552,9 @@ window.desktop.onState((state) => {
   S = state;
   renderOnboarding(state);
   render(first);
-});
+}
+window.desktop.onState(receive);
+window.desktop.onPatch((patch) => { if (S) receive(applyPatch(S, patch)); });
 
 // Pictures in the chat open full screen.
 document.addEventListener('click', (e) => {

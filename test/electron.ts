@@ -3,17 +3,10 @@ import { once } from 'node:events';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { StateSync } from '../src/main/state-sync';
 import * as store from '../src/main/store';
-import type { Broadcast, State } from '../src/shared/types';
-
-function snapshot(state: State): Broadcast {
-  return {
-    ...state, routineInfo: {}, mcpStatus: {}, models: [], appUpdate: null,
-    runtime: { pending: [], running: [], active: {}, started: {}, history: [] },
-    secretNames: [], legacySecrets: null, oauthConnected: [], hasGoogleClient: false,
-    providerKeys: [], claude: null, chatgpt: null, oauthRedirect: '', oauthRelay: '',
-  };
-}
+import type { Message } from '../src/shared/types';
+import { snapshot } from './snapshot';
 
 async function smoke() {
   const out = path.resolve(__dirname, '../out');
@@ -38,8 +31,15 @@ async function smoke() {
   });
 
   // The production main process probes local provider accounts on launch.
+  const state = store.load(file);
+  const view = snapshot(state);
+  let snapshots = 0;
+  const sync = new StateSync(state, () => view, (...[event, payload]) => {
+    if (event === 'state') snapshots++;
+    page.send(event, payload);
+  }, () => store.save(file, state), assert.ifError);
   ipcMain.handle('init', () => {
-    page.send('state', snapshot(store.load(file)));
+    sync.init();
     return true;
   });
   ipcMain.handle('act', (_event, name, id, patch) => {
@@ -47,30 +47,29 @@ async function smoke() {
     assert.equal(name, 'updateBot');
     assert.equal(id, initial.bots[0].id);
     assert.deepEqual(patch, { name: 'Orbit' });
-    const state = store.load(file);
     state.bots[0].name = patch.name;
-    store.save(file, state);
-    page.send('state', snapshot(state));
+    sync.change();
   });
 
-  async function expectBot(name: string) {
+  async function expectView(name: string, reply = '') {
     const deadline = Date.now() + 5_000;
     let actual;
     do {
       actual = await page.executeJavaScript(`(() => {
         const row = document.querySelector('#sidebar .conv.active .name');
         const input = document.querySelector('#panel .name-input');
-        return [row?.checkVisibility() && row.innerText, input?.checkVisibility() && input.value];
+        const bubble = document.querySelector('#chat [data-msg="reply"]');
+        return [row?.checkVisibility() && row.innerText, input?.checkVisibility() && input.value, bubble?.textContent.trim() || ''];
       })()`);
       assert.deepEqual(errors, []);
-      if (actual[0] === name && actual[1] === name) return;
+      if (actual[0] === name && actual[1] === name && actual[2] === reply) return;
       await delay(25);
     } while (Date.now() < deadline);
-    assert.deepEqual(actual, [name, name], 'Expected the bot name in the sidebar and detail panel');
+    assert.deepEqual(actual, [name, name, reply]);
   }
 
   await win.loadFile(path.join(out, 'renderer/index.html'));
-  await expectBot('Demo');
+  await expectView('Demo');
   await page.executeJavaScript(`(() => {
     const input = document.querySelector('#panel .name-input');
     input.focus();
@@ -78,12 +77,28 @@ async function smoke() {
     input.dispatchEvent(new Event('change', { bubbles: true }));
     input.blur();
   })()`);
-  await expectBot('Orbit');
+  await expectView('Orbit');
+  const chat = state.convs[0];
+  const reply: Message = { id: 'reply', role: 'assistant', botId: state.bots[0].id, content: '작업', ts: Date.now() };
+  chat.messages.push(reply);
+  sync.change();
+  await expectView('Orbit', '작업');
+  sync.stream(chat.id, reply, ' 중');
+  await expectView('Orbit', '작업 중');
+  view.claude = { checking: true };
+  sync.refresh();
+  reply.content = '**완료**';
+  sync.edit(chat, reply);
+  await expectView('Orbit', '완료');
+  assert.equal(snapshots, 1, 'edits must reach the renderer by patch');
   const loaded = once(page, 'did-finish-load');
   win.reload();
   await loaded;
-  await expectBot('Orbit');
-  console.log('Electron passed: initial render, bot rename and reload');
+  await expectView('Orbit', '완료');
+  assert.equal(snapshots, 2);
+  assert.ok(sync.flush());
+  assert.deepEqual(store.load(file), state);
+  console.log('Electron passed: initial render, bot rename, chat patch, stream, correction, reload and disk round trip');
 }
 
 app.whenReady().then(smoke).then(() => app.exit(0), (err) => {

@@ -37,6 +37,17 @@ test('store loads default bots and round-trips state', (t) => {
   assert.deepEqual(store.load(file), s);
 });
 
+test('store never treats unreadable or damaged history as a new profile', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'state.json');
+  assert.throws(() => store.load(dir));
+  for (const saved of ['{"bots":[', 'null', '[]', '{"convs":[{"id":"c"}]}', '{"audit":{}}']) {
+    fs.writeFileSync(file, saved);
+    assert.throws(() => store.load(file));
+    assert.equal(fs.readFileSync(file, 'utf8'), saved);
+  }
+});
+
 test('store migrates the old app tool prefix in saved rules (#97)', (t) => {
   const file = path.join(tempDir(t), 'state.json');
   const old = store.defaultState();
@@ -45,6 +56,29 @@ test('store migrates the old app tool prefix in saved rules (#97)', (t) => {
   const loaded = store.load(file);
   assert.equal(JSON.stringify(loaded).includes('mcp__characterbot__'), false);
   assert.equal(loaded.rules[0].tool, 'mcp__octocrew__update_bot');
+});
+
+test('migration only renames legacy tool references, leaving quoted text and arguments alone', (t) => {
+  const file = path.join(tempDir(t), 'state.json');
+  const old = store.defaultState();
+  const name = 'mcp__characterbot__remember';
+  const args = { text: name };
+  old.convs[0].messages.push(
+    { id: 'q', role: 'user', content: name, ts: 0 },
+    { id: 'a', role: 'assistant', content: '', ts: 1, toolCalls: [{ id: 't', name, args }] },
+    { id: 'r', role: 'tool', content: name, ts: 2, name, args },
+  );
+  old.audit.push({ id: 't', ts: 2, botId: 'b', convId: 'c', tool: name, initiator: 'user', args, effect: 'allow', outcome: 'ok', output: name });
+  store.save(file, old);
+  const { audit, convs } = store.load(file);
+  const [q, a, r] = convs[0].messages;
+  assert.equal(q.content, name);
+  assert.equal(r.content, name);
+  assert.equal(a.toolCalls![0].name, 'mcp__octocrew__remember');
+  assert.equal(r.name, 'mcp__octocrew__remember');
+  assert.equal(audit[0].tool, 'mcp__octocrew__remember');
+  assert.deepEqual(audit[0].args, args);
+  assert.equal(audit[0].output, name);
 });
 
 test('store migrates legacy agents and removes old settings', (t) => {

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync, execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import * as store from './store';
+import { StateSync } from './state-sync';
 import { SecretStorage, type SecretStore } from './secrets';
 import { memoryActions, memoryPrompt } from './memory';
 import * as agent from './agent';
@@ -26,7 +27,7 @@ import type { ThreadEvent, ThreadItem } from '@openai/codex-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { APP_TOOLS } from '../shared/types';
 import type {
-  ActiveRun, Approval, Attachment, Bot, Conv, Effect, Initiator, LoginStatus, McpServer, Message, ModelInfo,
+  ActiveRun, Approval, Attachment, Bot, Broadcast, Conv, Effect, Initiator, LoginStatus, McpServer, Message, ModelInfo,
   Provider, Routine, Rule, RunRecord, Section, Settings, Skill, State, Usage,
 } from '../shared/types';
 import type { Call } from './gateway';
@@ -59,7 +60,18 @@ function workspacesDir(): string {
 }
 
 // Takes effect on the next launch (settings › 일반 › 시스템).
-if (store.load(path.join(app.getPath('userData'), 'state.json')).settings.hardwareAcceleration === false) app.disableHardwareAcceleration();
+const dataDir = () => app.getPath('userData');
+const stateFile = path.join(dataDir(), 'state.json');
+const legacy = path.join(dataDir(), 'agents.json');
+const sourceFile = !fs.existsSync(stateFile) && fs.existsSync(legacy) ? legacy : stateFile;
+let state: State;
+try {
+  state = store.load(sourceFile);
+} catch {
+  dialog.showErrorBox('대화 파일을 열 수 없어요', `기존 대화를 보호하기 위해 앱을 종료합니다. 파일 형식과 읽기 권한을 확인해 주세요.\n${sourceFile}`);
+  process.exit(1);
+}
+if (state.settings.hardwareAcceleration === false) app.disableHardwareAcceleration();
 
 // Apps launched from Finder get a bare PATH; borrow the login shell's so
 // `npx`-based MCP servers and shell commands resolve.
@@ -69,8 +81,6 @@ if (process.platform !== 'win32') {
   } catch {}
 }
 
-const dataDir = () => app.getPath('userData');
-const stateFile = () => path.join(dataDir(), 'state.json');
 const workspace = (botId: string): string => {
   const dir = path.join(workspacesDir(), botId);
   fs.mkdirSync(dir, { recursive: true });
@@ -78,7 +88,6 @@ const workspace = (botId: string): string => {
 };
 
 let win: BrowserWindow | null = null;
-let state: State;
 // running: convId -> AbortController; active: who is answering where; history: finished runs (작업 목록)
 const runtime = {
   pending: [] as Approval[],
@@ -93,69 +102,62 @@ const grants = new Map<string, { convId: string; eventId: string; until: number 
 
 // ---------- persistence & broadcast ----------
 
-let saveTimer: NodeJS.Timeout | undefined;
-function persist() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => store.save(stateFile(), state), 400);
-}
+const sync = new StateSync(state, snapshot, (...[event, payload, badge]) => {
+  if (!win || win.isDestroyed()) return;
+  if (badge !== undefined) app.dock?.setBadge(badge ? String(badge) : '');
+  win.webContents.send(event, payload);
+}, () => store.save(stateFile, state), () => {
+  dialog.showErrorBox('대화를 저장하지 못했어요', '앱을 열어 둔 채 디스크 여유 공간과 폴더 쓰기 권한을 확인해 주세요. 다음 변경이나 종료 시 다시 저장합니다.');
+});
+if (sourceFile === legacy) sync.change();
 
-let broadcastTimer: NodeJS.Timeout | undefined;
 // A newer OCTO CREW release, found on launch and once a day (off in settings).
 let appUpdate: update.AppUpdate | null = null;
 async function checkAppUpdate() {
   if (!state.settings.updateCheck) return;
   try {
     appUpdate = await update.check(app.getVersion());
-    broadcast();
+    sync.refresh();
   } catch { /* offline or rate-limited: try again tomorrow */ }
 }
-function broadcast() {
-  persist();
-  clearTimeout(broadcastTimer);
-  broadcastTimer = setTimeout(() => {
-    if (!win || win.isDestroyed()) return;
-    // Dock badge: approvals plus question/meeting cards still waiting on the user.
-    const waiting = runtime.pending.length + state.convs.reduce((n, c) => n + c.messages.filter((m) => (m.card?.type === 'question' || m.card?.type === 'meeting') && m.card.answer == null).length, 0);
-    app.dock?.setBadge(waiting ? String(waiting) : '');
-    const secrets = readSecrets();
-    const w = win;
-    w.webContents.send('state', {
-      ...state,
-      routineInfo: Object.fromEntries(state.routines.map((r) => [r.id, {
-        when: routines.describe(r.schedule), url: r.schedule.type === 'webhook' ? triggers.webhookUrl(r.schedule.key) : null, error: triggers.status(r),
-      }])),
-      runtime: { pending: runtime.pending, running: [...runtime.running.keys()], active: runtime.active, started: runtime.started, history: runtime.history },
-      mcpStatus: mcp.status(),
-      secretNames: Object.keys(userSecretsFrom(secrets)),
-      legacySecrets: secretStorage.legacyStatus,
-      oauthConnected: Object.entries(secrets.__oauth || {}).filter(([, rec]) => rec.tokens).map(([id]) => id),
-      hasGoogleClient: Boolean(secrets.__google_client),
-      appUpdate: state.settings.updateCheck ? appUpdate : null,
-      providerKeys: state.settings.providers.filter((p) => secrets[`__provider_${p.id}`]).map((p) => p.id),
-      claude: claudeStatus,
-      chatgpt: chatgptStatus,
-      oauthRedirect: oauth.REDIRECT_URI,
-      oauthRelay: oauth.RELAY_URI,
-      models: [...models, ...openaiModels],
-    });
-  }, 30);
+function snapshot(): Broadcast {
+  const secrets = readSecrets();
+  return {
+    ...state,
+    routineInfo: Object.fromEntries(state.routines.map((r) => [r.id, {
+      when: routines.describe(r.schedule), url: r.schedule.type === 'webhook' ? triggers.webhookUrl(r.schedule.key) : null, error: triggers.status(r),
+    }])),
+    runtime: { pending: runtime.pending, running: [...runtime.running.keys()], active: runtime.active, started: runtime.started, history: runtime.history },
+    mcpStatus: mcp.status(),
+    secretNames: Object.keys(userSecretsFrom(secrets)),
+    legacySecrets: secretStorage.legacyStatus,
+    oauthConnected: Object.entries(secrets.__oauth || {}).filter(([, rec]) => rec.tokens).map(([id]) => id),
+    hasGoogleClient: Boolean(secrets.__google_client),
+    appUpdate: state.settings.updateCheck ? appUpdate : null,
+    providerKeys: state.settings.providers.filter((p) => secrets[`__provider_${p.id}`]).map((p) => p.id),
+    claude: claudeStatus,
+    chatgpt: chatgptStatus,
+    oauthRedirect: oauth.REDIRECT_URI,
+    oauthRelay: oauth.RELAY_URI,
+    models: [...models, ...openaiModels],
+  };
 }
 
 // ---------- secrets (encrypted with the OS keychain) ----------
 
 const secretStorage = new SecretStorage(path.join(dataDir(), 'secrets.bin'), safeStorage, () => {
   void syncMcp();
-  broadcast();
+  sync.refresh();
 });
 const readSecrets = () => secretStorage.read();
 
 async function importLegacySecrets(): Promise<boolean> {
   const pending = secretStorage.importLegacy();
-  broadcast();
+  sync.refresh();
   const ok = await pending;
   if (ok) void refreshModels();
   await syncTriggers();
-  broadcast();
+  sync.refresh();
   return ok;
 }
 
@@ -191,20 +193,20 @@ async function oauthTokens(): Promise<Record<string, string>> {
   return out;
 }
 
-const syncMcp = async () => mcp.sync(state.mcpServers, userSecretsFrom(readSecrets()), await oauthTokens(), broadcast);
+const syncMcp = async () => mcp.sync(state.mcpServers, userSecretsFrom(readSecrets()), await oauthTokens(), () => sync.refresh());
 
 // ---------- LLM provider ----------
 
 let claudeStatus: LoginStatus | null = null; // { loggedIn, email, plan } once checked; { checking } while checking
 async function refreshClaude(): Promise<LoginStatus> {
   claudeStatus = { ...claudeStatus, checking: true };
-  broadcast();
+  sync.refresh();
   try {
     claudeStatus = await providers.claudeStatus();
   } catch (err) {
     claudeStatus = { loggedIn: false, error: (err as Error).message };
   }
-  broadcast();
+  sync.refresh();
   return claudeStatus;
 }
 
@@ -214,11 +216,11 @@ let openaiModels: ModelInfo[] = []; // ChatGPT models bots can run on (value "op
 const codexHome = () => path.join(dataDir(), 'codex');
 async function refreshChatgpt(): Promise<LoginStatus> {
   chatgptStatus = { ...chatgptStatus, checking: true };
-  broadcast();
+  sync.refresh();
   const status: LoginStatus = await imagegen.status().catch((err: Error) => ({ loggedIn: false, error: err.message }));
   chatgptStatus = status;
   openaiModels = status.loggedIn && state.settings.chatgpt ? imagegen.models(codexHome()) : [];
-  broadcast();
+  sync.refresh();
   return status;
 }
 
@@ -230,7 +232,7 @@ async function refreshModels() {
   } catch {
     models = [];
   }
-  broadcast();
+  sync.refresh();
 }
 
 const activeProvider = (): Provider | undefined => state.settings.providers.find((p) => p.id === state.settings.provider) || state.settings.providers[0];
@@ -299,7 +301,11 @@ function findIn<T extends { id: string }>(list: T[], id: string): T {
   if (!item) throw new Error('항목을 찾을 수 없어요');
   return item;
 }
-const findMsg = (conv: Conv, id: string): Message => findIn(conv.messages, id);
+function editMessage(conv: Conv, id: string): Message {
+  const msg = findIn(conv.messages, id);
+  sync.edit(conv, msg);
+  return msg;
+}
 const mainWindow = (): BrowserWindow => {
   if (!win) throw new Error('창이 열려 있지 않아요');
   return win;
@@ -338,14 +344,14 @@ function askApproval(conv: Conv, bot: Bot, call: Call, signal: AbortSignal): Pro
   const request: Approval = { id: store.id('appr'), convId: conv.id, botId: bot.id, tool: call.name, args: call.args };
   runtime.pending.push(request);
   notify(bot, `승인이 필요해요: ${call.name.replace(/^mcp__(claude_ai_)?/, '').replace(/__/g, ' › ')}`);
-  broadcast();
+  sync.refresh();
   return new Promise((resolve) => {
     const abort = () => done('deny');
     const done: ApprovalDone = (decision, args) => {
       signal.removeEventListener('abort', abort);
       approvals.delete(request.id);
       runtime.pending = runtime.pending.filter((p) => p.id !== request.id);
-      broadcast();
+      sync.refresh();
       resolve({ decision, args });
     };
     approvals.set(request.id, done);
@@ -362,6 +368,7 @@ async function createRoutine(conv: Conv, bot: Bot, args: ScheduleInput & { promp
   state.routines.push(routine);
   try {
     await syncTriggers(routine.schedule.type === 'webhook' ? routine.id : undefined);
+    sync.change();
   } catch (err) {
     state.routines = state.routines.filter((r) => r.id !== routine.id);
     throw err;
@@ -392,6 +399,7 @@ function finishTool(conv: Conv, bot: Bot, toolMsg: Message, output: string, isEr
     output: toolMsg.content.slice(0, 4000),
     ...(toolMsg.toolCallId ? { callId: toolMsg.toolCallId } : {}), ...(toolMsg.parent ? { parent: toolMsg.parent } : {}),
   });
+  sync.edit(conv, toolMsg);
   if (state.audit.length > 1000) state.audit.splice(0, state.audit.length - 1000);
 }
 
@@ -491,23 +499,23 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       if (state.convs.some((c) => c.kind === 'group' && c.name === name.trim())) throw new Error(`"${name}" 팀이 이미 있어요`);
       const members = [bot, ...botsNamed(names)].filter((b, i, all) => all.indexOf(b) === i);
       const team = findConv(actions.createGroup(name.trim(), members.map((b) => b.id)));
-      broadcast();
+      sync.change();
       return `"${team.name}" 팀을 만들었어요. 팀원: ${members.map((b) => b.name).join(', ')}`;
     },
     addToTeam: (name, names) => {
       const team = teamNamed(name);
       for (const b of botsNamed(names)) if (!team.botIds.includes(b.id)) team.botIds.push(b.id);
-      broadcast();
+      sync.change();
       return `"${team.name}" 팀원: ${team.botIds.map((id) => findBot(id)?.name).filter(Boolean).join(', ')}`;
     },
     messageTeam: (name, message, mention, files) => messageTeam(bot, teamNamed(name), message, mention || [], initiator, conv, files),
     setStatus: (subject, verb) => {
       const a = runtime.active[conv.id];
-      if (a?.botId === bot.id) { a.status = { subject: subject.slice(0, 40), verb: verb.slice(0, 20) }; broadcast(); }
+      if (a?.botId === bot.id) { a.status = { subject: subject.slice(0, 40), verb: verb.slice(0, 20) }; sync.refresh(); }
     },
     setTasks: (goal, items) => {
       conv.tasks = items.length ? { goal: goal.slice(0, 200), items: items.map((t) => ({ text: t.text.slice(0, 200), status: t.status })) } : null;
-      broadcast();
+      sync.change();
     },
   };
 
@@ -517,13 +525,14 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     const msg: Message = { id: store.id('msg'), role: 'assistant', botId: bot.id, content: '', toolCalls: [], ts: Date.now(), ...tag };
     current = msg;
     conv.messages.push(msg);
-    broadcast();
+    sync.change();
     return msg;
   };
 
   // External-app writes come to the user as an editable draft (unless this bot's
   // drafts are off); what the user sends is what the tool gets.
   const gate = async (call: Call & { id: string }, toolSignal = signal): Promise<GateResult> => {
+    const before = state.rules.length;
     const decision = await authorize({ ...call, botId: bot.id, initiator }, {
       state, servers, signal: toolSignal,
       where: { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() },
@@ -538,11 +547,15 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         return bot.drafts === false;
       },
     }, () => askApproval(conv, bot, call, toolSignal));
+    if (state.rules.length !== before) sync.change();
     const { effect, updatedInput } = decision;
     if (updatedInput) sent.set(call.id, updatedInput);
     decisions.set(call.id, effect);
     const msg = toolMsgs.get(call.id);
-    if (msg) Object.assign(msg, { effect }, sent.has(call.id) ? { args: sent.get(call.id), sent: true } : {});
+    if (msg) {
+      Object.assign(msg, { effect }, sent.has(call.id) ? { args: sent.get(call.id), sent: true } : {});
+      sync.edit(conv, msg);
+    }
     const edited = updatedInput && JSON.stringify(updatedInput) !== JSON.stringify(call.args);
     const note = edited ? `사용자가 초안을 고쳐서 보냈습니다. 실제로 보낸 내용: ${JSON.stringify(updatedInput)}` : undefined;
     return { effect, updatedInput, note, reason: effect === 'deny' ? decision.reason || '사용자 또는 자동 검토 규칙이 거부했습니다' : undefined };
@@ -559,7 +572,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   // Sub-agents (Task calls) work out of the chat: their tool calls only go to
   // the audit log, nested under the Task call (컴퓨터 tab).
   const subs = new Set<string>(); // Task calls whose sub-agent is working
-  const countSubs = () => { const a = runtime.active[conv.id]; if (a?.botId === bot.id) { a.subagents = subs.size; broadcast(); } };
+  const countSubs = () => { const a = runtime.active[conv.id]; if (a?.botId === bot.id) { a.subagents = subs.size; sync.refresh(); } };
   const onSubagent = (m: SDKMessage, parent: string) => {
     if (!subs.has(parent) && !toolMsgs.get(parent)?.content) { subs.add(parent); countSubs(); }
     if (m.type === 'assistant') {
@@ -583,12 +596,12 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       const ev = m.event;
       if (ev.type === 'message_start') { current = entryFor(ev.message.id); setPhase('thinking'); }
       if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta' && current) {
-        current.content += ev.delta.text;
-        win?.webContents.send('stream', { convId: conv.id, msgId: current.id, text: ev.delta.text });
+        sync.stream(conv.id, current, ev.delta.text);
       }
     }
     if (m.type === 'assistant') {
       const msg = entryFor(m.message.id);
+      sync.edit(conv, msg);
       const blocks = m.message.content;
       const text = blocks.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n\n');
       if (text && !msg.content.includes(text)) msg.content += (msg.content ? '\n\n' : '') + text;
@@ -602,7 +615,6 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         conv.messages.push(toolMsg);
       }
       touch(conv);
-      broadcast();
     }
     if (m.type === 'user' && Array.isArray(m.message?.content)) {
       for (const b of m.message.content) {
@@ -611,7 +623,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         if (toolMsg) finishTool(conv, bot, toolMsg, agent.resultText(b.content), Boolean(b.is_error), initiator, secretValues);
         if (subs.delete(b.tool_use_id)) countSubs();
       }
-      broadcast();
+      sync.change();
     }
     if (m.type === 'result') {
       session.id = m.session_id;
@@ -677,11 +689,12 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         let msg = items.get(it.id);
         if (!msg) items.set(it.id, (msg = newAssistant()));
         if (it.text.startsWith(msg.content) && it.text.length > msg.content.length) {
-          const delta = it.text.slice(msg.content.length);
+          sync.stream(conv.id, msg, it.text.slice(msg.content.length));
+        } else if (it.text !== msg.content) {
           msg.content = it.text;
-          win?.webContents.send('stream', { convId: conv.id, msgId: msg.id, text: delta });
-        } else msg.content = it.text;
-        if (ev.type === 'item.completed') { touch(conv); broadcast(); }
+          sync.edit(conv, msg);
+        }
+        if (ev.type === 'item.completed') { touch(conv); sync.edit(conv, msg); }
         return;
       }
       const t = asTool(it);
@@ -694,7 +707,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         conv.messages.push(toolMsg);
       }
       if (ev.type === 'item.completed') finishTool(conv, bot, toolMsg, t.out || '', t.failed, initiator, secretValues);
-      broadcast();
+      sync.change();
     };
     const permissions = imagegen.commandPermissions(state.settings, initiator, signal);
     // Only the app tools (mcp__octocrew__*) come along; no account-linked apps.
@@ -723,7 +736,10 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   }
   // Models sometimes echo the "[Name]:" prefix they see on group messages.
   const echoed = `[${bot.name}]:`;
-  for (const m of conv.messages) if (m.botId === bot.id && m.role === 'assistant' && m.content?.startsWith(echoed)) m.content = m.content.slice(echoed.length).trimStart();
+  for (const m of conv.messages) if (m.botId === bot.id && m.role === 'assistant' && m.content?.startsWith(echoed)) {
+    m.content = m.content.slice(echoed.length).trimStart();
+    sync.edit(conv, m);
+  }
   // Drop entries that only carried thinking.
   conv.messages = conv.messages.filter((m) => !(m.role === 'assistant' && m.botId === bot.id && !m.content && !m.toolCalls?.length && !m.error));
   // The SDK also sends an error as an assistant message; keep only the error entry below.
@@ -738,13 +754,13 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   if (failed) {
     conv.messages.push({ id: store.id('msg'), role: 'assistant', botId: bot.id, content: '', error: failed.replace(/^Claude Code returned an error result: /, ''), ts: Date.now(), ...(down ? { modelDown: true } : {}), ...tag });
   } else {
-    const last = [...conv.messages].reverse().find((m) => m.botId === bot.id && (m.content || m.card));
+    const last = conv.messages.findLast((m) => m.botId === bot.id && (m.content || m.card));
     const card = last?.card;
     if (last && !last.content?.includes(QUIET)) Object.assign(conv, { unread: true, hidden: false }); // the open chat clears it
     if (!last?.content?.includes(QUIET)) notify(bot, card?.type === 'meeting' ? `회의 초대: ${card.title} · ${card.start}` : card?.type === 'question' ? card.question : last?.content);
   }
   touch(conv);
-  broadcast();
+  sync.change();
   return !failed;
 }
 
@@ -757,12 +773,12 @@ function notify(bot: Bot, body: string | undefined): void {
 // member hands the conversation to it (bounded so bots can't loop forever).
 async function respond(conv: Conv, botIds: string[], initiator: Initiator, tag: Tag = {}, parallel = false): Promise<boolean> {
   if (runtime.running.has(conv.id)) return false;
+  sync.change();
   if (parallel) return respondTogether(conv, botIds, initiator);
   const controller = new AbortController();
   runtime.running.set(conv.id, controller);
   runtime.started[conv.id] = Date.now();
   const ran = new Set<string>();
-  broadcast();
   let ok = true;
   try {
     const queue = [...botIds];
@@ -784,7 +800,7 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, tag: 
     runtime.running.delete(conv.id);
     delete runtime.active[conv.id];
     touch(conv);
-    broadcast();
+    sync.change();
   }
   return ok;
 }
@@ -800,7 +816,7 @@ async function respondTogether(conv: Conv, botIds: string[], initiator: Initiato
   const working: string[] = [];
   const show = () => {
     if (working.length) runtime.active[conv.id] = { botId: working[0], phase: runtime.active[conv.id]?.phase || 'thinking', delegates: working.slice(1), queue };
-    broadcast();
+    sync.refresh();
   };
   let ok = true;
   const worker = async () => {
@@ -824,7 +840,7 @@ async function respondTogether(conv: Conv, botIds: string[], initiator: Initiato
     runtime.running.delete(conv.id);
     delete runtime.active[conv.id];
     touch(conv);
-    broadcast();
+    sync.change();
   }
   return ok;
 }
@@ -904,7 +920,7 @@ async function messageBot(from: Bot, name: string, text: string, initiator: Init
     await respond(dm, [target.id], helper(initiator), { viaBotId: from.id });
   } finally {
     if (active) active.delegates = (active.delegates || []).filter((id) => id !== target.id);
-    broadcast();
+    sync.refresh();
   }
   const reply = dm.messages.slice(start).filter((m) => m.role === 'assistant' && (m.content || m.error)).map((m) => m.content || `오류: ${m.error}`).join('\n\n');
   return reply || `${target.name}이(가) 답하지 않았어요`;
@@ -954,7 +970,7 @@ function createBotFor({ name, role, instructions, model, color, shape }: NewBot)
     model: model || '',
     systemPrompt: `${instructions?.trim() || `당신은 ${name}입니다. 역할: ${role}`}\n\n사용자의 언어로 답하세요.`,
   });
-  broadcast();
+  sync.change();
   return bot;
 }
 
@@ -964,7 +980,7 @@ function updateBotFor({ name, role, instructions, model }: { name: string; role?
   if (role?.trim()) bot.label = role.trim().slice(0, 80);
   if (instructions?.trim()) bot.systemPrompt = `${instructions.trim()}\n\n사용자의 언어로 답하세요.`;
   if (model !== undefined) bot.model = model;
-  broadcast();
+  sync.change();
   return bot;
 }
 
@@ -1003,7 +1019,7 @@ async function messageTeam(from: Bot, team: Conv, text: string, mention: string[
     await respond(team, targets, helper(initiator), {}, true);
   } finally {
     if (active) active.delegates = (active.delegates || []).filter((id) => !targets.includes(id));
-    broadcast();
+    sync.refresh();
   }
   const replies = team.messages.slice(start).filter((m) => m.role === 'assistant' && (m.content || m.error));
   return replies.map((m) => `[${findBot(m.botId)?.name}] ${m.content || `오류: ${m.error}`}`).join('\n\n') || '팀에서 아무도 답하지 않았어요';
@@ -1023,6 +1039,7 @@ function tickRoutines() {
   for (const routine of state.routines.filter((r) => r.pending?.length)) {
     const events = routine.pending || [];
     routine.pending = [];
+    sync.change();
     fireEvent(routine, events.join('\n\n---\n\n'));
   }
   void syncTriggers();
@@ -1038,6 +1055,7 @@ function fireEvent(routine: Routine, event: string): void {
   if (!conv || !routine.enabled) return;
   if (runtime.running.has(conv.id) || Date.now() - routine.lastRun < 60_000) {
     routine.pending = [...(routine.pending || []), event].slice(-5);
+    sync.change();
     return;
   }
   routine.lastRun = Date.now();
@@ -1071,7 +1089,7 @@ async function runRoutine(routine: Routine, conv: Conv, event: string | null = n
   }
   routine.failures = ok ? 0 : routine.failures + 1;
   if (routine.failures >= routines.MAX_FAILURES) routine.enabled = false;
-  broadcast();
+  sync.change();
 }
 
 // ---------- plugins ----------
@@ -1220,7 +1238,7 @@ const actions = {
   },
   answerQuestion(convId: string, msgId: string, option: string) {
     const conv = findConv(convId);
-    const msg = findMsg(conv, msgId);
+    const msg = editMessage(conv, msgId);
     if (msg.card?.type === 'question') msg.card.answer = option;
     postUserMessage(conv, { content: option, ...(msg.threadOf ? { threadOf: msg.threadOf } : {}) });
   },
@@ -1228,7 +1246,7 @@ const actions = {
   // invite on the calendar once without another approval.
   answerMeeting(convId: string, msgId: string, choice: 'accept' | 'decline' | 'later') {
     const conv = findConv(convId);
-    const msg = findMsg(conv, msgId);
+    const msg = editMessage(conv, msgId);
     if (msg.card?.type !== 'meeting') return;
     msg.card.answer = choice;
     if (choice === 'later' || !msg.botId) return;
@@ -1243,7 +1261,7 @@ const actions = {
     approvals.get(id)?.(decision, args);
   },
   toggleReaction(convId: string, msgId: string, emoji: string) {
-    const msg = findMsg(findConv(convId), msgId);
+    const msg = editMessage(findConv(convId), msgId);
     const list = msg.reactions || [];
     msg.reactions = list.includes(emoji) ? list.filter((e) => e !== emoji) : [...list, emoji];
   },
@@ -1269,7 +1287,7 @@ const actions = {
     return text;
   },
   acceptSkill(convId: string, msgId: string) {
-    const card = findMsg(findConv(convId), msgId).card;
+    const card = editMessage(findConv(convId), msgId).card;
     if (card?.type !== 'skill') return;
     addSkill(card);
     card.saved = true;
@@ -1387,7 +1405,7 @@ const actions = {
     const status = await refreshClaude();
     if (!status.loggedIn) {
       claudeStatus = { ...status, checking: true };
-      broadcast();
+      sync.refresh();
       try {
         claudeStatus = await providers.claudeLogin();
       } catch (err) {
@@ -1424,7 +1442,7 @@ const actions = {
   async connectChatgpt() {
     if (!(await refreshChatgpt()).loggedIn) {
       chatgptStatus = { checking: true };
-      broadcast();
+      sync.refresh();
       try {
         chatgptStatus = await imagegen.login();
       } catch (err) {
@@ -1761,9 +1779,11 @@ const actions = {
 };
 export type Actions = typeof actions;
 
-// Queries that change nothing; broadcasting after them would re-render the
-// panel, which queries again (the library tab flicker loop).
-const QUERIES = new Set<string>(['listFiles', 'hostInfo', 'getUsage', 'checkUpdates', 'openFile', 'revealWorkspace', 'generateIcon', 'readFile', 'micAccess', 'transcribe']);
+// These actions leave state.json alone. Login status publishes its own refresh.
+const QUERIES = new Set<keyof Actions>([
+  'listFiles', 'hostInfo', 'getUsage', 'checkUpdates', 'openFile', 'revealWorkspace', 'generateIcon', 'readFile', 'micAccess', 'transcribe',
+  'refreshClaude', 'refreshChatgpt', 'logoutClaude', 'logoutChatgpt',
+]);
 // Only the app's own page may call actions: not a subframe, not a navigated-away page.
 const fromApp = (e: Electron.IpcMainInvokeEvent): boolean =>
   !!win && !win.isDestroyed() && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame && e.senderFrame.url.startsWith('file://');
@@ -1772,13 +1792,16 @@ ipcMain.handle('act', async (e, name: keyof Actions, ...args: unknown[]) => {
   if (typeof name !== 'string' || !Object.hasOwn(actions, name)) throw new Error(`알 수 없는 동작: ${String(name)}`);
   const fn = actions[name] as (...a: unknown[]) => unknown;
   if (typeof fn !== 'function') throw new Error(`알 수 없는 동작: ${String(name)}`);
-  const result = await fn(...args);
-  if (!QUERIES.has(name)) broadcast();
-  return result;
+  try {
+    return await fn(...args);
+  } finally {
+    // A failed action can still change state, e.g. a cancelled login ends "checking".
+    if (!QUERIES.has(name)) sync.change();
+  }
 });
 ipcMain.handle('init', (e) => {
   if (!fromApp(e)) throw new Error('허용되지 않은 호출입니다');
-  broadcast();
+  sync.init();
   return true;
 });
 
@@ -1806,8 +1829,6 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
-  const legacy = path.join(dataDir(), 'agents.json');
-  state = store.load(fs.existsSync(stateFile()) || !fs.existsSync(legacy) ? stateFile() : legacy);
   await secretStorage.load();
   nativeTheme.themeSource = state.settings.theme;
   state.sections ||= [];
@@ -1835,7 +1856,17 @@ app.on('before-quit', (event) => {
     }
     return;
   }
-  clearTimeout(saveTimer);
-  if (state) store.save(stateFile(), state);
+  if (!sync.flush()) {
+    const discard = dialog.showMessageBoxSync({
+      type: 'warning', message: '최근 변경 사항을 저장하지 못했어요',
+      detail: '지금 종료하면 마지막 저장 이후의 변경 사항이 사라집니다. 디스크 여유 공간과 폴더 쓰기 권한을 확인해 주세요.',
+      buttons: ['돌아가기', '저장하지 않고 종료'], defaultId: 0, cancelId: 0,
+    });
+    if (discard !== 1) {
+      event.preventDefault();
+      if (!win || win.isDestroyed()) createWindow();
+      else sync.init();
+    }
+  }
 });
 app.on('window-all-closed', () => app.quit());

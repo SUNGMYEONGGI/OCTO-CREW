@@ -1,6 +1,7 @@
 // Shapes shared by the main process and the renderer: what state.json holds,
 // what the main process broadcasts, and the preload bridge.
 import type { Actions } from '../main/main';
+import type { StatePatch } from './state-patch';
 
 // The app's own MCP server; its tools are `${APP_TOOLS}<name>`. Before v0.4.1 it was
 // called "characterbot" (store.ts rewrites the old prefix in saved state).
@@ -378,6 +379,7 @@ export interface DesktopApi {
   init(): Promise<boolean>;
   act<K extends keyof Actions>(name: K, ...args: Parameters<Actions[K]>): Promise<Awaited<ReturnType<Actions[K]>>>;
   onState(fn: (state: Broadcast) => void): void;
+  onPatch(fn: (patch: StatePatch) => void): void;
   onStream(fn: (chunk: StreamChunk) => void): void;
 }
 

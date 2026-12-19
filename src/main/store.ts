@@ -81,13 +81,30 @@ function migrate(raw: any): State {
 }
 
 function load(file: string): State {
+  let text: string;
   try {
-    // v0.4.1 renamed the app's tools (mcp__characterbot__* -> mcp__octocrew__*): saved
-    // rules, audit entries and tool steps follow.
-    return migrate(JSON.parse(fs.readFileSync(file, 'utf8').split(LEGACY_APP_TOOLS).join(APP_TOOLS)));
-  } catch {
-    return defaultState();
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultState();
+    throw err;
   }
+  // Only a missing file is a new profile. Never save defaults over unreadable history.
+  const raw = JSON.parse(text);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid state file');
+  const state = migrate(raw);
+  if (!Array.isArray(state.bots) || !Array.isArray(state.audit) || !Array.isArray(state.convs)
+    || state.convs.some((c) => !Array.isArray(c?.messages))) throw new Error('Invalid chat history');
+  // v0.4.1 renamed the tools. Messages and tool arguments can quote the old names.
+  if (text.includes(LEGACY_APP_TOOLS)) {
+    const rename = (name: string) => name.startsWith(LEGACY_APP_TOOLS) ? APP_TOOLS + name.slice(LEGACY_APP_TOOLS.length) : name;
+    for (const rule of state.rules) if (rule.tool) rule.tool = rename(rule.tool);
+    for (const entry of state.audit) entry.tool = rename(entry.tool);
+    for (const conv of state.convs) for (const msg of conv.messages) {
+      if (msg.role === 'tool' && msg.name) msg.name = rename(msg.name);
+      for (const call of msg.toolCalls || []) call.name = rename(call.name);
+    }
+  }
+  return state;
 }
 
 function save(file: string, state: State): void {
