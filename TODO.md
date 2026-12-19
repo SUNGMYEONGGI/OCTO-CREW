@@ -90,14 +90,20 @@
 
 임시 프로필에서 메인 프로세스와 모의 Claude·Codex를 연결해 확인했다. 중지 후 대기 중이던 대화에 새로 전달된 메시지와 파일은 각각 0건이었다. 실행 중인 3명 모두 중지 신호를 받았고 4번째 Bot은 시작하지 않았다. 개별 DM만 중지하면 부모와 다른 DM은 작업을 계속했다. 팀원 한 명에게 오류가 발생한 뒤에도 다른 팀원을 중지할 수 있었다.
 
-### 다음 개선 우선순위
+### 에이전트 실행 개선 5건
 
-2026-12-19 기준으로 1번과 2번은 임시 프로필에서 재현했다. 3~5번은 현재 코드와 SDK 구현을 대조한 결과다.
+[실행 계획](docs/superpowers/plans/2026-12-19-agent-run-followups.md)과 [메인 프로세스 회귀 테스트](test/turns.test.ts)에 검증 조건을 기록했다.
 
-| 순위 | OCTO CREW에서 확인한 동작 | 수정 기준과 참고 구현 |
+| 완료 항목 | 변경 사항 | 참고 구현 |
 | --- | --- | --- |
-| 1. 루틴 중복 실행 | 응답 중인 대화에서 ‘지금 실행’을 누르면 모델 호출 없이 메시지가 남고 마지막 실행 시각이 바뀐다. 실패 횟수가 9회에서 10회로 늘면서 루틴이 비활성화됐다. | `runRoutineNow`에서 실행 가능 여부를 먼저 확인한다. 거절 시 대화, 마지막 실행 시각, 실패 횟수와 활성 상태를 유지한다. [Hermes Agent 1.0.7](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/cron/scheduler.py#L4139-L4153) |
-| 2. 새 세션의 대화 복원 | 새 세션의 `replayPrompt`에 같은 Bot의 직전 답변이 누락됐다. | 새 세션에는 요약 뒤의 답변도 포함한다. 기존 세션은 증분 전송을 유지하고 과거 답변의 앱 언급이 새 권한을 부여하지 않도록 한다. [Pi 1.10.0](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/compaction.md#L43-L81) |
-| 3. 중단된 도구 기록 | 결과를 받은 호출만 `finishTool`에서 기록한다. | 중단과 정상적인 빈 결과를 구분한다. 외부 작업이 실제로 끝났는지 알 수 없으면 결과 미확인으로 표시한다. [OpenAI Agents SDK의 취소 기록](https://github.com/openai/openai-agents-js/releases/tag/%40openai%2Fagents-core%400.24.0) |
-| 4. Codex 사용량 | 입력에 이미 포함된 캐시 토큰을 다시 더한다. CLI는 스레드 누적량을 보고할 수 있다. | 캐시를 중복 합산하지 않는다. 이어 쓰기와 새 스레드의 차이를 먼저 검증한다. [Codex 입력 계산](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/protocol/src/protocol.rs#L2548-L2554), [누적량 출력](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L118-L130) |
-| 5. 작업 진행률 | Codex의 `todo_list` 이벤트를 표시하지 않는다. | 사용자가 편집한 `track_tasks`는 유지한다. 실행 중인 계획의 완료 항목 수를 별도로 표시한다. [Codex SDK](https://github.com/openai/codex/blob/rust-v0.163.0/sdk/typescript/src/items.ts#L104-L117), [Deep Agents](https://docs.langchain.com/oss/python/deepagents/frontend/todo-list) |
+| 1. 루틴 중복 실행 | 응답 중인 대화에서는 ‘지금 실행’을 막는다. 연속 클릭해도 메시지, 마지막 실행 시각, 대기 이벤트와 실패 횟수는 그대로다. 실패 9회인 루틴도 비활성화되지 않는다. | [Hermes Agent 1.0.7](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/cron/scheduler.py#L4139-L4153) |
+| 2. 새 세션 복원 | 같은 Bot의 답변을 전체 대화와 요약 뒤 기록에 포함한다. 기존 세션에는 새 내용만 보낸다. 추가 앱은 이번 사용자 입력이나 저장한 루틴 지시문에서만 선택한다. | [Pi 1.10.0](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/compaction.md#L43-L81) |
+| 3. 도구 결과 | 출력이 빈 성공, 오류, 거부, 응답 중단을 구분한다. 하위 에이전트의 호출도 한 번만 기록한다. 최종 결과를 받지 못하면 ‘결과 미확인’을 표시하고 예비 모델로 자동 재시도하지 않는다. | [OpenAI Agents SDK의 취소 기록](https://github.com/openai/openai-agents-js/releases/tag/%40openai%2Fagents-core%400.24.0) |
+| 4. Codex 사용량 | 스레드별 입력과 출력의 증가분을 집계한다. 입력에 포함된 캐시를 다시 더하지 않는다. 기준값이 없는 구버전 스레드는 처음 받은 0이 아닌 누적값을 기준으로 삼는다. 기존 통계는 유지하며 첫 재개분은 분리할 수 없다. | [Codex 입력 계산](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/protocol/src/protocol.rs#L2548-L2554), [누적량 출력](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L118-L130) |
+| 5. Codex 진행률 | Bot별로 최신 계획의 완료 수와 전체 수만 표시한다. 실행이 끝나면 해당 Bot의 수치를 지운다. 사용자가 편집한 `track_tasks`는 유지한다. | [Codex SDK](https://github.com/openai/codex/blob/rust-v0.163.0/sdk/typescript/src/items.ts#L104-L117), [Deep Agents](https://docs.langchain.com/oss/python/deepagents/frontend/todo-list) 및 [계획 도구 설정](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/core/src/config/mod.rs#L2766-L2772) |
+
+임시 프로필에서 모의 Claude와 로컬 응답 서버로 검증했다. 실제 계정, 키체인, 설치된 앱은 사용하지 않았다.
+
+- Codex SDK와 CLI 0.163.0에서 새 스레드 → 이어 쓰기 → 새 스레드 순으로 입력·캐시·출력을 측정했다. CLI 보고값은 각각 `42/12/5`, `84/24/10`, `42/12/5`였다. 앱의 입력 합계는 수정 전 216에서 126으로 바뀌었고 출력 합계는 15였다.
+- 기본 설정에서는 CLI가 `update_plan`을 거부했다. Bot 실행에만 `tools.update_plan.enabled`를 켰다. 계획 이벤트는 시작 `0/2`, 갱신 `1/2`, 종료 `1/2`였고, Electron에서 사용자가 체크한 목록은 `1/1`을 유지했다.
+- 외부 도구를 호출한 직후 응답이 끊어지는 상황을 재현했다. 예비 모델을 지정해도 모의 호출은 한 번만 발생했다. 외부 서비스의 처리 여부는 해당 서비스에서 확인해야 한다.

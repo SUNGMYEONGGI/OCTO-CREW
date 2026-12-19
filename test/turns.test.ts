@@ -11,6 +11,7 @@ import type { Actions } from '../src/main/main';
 import type { StateSync } from '../src/main/state-sync';
 import type { TurnOptions } from '../src/main/agent';
 import type { CodexTurn } from '../src/main/imagegen';
+import type { AppTools, ToolCtx } from '../src/main/tools';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Broadcast, Routine, State } from '../src/shared/types';
 
@@ -38,7 +39,7 @@ function setup(t: TestContext, sdk: {
     electron: { app, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail } },
     'node:child_process': { execFileSync: () => '', execFile: assert.fail },
     './rename': { LEGACY_NAMES: [], moveWorkspaces() {}, recoverSessions() {} },
-    './tools': { ...local('./tools'), openHttpTurn: async () => ({ close() {} }) },
+    './tools': { ...local('./tools'), openHttpTurn: async (ctx: ToolCtx) => ({ ctx, close() {} }) },
     './imagegen': { ...local('./imagegen'), status: async () => ({ loggedIn: true }), models: () => [], runTurn: sdk.codex ?? assert.fail },
     './agent': {
       ...local('./agent'), summarize: sdk.summarize ?? assert.fail,
@@ -327,4 +328,65 @@ test('a new thread with no usage yet counts the next total once even with duplic
   actions.send(chat.id, 'second');
   await setImmediate();
   assert.deepEqual([state.usage.turns, state.usage.inputTokens, state.usage.outputTokens], [2, 42, 5]);
+});
+
+function plan(turn: CodexTurn, type: 'item.started' | 'item.updated' | 'item.completed', flags: boolean[]) {
+  turn.on({ type, item: { type: 'todo_list', id: 'item_0', items: flags.map(completed => ({ text: 'private step', completed })) } });
+}
+
+test('Codex replaces live progress, never changes the user checklist or forces completion at item end', async (t) => {
+  let current!: CodexTurn;
+  let finish!: () => void;
+  const { actions, chat, state, runtime, bot } = await codexSetup(t, async turn => {
+    current = turn;
+    await new Promise<void>(resolve => { finish = resolve; });
+    return 'thread';
+  });
+  chat.tasks = { goal: 'my goal', items: [{ text: 'manual', status: 'todo' }] };
+  actions.send(chat.id, 'run');
+  await setImmediate();
+  const active = runtime.active[chat.id];
+  plan(current, 'item.started', [false, false, false]);
+  assert.deepEqual(active.plans?.[bot.id], { done: 0, total: 3 });
+  actions.setTaskStatus(chat.id, 0, 'done');
+  plan(current, 'item.updated', [true, false]);
+  plan(current, 'item.completed', [true, false]);
+  assert.deepEqual(active.plans?.[bot.id], { done: 1, total: 2 });
+  plan(current, 'item.updated', []);
+  assert.equal(active.plans?.[bot.id], undefined);
+  plan(current, 'item.started', [false]);
+  actions.stop(chat.id);
+  plan(current, 'item.completed', [true]);
+  finish();
+  await setImmediate();
+  assert.equal(active.plans?.[bot.id], undefined);
+  assert.equal(runtime.active[chat.id], undefined);
+  assert.deepEqual(chat.tasks, { goal: 'my goal', items: [{ text: 'manual', status: 'done' }] });
+  assert.deepEqual(state.audit, []);
+  assert.doesNotMatch(JSON.stringify(state), /private step|"plans"/);
+});
+
+test('parallel Codex teammates keep independent counts when one finishes first', async (t) => {
+  const finish: Record<string, () => void> = {};
+  const { actions, chat, state, runtime, bot } = await codexSetup(t, async turn => {
+    const { ctx } = turn.appTools as AppTools & { ctx: ToolCtx };
+    const id = ctx.bot.id;
+    if (id === bot.id) await ctx.messageTeam('Team', 'check');
+    else {
+      plan(turn, 'item.started', [id === 'one', false]);
+      await new Promise<void>(resolve => { finish[id] = resolve; });
+    }
+    return 'thread-' + id;
+  });
+  state.bots.push(...['one', 'two'].map(id => ({ ...bot, name: id, id })));
+  state.convs.push({ ...chat, kind: 'group', id: 'team', name: 'Team', botIds: state.bots.map(b => b.id), messages: [], sessions: {} });
+  actions.send(chat.id, 'delegate');
+  await setImmediate();
+  assert.deepEqual(runtime.active.team.plans, { one: { done: 1, total: 2 }, two: { done: 0, total: 2 } });
+  finish.one();
+  await setImmediate();
+  assert.deepEqual(runtime.active.team.plans, { two: { done: 0, total: 2 } });
+  finish.two();
+  await setImmediate();
+  assert.deepEqual(runtime.active, {});
 });

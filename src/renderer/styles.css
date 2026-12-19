@@ -225,6 +225,7 @@ pre, code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 1
 .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--hover); color: var(--muted); white-space: nowrap; }
 .badge.deny, .badge.refused, .badge.error { color: var(--danger); }
 .badge.ok, .badge.allow { color: var(--ok); }
+.badge.interrupted, .badge.unknown, .sent-line.unconfirmed { color: var(--base); }
 .badge.running { color: var(--accent, #1f7aec); }
 .list.activity.sub { margin: 4px 0 6px 14px; padding-left: 8px; border-left: 2px solid var(--hover); }
 .status { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--faint); display: inline-block; }
@@ -609,6 +610,7 @@ button.team-line:hover { background: var(--soft); }
 @keyframes verb-shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
 @media (prefers-reduced-motion: reduce) { .activity-row .verb { animation: none; -webkit-text-fill-color: currentColor; } }
 
+.codex-progress:not(:empty) { margin: 0 8px 8px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 /* track_tasks: goal and checklist above the composer */
 .goal:empty { display: none; }
 .goal { margin: 0 0 8px; border: 1px solid var(--stroke); border-radius: 12px; background: var(--pane); font-size: 13px; }

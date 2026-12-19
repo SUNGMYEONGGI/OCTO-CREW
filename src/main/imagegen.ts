@@ -192,7 +192,10 @@ function permissionProfile({ sandbox, network, additionalDirectories, denyRead }
 
 async function runTurn({ home, threadId, prompt, images, cwd, model, instructions, sandbox, network, additionalDirectories, denyRead, appTools, signal, on }: CodexTurn): Promise<string | null> {
   const { Codex } = await import('@openai/codex-sdk');
-  const config: NonNullable<CodexOptions['config']> = { developer_instructions: instructions };
+  const config: NonNullable<CodexOptions['config']> = {
+    developer_instructions: instructions,
+    tools: { update_plan: { enabled: true } },
+  };
   if (appTools) {
     config.mcp_servers = { [APP_SERVER]: { url: appTools.url, bearer_token_env_var: 'OCTOCREW_TOOLS_TOKEN', default_tools_approval_mode: 'approve',
       // A call can wait on the user's approval card (Bot changes, routines).

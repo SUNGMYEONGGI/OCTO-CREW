@@ -305,7 +305,9 @@ function sentLine(m: Message): HTMLElement {
 
 function toolItem(c: Conv, m: Message): HTMLElement | null {
   if (m.outcome === 'interrupted' || m.outcome === 'unknown') {
-    return h('div', { class: 'sent-line' }, shortTool(m.name || ''), outcomeLabel[m.outcome]);
+    const server = m.sent && appOf(m.name || '')?.[1];
+    const label = server ? appLabel(server) : shortTool(m.name || '');
+    return h('div', { class: 'sent-line unconfirmed' }, `${label} · ${outcomeLabel[m.outcome]}`);
   }
   if (m.effect === 'deny') return null;
   const { card } = m;
@@ -672,6 +674,13 @@ function renderChat() {
   ta.placeholder = c.kind === 'group' ? `${c.name}에게 메시지 보내기` : '답변을 입력하거나 다른 이야기를 하세요';
   ta.spellcheck = S.settings.spellcheck;
   renderThread();
+  const progress = $('#chat .codex-progress');
+  const counts = Object.entries(S.runtime.active?.[c.id]?.plans || {}).map(([id, { done, total }]) => {
+    const name = c.kind === 'group' || id !== c.botIds[0] ? `${botById(id)?.name || 'Bot'} ` : '';
+    return `${name}${done}/${total} 완료`;
+  });
+  const text = counts.length ? `Codex 계획 · ${counts.join(' · ')}` : '';
+  if (progress.textContent !== text) progress.textContent = text;
   renderGoal(c);
   renderComposerState();
 }
@@ -1014,6 +1023,7 @@ function buildComposer() {
     h('div', { class: 'chat-top' }),
     h('div', { class: 'thread' }),
     h('div', { class: 'composer-wrap' },
+      h('div', { class: 'codex-progress small', role: 'status' }),
       h('div', { class: 'goal' }),
       h('div', { class: 'voice-chat' }),
       h('div', { class: 'pending-attach' }),

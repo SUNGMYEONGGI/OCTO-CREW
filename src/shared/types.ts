@@ -311,6 +311,7 @@ export interface ActiveRun {
   queue: string[];
   delegates?: string[];
   subagents?: number; // sub-agents (Task calls) still working
+  plans?: Record<string, { done: number; total: number }>; // live Codex counts by Bot, separate from Conv.tasks
   threadOf?: string;
   viaBotId?: string;
   status?: { subject: string; verb: string }; // set_status: "학회 정보 검색 중"

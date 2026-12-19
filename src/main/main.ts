@@ -698,15 +698,24 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         default: return null;
       }
     };
+    const plans = runtime.active[conv.id].plans ??= {};
     let totals: CodexUsage | undefined;
+    let closed = false;
     const on = (ev: ThreadEvent) => {
-      if (sender.signal.aborted) return;
+      if (closed || sender.signal.aborted) return;
       if (ev.type === 'turn.started') setPhase('thinking');
       if (ev.type === 'turn.failed') failure = ev.error.message;
       if (ev.type === 'error') failure = ev.message;
       if (ev.type === 'turn.completed') totals = ev.usage;
       if (!('item' in ev)) return;
       const it = ev.item;
+      if (it.type === 'todo_list') {
+        // Even the closing snapshot can contain unfinished steps.
+        if (it.items.length) plans[bot.id] = { done: it.items.filter(step => step.completed).length, total: it.items.length };
+        else delete plans[bot.id];
+        sync.refresh();
+        return;
+      }
       if (it.type === 'agent_message') {
         const msg = entryFor(it.id);
         if (it.text.startsWith(msg.content) && it.text.length > msg.content.length) {
@@ -770,6 +779,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         else countUsage(bot.id, model, 0, inputTokens - previous.inputTokens, outputTokens - previous.outputTokens);
       }
     } finally {
+      closed = true;
+      if (plans[bot.id]) { delete plans[bot.id]; sync.refresh(); }
       appTools?.close();
       for (const f of files) fs.rmSync(f, { force: true });
     }
@@ -862,8 +873,9 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, { req
 async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal, run: (bot: Bot) => Promise<void>): Promise<void> {
   const queue = botIds.filter((id) => findBot(id));
   const working: string[] = [];
+  const plans: NonNullable<ActiveRun['plans']> = {};
   const show = () => {
-    if (working.length) runtime.active[conv.id] = { botId: working[0], phase: runtime.active[conv.id]?.phase || 'thinking', delegates: working.slice(1), queue };
+    if (working.length) runtime.active[conv.id] = { botId: working[0], phase: runtime.active[conv.id]?.phase || 'thinking', delegates: working.slice(1), queue, plans };
     sync.refresh();
   };
   await runBatch(queue, signal, async (id) => {
