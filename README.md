@@ -178,10 +178,10 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 | --- | --- |
 | `ask_user` | Shows a question card with options; the Bot ends its turn and waits for the answer. |
 | `remember` / `forget` | Adds or removes an entry in the Bot's memory. |
-| `message_bot` | Sends another Bot a DM and returns its reply. |
-| `schedule_routine` | Creates a routine in this chat: `every_minutes`, `daily_time`, `webhook`, `watch_path` or `github_repo`. |
+| `message_bot` / `message_bots` | Sends a DM to one or more Bots and returns each reply. Duplicate mentions of the same Bot count once. |
+| `schedule_routine` | Creates a routine in this chat using `every_minutes`, `daily_time`, `weekdays`, `weekly`, `monthly`, `cron`, `webhook`, `watch_path` or `github_repo`. |
 | `cancel_routine` | Switches a routine off. |
-| `use_skill` | Loads a skill's full instructions. |
+| `use_skill` | Loads the full text of a skill enabled for this Bot. |
 | `propose_skill` | Proposes a new skill as a card; saved on your click. |
 | `set_status` | Shows what the Bot is doing under its avatar, e.g. "학회 정보 검색 중". |
 | `list_models` | Lists the models a new Bot can run on. |
