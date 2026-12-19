@@ -120,6 +120,26 @@ test('ambiguous server names cannot be mounted as app tools or shadow other serv
   assert.throws(() => mcp.toSdkConfig([{ ...server, name: 'my app' }, { ...server, id: '2', name: 'my_app' }], ['1', '2'], {}));
 });
 
+test('legacy name conflicts are visible on the affected servers and leave other tools usable', async (t) => {
+  const servers = ['my app', 'my_app', 'bad_', '메일'].map((name, i) =>
+    ({ id: String(i), name, source: 'user', enabled: true, url: 'https://example.org', oauth: {} }));
+  t.after(() => mcp.sync([], {}, {}, () => {}));
+  await mcp.sync(servers, {}, {}, () => {});
+  const status = mcp.status();
+  for (const id of ['0', '1', '2']) {
+    assert.equal(status[id].status, 'invalid');
+    assert.match(status[id].error || '', /MCP 서버 이름/);
+  }
+  assert.deepEqual(mcp.usableServers(servers), [servers[3]]);
+  assert.throws(() => mcp.validateNames([{ name: 'my_app' }], [servers[0]]));
+  assert.throws(() => mcp.validateNames([{ name: '메일' }, { name: '메일' }]));
+  assert.throws(() => mcp.validateNames([{ name: 'bad_' }]));
+  servers[0].enabled = false;
+  await mcp.sync(servers, {}, {}, () => {});
+  assert.equal(mcp.status()['1'].status, 'auth');
+  assert.deepEqual(mcp.usableServers(servers), [servers[1], servers[3]]);
+});
+
 test('Korean server names remain distinct, including a Unicode suffix, and keep account protection', async () => {
   const state = defaultState();
   state.mcpServers = ['메일', '일정', 'team메일', 'team'].map((name, i) =>

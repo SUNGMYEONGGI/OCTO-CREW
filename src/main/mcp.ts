@@ -25,17 +25,40 @@ function substitute(value: unknown, secrets: Secrets): unknown {
 // Headers for a remote server, with the OAuth access token when it signs in that way.
 const headersOf = (cfg: McpServer, token?: string): Record<string, string> => ({ ...cfg.headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) });
 
+type Named = { name?: string };
+
+function invalidNames(servers: Named[]) {
+  const seen = new Set<string>(), invalid = new Set<string>();
+  for (const server of servers) {
+    const key = slug(server.name || '');
+    if (typeof server.name !== 'string' || !key || key === APP_SERVER || key.includes('__') || key.endsWith('_') || seen.has(key)) invalid.add(key);
+    seen.add(key);
+  }
+  return invalid;
+}
+
+const nameError = (s: Named) => `MCP 서버 이름 "${s.name || ''}"을 사용할 수 없어요. 예약어, 중복 이름, 연속 밑줄, 끝의 밑줄이나 공백을 확인해 주세요`;
+
+export function validateNames(added: Named[], current: McpServer[] = []) {
+  const invalid = invalidNames([...current.filter((s) => s.enabled), ...added]);
+  for (const s of added) if (invalid.has(slug(s.name || ''))) throw new Error(nameError(s));
+}
+
+// Skip ambiguous entries in older profiles without disabling unrelated Bots.
+export function usableServers(servers: McpServer[]) {
+  const enabled = servers.filter((s) => s.enabled);
+  const invalid = invalidNames(enabled);
+  return enabled.filter((s) => !invalid.has(slug(s.name || '')));
+}
+
 // SDK `mcpServers` option for the servers a bot may use. `tokens`: server id ->
 // OAuth access token; OAuth servers without one are left out until signed in.
 function toSdkConfig(servers: McpServer[], serverIds: string[], secrets: Secrets, tokens: Tokens = {}): Record<string, McpServerConfig> {
   const out: Record<string, McpServerConfig> = {};
-  for (const server of servers) {
-    if (!server.enabled || !serverIds.includes(server.id)) continue;
-    if (server.oauth && !tokens[server.id]) continue;
+  const selected = servers.filter((s) => s.enabled && serverIds.includes(s.id) && (!s.oauth || tokens[s.id]));
+  validateNames(selected);
+  for (const server of selected) {
     const name = slug(server.name);
-    if (!name || name === APP_SERVER || name.includes('__') || name.endsWith('_') || Object.hasOwn(out, name)) {
-      throw new Error(`MCP 서버 이름 "${server.name}"을 사용할 수 없어요. 예약어, 중복 이름, 연속 밑줄, 끝의 밑줄이나 공백을 확인해 주세요`);
-    }
     const cfg = substitute(server, secrets);
     out[name] = cfg.url
       ? { type: 'http', url: cfg.url, headers: headersOf(cfg, tokens[server.id]) }
@@ -122,8 +145,14 @@ async function probe(server: McpServer, secrets: Secrets, token?: string) {
 // Re-probes servers whose config changed; drops removed ones.
 async function sync(servers: McpServer[], secrets: Secrets, tokens: Tokens, onChange: () => void): Promise<void> {
   const ids = new Set(servers.map((s) => s.id));
+  const invalid = invalidNames(servers.filter((s) => s.enabled));
   for (const id of probes.keys()) if (!ids.has(id)) probes.delete(id);
   await Promise.all(servers.map(async (server) => {
+    if (server.enabled && invalid.has(slug(server.name || ''))) {
+      probes.set(server.id, { key: '', status: 'invalid', tools: [], error: nameError(server) });
+      onChange();
+      return;
+    }
     const key = probeKey(server, secrets, tokens);
     if (probes.get(server.id)?.key === key) return;
     if (!server.enabled) return void probes.set(server.id, { key, status: 'off', tools: [] });

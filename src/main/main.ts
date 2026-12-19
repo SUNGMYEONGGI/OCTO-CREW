@@ -182,7 +182,7 @@ const oauthClient = (server: McpServer, secrets: SecretStore): OauthClient => {
 async function oauthTokens(): Promise<Record<string, string>> {
   const secrets = readSecrets();
   const out: Record<string, string> = {};
-  await Promise.all(state.mcpServers.filter((s) => s.oauth).map(async (s) => {
+  await Promise.all(mcp.usableServers(state.mcpServers).filter((s) => s.oauth).map(async (s) => {
     const rec = oauthRecord(secrets, s.id);
     const token = await oauth.accessToken(s, rec, secretStorage.oauthSaver(s.id, rec), oauthClient(s, secrets));
     if (token) out[s.id] = token;
@@ -462,13 +462,14 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const seenId = conv.messages.at(-1)?.id;
   const { images } = pending;
   // "@Notion" in the chat points the bot at that app, even one it isn't set up with.
-  const tagged = state.mcpServers.filter((sv) => sv.enabled && pending.text.toLowerCase().includes(`@${sv.name.toLowerCase()}`));
+  const available = mcp.usableServers(state.mcpServers);
+  const tagged = available.filter((sv) => pending.text.toLowerCase().includes(`@${sv.name.toLowerCase()}`));
   const others = state.bots.filter((b) => b.id !== bot.id).map((b) => b.name);
   const threadNote = tag.threadOf ? `\n\n(스레드 대화입니다${conv.kind === 'dm' && conv.botIds[0] !== bot.id ? ` — ${findBot(conv.botIds[0])?.name}와(과) 사용자의 대화에 초대받았습니다` : ''}. 다른 Bot의 의견이나 도움이 필요하면 답에서 @이름으로 부르세요. 부른 Bot이 이 스레드에서 이어서 답합니다. 부를 수 있는 Bot: ${others.join(', ')}. 할 말이 끝났으면 아무도 부르지 마세요.)` : '';
   const quiet = initiator === 'routine' || initiator === 'event' ? `\n\n(정기 점검입니다. 사용자에게 먼저 알릴 만한 새 소식이나 할 일이 없으면 다른 말 없이 정확히 ${QUIET} 이라고만 답하세요. 있으면 바로 본론부터 알려 주세요.)` : '';
   const text = (tagged.length ? `${pending.text}\n\n(사용자가 ${tagged.map((sv) => `@${sv.name}`).join(', ')} 앱을 지목했어요. 이 앱의 도구(${tagged.map((sv) => `mcp__${mcp.slug(sv.name)}__*`).join(', ')})를 사용하세요.)` : pending.text) + threadNote + quiet;
   const serverIds = [...new Set([...bot.serverIds, ...tagged.map((sv) => sv.id)])];
-  const servers = structuredClone(state.mcpServers.filter((s) => s.enabled && serverIds.includes(s.id)));
+  const servers = structuredClone(available.filter((s) => serverIds.includes(s.id)));
   let turnKeys: ReadonlyMap<string, string> | undefined;
   const ws = workspace(bot.id);
   const secrets = readSecrets();
@@ -1097,6 +1098,7 @@ async function installPlugin(dir: string): Promise<void> {
   const servers = serverList(plugin.mcpServers as Record<string, ServerInput>);
   // Declined: installed turned off, so the user can read it in 설정 first.
   const run = await confirmRun(servers, skillList(plugin.skills), true);
+  validateNewServers(servers);
   const pluginId = store.id('plg');
   state.plugins.push({ id: pluginId, name: plugin.name, description: plugin.description, version: plugin.version, path: dir, enabled: run });
   for (const cfg of servers) addServer(cfg, pluginId, run);
@@ -1107,6 +1109,7 @@ async function installPlugin(dir: string): Promise<void> {
 async function setPluginEnabled(pluginId: string, enabled: boolean): Promise<void> {
   const plugin = state.plugins.find((p) => p.id === pluginId);
   if (enabled && !(await confirmRun(state.mcpServers.filter((sv) => sv.source === pluginId && !sv.enabled), skillList(state.skills.filter((sk) => sk.source === pluginId && sk.disabled)), true))) return;
+  if (enabled) mcp.validateNames(state.mcpServers.filter((s) => s.source === pluginId), state.mcpServers.filter((s) => s.source !== pluginId));
   if (plugin) plugin.enabled = enabled;
   for (const s of state.mcpServers) if (s.source === pluginId) s.enabled = enabled;
   for (const s of state.skills) if (s.source === pluginId) s.disabled = !enabled;
@@ -1158,6 +1161,11 @@ const RUN_FIELDS = ['command', 'args', 'env', 'url', 'headers'] as const;
 type ServerInput = Partial<Omit<McpServer, 'id' | 'enabled' | 'source'>> & { serverUrl?: string };
 // Claude-style JSON may say serverUrl; checks and storage both see it as url.
 const serverList = (cfgs: Record<string, ServerInput>): ServerInput[] => Object.entries(cfgs).map(([name, cfg]) => ({ name, ...cfg, url: cfg.url || cfg.serverUrl }));
+function validateNewServers(servers: ServerInput[]) {
+  mcp.validateNames(servers, state.mcpServers);
+  if (servers.some((s) => !s.command && !s.url && !s.serverUrl)) throw new Error('MCP 서버에는 name과 command 또는 url이 필요합니다');
+}
+
 function addServer(cfg: ServerInput, source = 'user', enabled = true): McpServer {
   const { name, command, args, env, headers, oauth: auth } = cfg;
   const url = cfg.url || cfg.serverUrl;
@@ -1581,12 +1589,15 @@ const actions = {
     const parsed = JSON.parse(text);
     const servers = serverList((parsed.mcpServers || parsed) as Record<string, ServerInput>);
     const run = await confirmRun(servers, '', true);
+    validateNewServers(servers);
     for (const cfg of servers) addServer(cfg, 'import', run || !needsOk(cfg));
     syncMcp();
     return true;
   },
   async addMcpServer(cfg: ServerInput): Promise<string> {
-    const server = addServer(cfg, 'user', await confirmRun([cfg]));
+    const enabled = await confirmRun([cfg]);
+    validateNewServers([cfg]);
+    const server = addServer(cfg, 'user', enabled);
     syncMcp();
     return server.id;
   },
@@ -1596,6 +1607,7 @@ const actions = {
     const next = { ...server, ...rest };
     const changesRun = RUN_FIELDS.some((k) => k in rest && JSON.stringify(rest[k]) !== JSON.stringify(server[k]));
     if (next.enabled && (changesRun || !server.enabled) && !(await confirmRun([next], '', true))) return;
+    if (next.enabled || 'name' in rest) mcp.validateNames([next], state.mcpServers.filter((s) => s.id !== id));
     Object.assign(server, rest);
     syncMcp();
   },

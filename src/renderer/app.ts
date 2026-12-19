@@ -220,7 +220,7 @@ function skillCard(c: Conv, m: Message & { card: SkillCard }): HTMLElement {
 // survive re-renders.
 const approvalEls = new Map<string, HTMLElement>(); // approval id -> card
 const appOf = (tool: string) => tool.match(/^mcp__(.+?)__(.+)$/);
-const appLabel = (server: string) => S.mcpServers.find((s) => mcpSlug(s.name) === server)?.name
+const appLabel = (server: string) => S.mcpServers.find((s) => s.enabled && mcpSlug(s.name) === server)?.name
   || server.replace(/^claude_ai_/, '').replace(/_/g, ' ');
 
 function approvalCard(p: Approval): HTMLElement {
@@ -737,7 +737,7 @@ function suggestions(el: HTMLTextAreaElement = input(), thread = false): Suggest
       { label: '모든 사람', icon: 'at', kind: 'Bot', apply: insert('모든 사람') },
       ...c.botIds.map(botById).filter((b): b is Bot => Boolean(b)).map((b) => ({ label: b.name, bot: b, kind: 'Bot', apply: insert(b.name) })),
     ] : [];
-    const apps: Suggestion[] = S.mcpServers.filter((sv) => sv.enabled).map((sv) => ({
+    const apps: Suggestion[] = S.mcpServers.filter((sv) => sv.enabled && S.mcpStatus[sv.id]?.status !== 'invalid').map((sv) => ({
       label: sv.name, tile: serverTile(sv, 20), status: APP_STATUS[S.mcpStatus[sv.id]?.status || ''] || '', kind: '플러그인', apply: insert(sv.name),
     }));
     return [...people, ...apps].filter((x) => x.label.toLowerCase().includes(q));
