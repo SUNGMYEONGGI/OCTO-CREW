@@ -1540,7 +1540,10 @@ const actions = {
   },
   send(convId: string, content: string, attachments: Attachment[] = [], skillId: string | null = null, extra: Partial<Message> = {}) {
     const conv = findConv(convId);
-    const skill = skillId && state.skills.find((s) => s.id === skillId && !s.disabled);
+    // The composer can still be showing the previous state while a patch is in flight.
+    if (runtime.running.has(convId)) throw new Error('Bot이 답하는 중이에요. 끝나면 보내 주세요');
+    if (extra.threadOf && !conv.messages.some(m => m.id === extra.threadOf && !m.threadOf)) throw new Error('스레드가 더 이상 없어요');
+    const skill = skillId && state.skills.find(s => s.id === skillId && !s.disabled && conv.botIds.some(id => findBot(id)?.skillIds.includes(s.id)));
     if (skillId && !skill) throw new Error('지금 사용할 수 없는 스킬이에요');
     const skillOnly = skill && content === `/${skill.name}`;
     postUserMessage(conv, { content, attachments, ...extra, skillId }, skillOnly ? '' : content);

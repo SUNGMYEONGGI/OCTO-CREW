@@ -146,6 +146,7 @@ test('quoted thread text, attachments and skills do not add MCP servers to a res
   const { actions, state, bot, chat, calls } = setup(t);
   state.mcpServers.push(...['Mail', 'Files', 'Notes', 'Base'].map(name => ({ id: name, name, command: 'mock', enabled: true, source: 'user' })));
   state.skills.push({ id: 's', name: 'skill', description: '', disabled: false, source: 'user', body: '@Notes' });
+  bot.skillIds = ['s'];
   bot.serverIds = ['Base'];
   chat.sessions[bot.id] = { id: 'previous', cursor: 1 };
   chat.messages.push({ id: 'root', ts: 1, role: 'assistant', botId: bot.id, content: '@Mail' });
@@ -492,6 +493,7 @@ test('app mentions require a name boundary and a user request, including skill-o
   const { actions, chat, state, calls } = setup(t);
   state.mcpServers.push({ id: 'mail', name: 'Gmail', command: 'mock', enabled: true, source: 'user' });
   state.skills.push({ id: 'skill', name: 'Summarize @Gmail', body: '@Gmail', source: 'user', disabled: false, description: '' });
+  state.bots[0].skillIds = ['skill'];
   for (const text of ['person@gmail.com', '@GmailPro', 'email @gmail.com', '/Summarize @Gmail', 'read @Gmail, please']) {
     actions.send(chat.id, text, [], text.startsWith('/') ? 'skill' : null);
     await setImmediate();
@@ -1408,4 +1410,18 @@ test('a final API estimate after Stop counts once without restoring messages or 
   await setImmediate();
   assert.equal(state.apiSpend[key], 11);
   assert.equal(state.usage.costUsd, 3);
+});
+
+test('a send arriving after a new run, lost skill or closed thread preserves the unsent draft', async t => {
+  const { actions, state, chat, bot, calls } = setup(t);
+  const id = actions.saveSkill({ name: 'review it', description: '', body: 'review' });
+  actions.send(chat.id, 'running');
+  assert.throws(() => actions.send(chat.id, 'too late'), /답하는 중/);
+  await setImmediate();
+  bot.skillIds = [];
+  assert.ok(state.skills.some(s => s.id === id));
+  assert.throws(() => actions.send(chat.id, 'no access', [], id), /스킬/);
+  assert.throws(() => actions.send(chat.id, 'orphan', [], null, { threadOf: 'removed' }), /스레드/);
+  assert.deepEqual(chat.messages.filter(m => m.role === 'user').map(m => m.content), ['running']);
+  assert.equal(calls.length, 1);
 });

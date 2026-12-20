@@ -8,6 +8,7 @@ import { StateSync } from '../src/main/state-sync';
 import * as store from '../src/main/store';
 import type { Message } from '../src/shared/types';
 import { snapshot } from './snapshot';
+import { composerSmoke } from './composer';
 import { describe, nextRun } from '../src/shared/schedule';
 
 async function smoke() {
@@ -37,6 +38,8 @@ async function smoke() {
     if (cancel) errors.push(`Blocked external request: ${url}`);
     done({ cancel });
   });
+
+  await composerSmoke(page, path.join(out, 'renderer/index.html'));
 
   // The production main process probes local provider accounts on launch.
   const state = store.load(file);
