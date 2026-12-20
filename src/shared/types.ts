@@ -349,6 +349,7 @@ export interface State {
 
 export interface Approval {
   id: string;
+  once?: boolean;
   convId: string;
   botId: string;
   tool: string;

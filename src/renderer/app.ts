@@ -239,6 +239,14 @@ function approvalCard(p: Approval): HTMLElement {
   if (cached) return cached;
   const parts = appOf(p.tool);
   let card: HTMLElement;
+  const decide = async (decision: 'allow' | 'always' | 'deny', args?: Record<string, unknown>) => {
+    if (!card.isConnected || card.inert || p.convId !== ui.convId || !S.runtime.pending.some(r => r.id === p.id)) return;
+    card.inert = true;
+    if (!await act('resolveApproval', p.id, decision, args)) card.inert = false;
+  };
+  const always = (args?: Record<string, unknown>) => confirmThen('항상 허용할까요?',
+    `이번 요청을 실행하고 ${botById(p.botId)?.name || '이 Bot'}에게 ${p.tool} 도구를 계속 허용해요. 다른 대화에서 대상이나 내용이 바뀌어도 다시 묻지 않을 수 있어요.`,
+    () => decide('always', args), args ? '보내고 항상 허용' : '실행하고 항상 허용');
   if (!parts || parts[1] === APP_SERVER) {
     card = h('div', { class: 'card' },
       requester(p.botId, '작업 승인'),
@@ -246,9 +254,9 @@ function approvalCard(p: Approval): HTMLElement {
       h('div', { class: 'muted small', style: 'margin:-4px 2px 10px' }, shortTool(p.tool)),
       h('pre', {}, typeof p.args.command === 'string' ? p.args.command : JSON.stringify(p.args, null, 2)),
       h('div', { class: 'btns' },
-        h('button', { class: 'btn primary', onclick: () => act('resolveApproval', p.id, 'allow') }, '한 번만 허용'),
-        h('button', { class: 'btn', onclick: () => act('resolveApproval', p.id, 'always') }, '항상 허용'),
-        h('button', { class: 'btn ghost danger', onclick: () => act('resolveApproval', p.id, 'deny') }, '거부')));
+        h('button', { class: 'btn primary', onclick: () => decide('allow') }, '한 번만 허용'),
+        p.once ? null : h('button', { class: 'btn', onclick: () => always() }, '항상 허용'),
+        h('button', { class: 'btn ghost danger', onclick: () => decide('deny') }, '거부')));
   } else {
     const fields = Object.entries(p.args).map(([key, v]) => {
       const plain = typeof v === 'string';
@@ -266,19 +274,17 @@ function approvalCard(p: Approval): HTMLElement {
       } catch {
         return toast('JSON 형식이 올바르지 않아요');
       }
-      act('resolveApproval', p.id, decision, args);
+      if (decision === 'always') always(args);
+      else decide('allow', args);
     };
     card = h('div', { class: 'card draft' },
       h('div', { class: 'draft-head row' }, requester(p.botId, '전송 승인'),
-        h('span', { class: 'grow muted ellipsis' }, `초안 · ${appLabel(parts[1])} · ${parts[2]}`),
-        h('button', { class: 'circle-btn small', title: '초안 메뉴', onclick: (e) => popover(e.currentTarget as Element, [
-          { icon: 'close', label: '이 Bot의 초안 끄기', onclick: () => { act('updateBot', p.botId, { drafts: false }); send('allow'); } },
-        ]) }, icon('more', 16))),
+        h('span', { class: 'grow muted ellipsis' }, `초안 · ${appLabel(parts[1])} · ${parts[2]}`)),
       fields,
       h('div', { class: 'btns' },
         h('button', { class: 'btn primary', onclick: () => send('allow') }, '보내기'),
-        h('button', { class: 'btn', onclick: () => send('always') }, '항상 허용'),
-        h('button', { class: 'btn ghost danger', onclick: () => act('resolveApproval', p.id, 'deny') }, '버리기')));
+        p.once ? null : h('button', { class: 'btn', onclick: () => send('always') }, '항상 허용'),
+        h('button', { class: 'btn ghost danger', onclick: () => decide('deny') }, '버리기')));
   }
   approvalEls.set(p.id, card);
   return card;
@@ -676,12 +682,15 @@ function activityRow(c: Conv, threadOf?: string): HTMLElement | null {
 function renderThread() {
   const c = currentConv();
   const thread = $('#chat .thread');
+  const ids = new Set(S.runtime.pending.map(p => p.id));
+  for (const [id, card] of approvalEls) if (!ids.has(id)) {
+    card.remove();
+    approvalEls.delete(id);
+  }
   if (editing(thread)) return; // a draft is being edited
   const stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
   const main = c.messages.filter((m) => !m.threadOf);
   const running = isRunning(c.id);
-  const ids = new Set(S.runtime.pending.map((p) => p.id));
-  for (const id of approvalEls.keys()) if (!ids.has(id)) approvalEls.delete(id);
   const pending = S.runtime.pending.filter((p) => p.convId === c.id).map(approvalCard);
   const last = main.at(-1);
   const typing = running && !S.runtime.active?.[c.id]?.threadOf && !pending.length && !(last?.role === 'assistant' && last.content);
@@ -1633,7 +1642,7 @@ function openConfigure(bot: Bot) {
     h('div', { class: 'label' }, '역할'), h('div', { class: 'muted small' }, '이 Bot이 무엇을 하는지, 어떻게 일해야 하는지 적어주세요.'), prompt,
     h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, '모델'), model),
     h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, '대체 모델', h('div', { class: 'muted small' }, '사용 한도나 요청 제한으로 모델을 쓸 수 없을 때 한 번 대신 써요')), fallback),
-    h('label', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, '초안', h('div', { class: 'muted small' }, '메일·메시지처럼 외부 앱에 쓰기 전에 고칠 수 있는 초안을 보여줘요')), toggle(drafts, (v) => { drafts = v; })),
+    h('label', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, '초안', h('div', { class: 'muted small' }, '외부 앱에 보내기 전에 내용을 확인하고 고칠 수 있어요. 끄면 다음 요청부터 초안 확인을 건너뛸 수 있어요.')), toggle(drafts, (v) => { drafts = v; })),
     h('h3', {}, '스킬'), skills.length ? skills.map((s) => switchRow(s.name, skillIds, s.id, icon('sparkle', 15))) : h('div', { class: 'muted small' }, '스킬이 없어요. 설정 › 스킬에서 추가하세요.'),
     h('h3', {}, '앱'), S.mcpServers.length ? S.mcpServers.map((s) => switchRow(s.name, serverIds, s.id, h('span', { class: `status ${S.mcpStatus[s.id]?.status || ''}` }))) : h('div', { class: 'muted small' }, h('button', { class: 'btn ghost', onclick: () => { closeModal(); openApps(); } }, '앱 연결하기')),
     h('div', { class: 'btns', style: 'margin-top:20px' },

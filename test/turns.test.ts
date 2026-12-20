@@ -219,6 +219,31 @@ test('an unconfirmed external action blocks automatic fallback after stream loss
   assert.equal(chat.messages.at(-1)?.modelDown, undefined);
 });
 
+test('turning off drafts never approves a pending request and a late click cannot override a denial', async t => {
+  const outcomes: string[] = [];
+  const { actions, state, chat, bot, runtime } = setup(t, { claude: async turn => {
+    const name = 'mcp__Mail__send';
+    use(turn, 'approval', name);
+    outcomes.push((await turn.gate({ id: 'approval', name, args: { text: 'draft' } })).effect);
+  } });
+  state.settings.blockAccountWrites = false;
+  actions.send(chat.id, 'first');
+  await setImmediate();
+  const { id } = runtime.pending[0];
+  actions.updateBot(bot.id, { drafts: false });
+  await setImmediate();
+  assert.equal(runtime.pending[0]?.id, id);
+  assert.deepEqual(outcomes, []);
+  assert.equal(actions.resolveApproval(id, 'deny'), true);
+  assert.equal(actions.resolveApproval(id, 'always'), false);
+  await setImmediate();
+  assert.deepEqual(outcomes, ['deny']);
+  assert.deepEqual(state.rules, []);
+  actions.send(chat.id, 'next');
+  await setImmediate();
+  assert.deepEqual(outcomes, ['deny', 'allow']);
+});
+
 test('a refusal and a stop during approval have different outcomes even without tool results', async (t) => {
   const { actions, state, chat, runtime } = setup(t, { claude: async turn => {
     use(turn, 'id', 'Bash');

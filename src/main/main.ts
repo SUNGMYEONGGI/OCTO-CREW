@@ -353,8 +353,8 @@ function systemPrompt(bot: Bot, conv: Conv, knowledgeIds: string[]): string {
   return parts.join('\n\n') + memoryPrompt(bot.memories);
 }
 
-function askApproval(conv: Conv, bot: Bot, call: Call, signal: AbortSignal): Promise<{ decision: 'allow' | 'deny' | 'always'; args?: Record<string, unknown> }> {
-  const request: Approval = { id: store.id('appr'), convId: conv.id, botId: bot.id, tool: call.name, args: call.args };
+function askApproval(conv: Conv, bot: Bot, call: Call, signal: AbortSignal, once: boolean): Promise<{ decision: 'allow' | 'deny' | 'always'; args?: Record<string, unknown> }> {
+  const request: Approval = { id: store.id('appr'), once, convId: conv.id, botId: bot.id, tool: call.name, args: call.args };
   runtime.pending.push(request);
   notify(bot, `승인이 필요해요: ${call.name.replace(/^mcp__(claude_ai_)?/, '').replace(/__/g, ' › ')}`);
   sync.refresh();
@@ -590,12 +590,13 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   // drafts are off); what the user sends is what the tool gets.
   const gate = async (call: Call & { id: string }, toolSignal = signal): Promise<GateResult> => {
     const before = state.rules.length;
+    const where = { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() };
     const decision = await authorize({ ...call, botId: bot.id, initiator }, {
       state, servers, turnKeys, signal: toolSignal,
-      where: { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() },
+      where,
       judge: (rules) => runChild(toolSignal, (abortController) => agent.judgeRules({ rules, call, ...helperOptions(secrets), abortController })),
       skipDraft: () => (initiator === 'user' && useMeetingReply(bot.id, conv.id, call, servers)) || bot.drafts === false,
-    }, () => askApproval(conv, bot, call, toolSignal));
+    }, () => askApproval(conv, bot, call, toolSignal, gateway.sensitive(call, where)));
     if (toolSignal.aborted) return { effect: 'deny' };
     if (state.rules.length !== before) sync.change();
     const { effect, updatedInput } = decision;
@@ -1572,7 +1573,10 @@ const actions = {
     postUserMessage(conv, { content: blocked ? `"${title}" 회의는 ${verb}하기로 했어요. 캘린더 응답은 내가 직접 할게요.` : `"${title}" 회의를 ${verb}할게요. 캘린더에 ${verb}으로 응답해 주세요.` });
   },
   resolveApproval(id: string, decision: 'allow' | 'deny' | 'always', args?: Record<string, unknown>) {
-    approvals.get(id)?.(decision, args);
+    const done = approvals.get(id);
+    if (!done) return false;
+    done(decision, args);
+    return true;
   },
   toggleReaction(convId: string, msgId: string, emoji: string) {
     const msg = editMessage(findConv(convId), msgId);

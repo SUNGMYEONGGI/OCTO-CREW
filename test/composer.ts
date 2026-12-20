@@ -22,6 +22,7 @@ export async function composerSmoke(page: WebContents, html: string) {
   const sync = new StateSync(state, () => view, (event, ...args) => page.send(event, ...args), () => {}, assert.ifError);
   const calls: unknown[][] = [];
   const stops: string[] = [];
+  const decisions: unknown[][] = [];
   let release!: (ok: boolean) => void;
   let access: boolean | Promise<boolean> = true;
   let sentVoice!: () => void;
@@ -32,6 +33,15 @@ export async function composerSmoke(page: WebContents, html: string) {
   ipcMain.handle('act', (_, name, ...args) => {
     if (name === 'getUsage') return { available: false, chatgpt: null };
     if (name === 'pickAttachments') return new Promise<Attachment[]>(resolve => { choose = resolve; });
+    if (name === 'updateBot') {
+      assert.equal(args[0], first.botIds[0]);
+      state.bots[0].drafts = args[1].drafts;
+      return sync.change();
+    }
+    if (name === 'resolveApproval') {
+      decisions.push(args);
+      return true;
+    }
     if (name === 'stop') return stops.push(args[0]);
     if (name === 'micAccess') return access;
     if (name === 'transcribe') {
@@ -122,10 +132,38 @@ export async function composerSmoke(page: WebContents, html: string) {
   assert.equal(await value(), 'written while waiting');
   assert.equal(await js("document.querySelector('.draft textarea').value"), 'external draft');
   assert.deepEqual(calls.shift(), [first.id, 'written while waiting', [], null]);
+  assert.equal(await js("!!document.querySelector('[title=\"초안 메뉴\"]')"), false);
+  await type('edited draft', '.draft textarea');
+  await js("document.querySelector('[title=\"세부 정보 열기\"]')?.click()");
+  await click('.panel-top [title="더보기"]');
+  await js("[...document.querySelectorAll('.popover button')].find(b => b.innerText.includes('Bot 설정')).click()");
+  await click('.dialog-body label .toggle');
+  await click('.dialog-foot .primary');
+  await until('window.app.getState().bots[0].drafts === false');
+  assert.deepEqual(decisions, []);
+  await click('.draft .btn:not(.primary):not(.danger)');
+  await until("document.querySelector('.dialog-body')?.innerText.includes('mcp__Mail__send')");
+  await click('.dialog-foot .btn');
+  assert.deepEqual(decisions, []);
+  assert.equal(await value('.draft textarea'), 'edited draft');
+  await js("(() => { const b = document.querySelector('.draft .btn.primary'); b.click(); b.click(); })()");
+  await until("document.querySelector('.draft').inert");
+  assert.deepEqual(decisions.splice(0), [['approval', 'allow', { body: 'edited draft' }]]);
+  view.runtime.pending = [{ ...view.runtime.pending[0], id: 'permanent', args: { body: 'next draft' } }];
+  sync.refresh();
+  await until("document.querySelector('.draft textarea')?.value === 'next draft'");
+  await click('.draft .btn:not(.primary):not(.danger)');
+  await click('.dialog-foot .btn.red');
+  await until("document.querySelector('.draft').inert");
+  assert.deepEqual(decisions.splice(0), [['permanent', 'always', { body: 'next draft' }]]);
+  view.runtime.pending = [{ ...view.runtime.pending[0], id: 'ended', args: { body: 'external draft' } }];
+  sync.refresh();
+  await until("document.querySelector('.draft textarea')?.value === 'external draft'");
+  await js("document.querySelector('.draft textarea').focus()");
   view.runtime.pending = [];
   view.runtime.running = [first.id];
   sync.refresh();
-  await until("!!document.querySelector('#chat .composer .stop')");
+  await until("!!document.querySelector('#chat .composer .stop') && !document.querySelector('.draft')");
   await js("document.querySelector('#chat .composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))");
   assert.equal(await value(), 'written while waiting');
   assert.deepEqual(stops, [], 'Enter must not stop a running Bot');
