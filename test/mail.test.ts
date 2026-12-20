@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { readBounded } from '../src/main/files';
 import { prepare, fields, open, script } from '../src/main/mail';
 
 const draft = { to: 'recipient@example.org', subject: '보고서', body: 'first\n"quotes" & $(literal)\n한글' };
@@ -15,6 +16,16 @@ function folder(t: TestContext) {
   fs.mkdirSync(ws);
   return ws;
 }
+
+test('a reviewed attachment cannot be opened through a linked directory even with a matching file identity', { skip: process.platform !== 'darwin' }, async t => {
+  const ws = fs.realpathSync.native(folder(t));
+  const file = path.join(ws, 'report.txt');
+  fs.writeFileSync(file, 'report');
+  const expected = fs.statSync(file);
+  fs.symlinkSync(ws, path.join(ws, 'alias'));
+  assert.equal((await readBounded(file, 32, expected)).toString(), 'report');
+  await assert.rejects(readBounded(path.join(ws, 'alias', 'report.txt'), 32, expected), { code: 'ELOOP' });
+});
 
 test('Mail validates headers, edited fields and workspace files before handing off', async t => {
   const ws = folder(t);

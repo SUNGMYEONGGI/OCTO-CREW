@@ -30,10 +30,10 @@ export async function prepare(ws: string, input: unknown) {
       throw new Error('작업 폴더 안에서 이름이 서로 다른 일반 파일을 선택해 주세요');
     }
     try {
-      const root = realpathSync.native(ws);
-      const file = path.join(root, rel);
+      // Resolve only the trusted parent. Keep the Bot directory in the no-follow open.
+      const file = path.join(realpathSync.native(path.dirname(ws)), path.basename(ws), rel);
       const stat = lstatSync(file);
-      if (lstatSync(ws).isSymbolicLink() || !stat.isFile() || realpathSync.native(file).normalize() !== file.normalize()) throw new Error();
+      if (!stat.isFile() || realpathSync.native(file).normalize() !== file.normalize()) throw new Error();
       const bytes = await readBounded(file, remaining, stat);
       files.set(name, bytes);
       remaining -= bytes.length;
