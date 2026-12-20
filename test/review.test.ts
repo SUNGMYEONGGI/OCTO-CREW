@@ -35,6 +35,29 @@ test('external triggers, disabled commands and account writes outrank allow rule
   }
 });
 
+test('Mail drafts require a new attended approval even with allow rules, drafts or auto review disabled', async () => {
+  const state = defaultState();
+  const call = { name: APP_TOOLS + 'mail_draft', botId: 'one', args: { to: 'test@example.org' } };
+  const ctx = { state, judge: unused, skipDraft: () => true };
+  state.rules = [{ id: 'all', tool: '*', effect: 'allow' }];
+  state.settings.autoReview = false;
+  assert.equal((await authorize(call, ctx, unused)).effect, 'deny');
+  state.settings.blockAccountWrites = false;
+  for (const initiator of ['routine', 'event', 'routine-bot', 'event-bot'] as const) {
+    assert.equal((await authorize({ ...call, initiator }, ctx, unused)).effect, 'deny');
+  }
+  assert.equal((await authorize(call, ctx, async () => ({ decision: 'always' }))).effect, 'deny');
+  assert.equal(state.rules.length, 1);
+  assert.equal((await authorize(call, ctx, async () => {
+    state.settings.blockAccountWrites = true;
+    return { decision: 'allow' };
+  })).effect, 'deny');
+  state.settings.blockAccountWrites = false;
+  assert.equal((await review(call, ctx)).effect, 'ask');
+  state.rules.push({ id: 'no-mail', tool: call.name, effect: 'deny' });
+  assert.equal((await authorize(call, ctx, unused)).effect, 'deny');
+});
+
 test('sensitive paths and configuration changes ask even when auto review is off', async () => {
   const state = defaultState();
   const ctx = { state, where, judge: unused };

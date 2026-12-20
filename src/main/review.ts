@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { APP_TOOLS, type Effect, type ReviewRule, type State } from '../shared/types';
+import { APP_TOOLS, MAIL_DRAFT, type Effect, type ReviewRule, type State } from '../shared/types';
 import type { GateResult } from './agent';
 import * as gateway from './gateway';
 import type { Call, Decision, Where } from './gateway';
@@ -16,7 +16,7 @@ interface Context {
   signal?: AbortSignal;
 }
 
-type Answer = { decision: 'allow' | 'deny' | 'always'; args?: Record<string, unknown> };
+type Answer = { decision: 'allow' | 'deny' | 'always'; args?: Record<string, unknown>; reason?: string };
 const CONFIG_TOOLS = new Set([APP_TOOLS + 'update_bot', APP_TOOLS + 'schedule_routine']);
 const external = (call: Call) => call.name.startsWith('mcp__') && !call.name.startsWith(APP_TOOLS);
 const CACHE_LIMIT = 500;
@@ -50,6 +50,13 @@ export function clearReviewCache() {
   cache = new Map();
 }
 
+// Mail is a local app tool but can save a draft to the user's account.
+export function mailPolicy(call: Call, state: State): Decision {
+  if (state.settings.blockAccountWrites !== false) return { effect: 'deny', reason: '계정 앱 쓰기 차단이 켜져 있어요. 초안을 채팅에 표시해 주세요' };
+  const rule = gateway.decide(call, state.rules);
+  return rule.effect === 'deny' ? rule : gateway.finalize('ask', null, call);
+}
+
 function blocked(call: Call, { state, servers = state.mcpServers, turnKeys }: Context): Decision | undefined {
   const { settings } = state;
   if (gateway.untrustedShell(call)) return gateway.finalize('ask', null, call);
@@ -65,6 +72,7 @@ function blocked(call: Call, { state, servers = state.mcpServers, turnKeys }: Co
 
 export async function review(call: Call, ctx: Context): Promise<Decision> {
   const { state, where, judge, skipDraft } = ctx;
+  if (call.name === MAIL_DRAFT) return mailPolicy(call, state);
   const stop = blocked(call, ctx);
   if (stop) return stop;
 
@@ -116,6 +124,11 @@ export async function authorize(call: Call, ctx: Context, ask: () => Promise<Ans
   const decision = await review(call, ctx);
   if (decision.effect === 'deny' || ctx.signal?.aborted) return { effect: 'deny', reason: decision.reason };
   const answer = decision.effect === 'ask' ? await ask() : undefined;
+  if (call.name === MAIL_DRAFT) {
+    if (ctx.signal?.aborted || answer?.decision !== 'allow') return { effect: 'deny', reason: answer?.reason };
+    const policy = mailPolicy(call, ctx.state);
+    return policy.effect === 'deny' ? policy : { effect: 'allow' };
+  }
   if (ctx.signal?.aborted || (answer && answer.decision !== 'allow' && answer.decision !== 'always')) return { effect: 'deny' };
 
   // A setting or explicit deny may have changed while the model or user was deciding.

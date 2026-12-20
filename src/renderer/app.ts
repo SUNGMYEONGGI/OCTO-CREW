@@ -1,6 +1,6 @@
 import type { FileEntry } from '../main/tools';
 import { ASSISTANT_RULES, CATEGORIES, TEMPLATES, type BotTemplate } from './templates';
-import { APP_SERVER, APP_TOOLS, mcpSlug } from '../shared/types';
+import { APP_SERVER, APP_TOOLS, MAIL_DRAFT, mcpSlug } from '../shared/types';
 import type { ActiveRun, Approval, Attachment, AuditEntry, Bot, Broadcast, Conv, Handoff, LinkPreview, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
 import { openSettings, renderSettings, planUsage, refreshUsage, confirmLogout, SETTINGS_TABS } from './settings';
 import { openApps, renderApps, serverTile } from './apps';
@@ -238,6 +238,7 @@ function approvalCard(p: Approval): HTMLElement {
   const cached = approvalEls.get(p.id);
   if (cached) return cached;
   const parts = appOf(p.tool);
+  const mail = p.tool === MAIL_DRAFT;
   let card: HTMLElement;
   const decide = async (decision: 'allow' | 'always' | 'deny', args?: Record<string, unknown>) => {
     if (!card.isConnected || card.inert || p.convId !== ui.convId || !S.runtime.pending.some(r => r.id === p.id)) return;
@@ -247,7 +248,7 @@ function approvalCard(p: Approval): HTMLElement {
   const always = (args?: Record<string, unknown>) => confirmThen('항상 허용할까요?',
     `이번 요청을 실행하고 ${botById(p.botId)?.name || '이 Bot'}에게 ${p.tool} 도구를 계속 허용해요. 다른 대화에서 대상이나 내용이 바뀌어도 다시 묻지 않을 수 있어요.`,
     () => decide('always', args), args ? '보내고 항상 허용' : '실행하고 항상 허용');
-  if (!parts || parts[1] === APP_SERVER) {
+  if (!parts || (parts[1] === APP_SERVER && !mail)) {
     card = h('div', { class: 'card' },
       requester(p.botId, '작업 승인'),
       h('h4', {}, '이 작업을 허용할까요?'),
@@ -258,19 +259,27 @@ function approvalCard(p: Approval): HTMLElement {
         p.once ? null : h('button', { class: 'btn', onclick: () => always() }, '항상 허용'),
         h('button', { class: 'btn ghost danger', onclick: () => decide('deny') }, '거부')));
   } else {
+    const labels: Record<string, string> = { to: '받는 사람', subject: '제목', body: '본문' };
     const fields = Object.entries(p.args).map(([key, v]) => {
+      if (mail && key === 'attachments') return Array.isArray(v) && v.length ? h('div', { class: 'draft-field' },
+        h('span', { class: 'muted small' }, '첨부 파일'), v.map(name => h('div', { class: 'row', style: 'overflow-wrap:anywhere' }, icon('file', 14), name))) : null;
       const plain = typeof v === 'string';
       const value = plain ? v : JSON.stringify(v, null, 2);
       const long = !plain || value.length > 60 || value.includes('\n') || /text|body|message|content|description|markdown/i.test(key);
-      const input = long ? h('textarea', { class: 'field', rows: Math.min(10, value.split('\n').length + 1), value }) : h('input', { class: 'field', value });
+      const input = mail && key !== 'body'
+        ? h('input', { class: 'field', type: key === 'to' ? 'email' : 'text', required: true, maxlength: key === 'to' ? 254 : 512, value })
+        : long ? h('textarea', { class: 'field', rows: Math.min(10, value.split('\n').length + 1), value }) : h('input', { class: 'field', value });
       input.dataset.key = key;
       if (!plain) input.dataset.json = '1';
-      return h('label', { class: 'draft-field' }, h('span', { class: 'muted small' }, key), input);
+      return h('label', { class: 'draft-field' }, h('span', { class: 'muted small' }, mail ? labels[key] : key), input);
     });
     const send = (decision: 'allow' | 'always') => {
       const args: Record<string, unknown> = {};
       try {
-        for (const el of card.querySelectorAll<HTMLInputElement>('[data-key]')) args[el.dataset.key || ''] = el.dataset.json ? JSON.parse(el.value) : el.value;
+        for (const el of card.querySelectorAll<HTMLInputElement>('[data-key]')) {
+          if (!el.reportValidity()) return;
+          args[el.dataset.key || ''] = el.dataset.json ? JSON.parse(el.value) : el.value;
+        }
       } catch {
         return toast('JSON 형식이 올바르지 않아요');
       }
@@ -278,12 +287,12 @@ function approvalCard(p: Approval): HTMLElement {
       else decide('allow', args);
     };
     card = h('div', { class: 'card draft' },
-      h('div', { class: 'draft-head row' }, requester(p.botId, '전송 승인'),
-        h('span', { class: 'grow muted ellipsis' }, `초안 · ${appLabel(parts[1])} · ${parts[2]}`)),
+      h('div', { class: 'draft-head row' }, requester(p.botId, mail ? 'Mail 초안' : '전송 승인'),
+        h('span', { class: 'grow muted ellipsis' }, mail ? '발송은 Mail에서 직접 해 주세요.' : `초안 · ${appLabel(parts[1])} · ${parts[2]}`)),
       fields,
       h('div', { class: 'btns' },
-        h('button', { class: 'btn primary', onclick: () => send('allow') }, '보내기'),
-        p.once ? null : h('button', { class: 'btn', onclick: () => send('always') }, '항상 허용'),
+        h('button', { class: 'btn primary', onclick: () => send('allow') }, mail ? 'Mail에서 초안 열기' : '보내기'),
+        mail || p.once ? null : h('button', { class: 'btn', onclick: () => send('always') }, '항상 허용'),
         h('button', { class: 'btn ghost danger', onclick: () => decide('deny') }, '버리기')));
   }
   approvalEls.set(p.id, card);

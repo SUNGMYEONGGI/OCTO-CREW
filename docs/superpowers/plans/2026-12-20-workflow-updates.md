@@ -42,9 +42,9 @@
 
 ### Task 4: Mail 초안 검토와 열기
 
-- [ ] `test/mail.test.ts`, `test/turns.test.ts`, `test/electron.ts`에서 `mail_draft(to, subject, body, attachments?)`가 없음을 확인한다. 차단 설정, 무인 요청, 거부, 취소, 편집, 첨부 경로와 크기, 중단, 인계 실패를 검증한다.
-- [ ] `src/main/mail.ts`에서 입력과 첨부를 검사하고 고정된 Mail 작성 동작으로 전달한다. `src/main/tools.ts`, `main.ts`, `review.ts` 및 `src/renderer/app.ts`에서 두 엔진과 한 번의 승인 화면을 연결한다. 기존 외부 앱 전송과 구분한다. 필요한 macOS 권한과 사용 안내를 반영한다.
-- [ ] 공통 검사를 통과하면 #74를 커밋한다.
+- [x] `test/mail.test.ts`, `test/turns.test.ts`, `test/electron.ts`에서 `mail_draft(to, subject, body, attachments?)`가 없음을 확인한다. 차단 설정, 무인 요청, 거부, 취소, 편집, 첨부 경로와 크기, 중단, 인계 실패를 검증한다.
+- [x] `src/main/mail.ts`에서 입력과 첨부를 검사하고 고정된 Mail 작성 동작으로 전달한다. `src/main/tools.ts`, `main.ts`, `review.ts` 및 `src/renderer/app.ts`에서 두 엔진과 한 번의 승인 화면을 연결한다. 기존 외부 앱 전송과 구분한다. 필요한 macOS 권한과 사용 안내를 반영한다.
+- [x] 공통 검사를 통과하면 #74를 커밋한다.
 
 ### Task 5: develop PR 코드 리뷰
 

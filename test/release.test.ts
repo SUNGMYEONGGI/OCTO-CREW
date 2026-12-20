@@ -29,6 +29,14 @@ test('package locally without credentials and keep Developer ID signing when con
   }
 });
 
+test('only the main macOS app asks for Mail automation permission', () => {
+  const { mac } = JSON.parse(fs.readFileSync('package.json', 'utf8')).build;
+  const permission = 'com.apple.security.automation.apple-events';
+  assert.match(mac.extendInfo.NSAppleEventsUsageDescription, /Mail/);
+  assert.ok(fs.readFileSync(mac.sign.entitlements, 'utf8').includes(permission));
+  assert.ok(!fs.readFileSync(mac.sign.entitlementsInherit, 'utf8').includes(permission));
+});
+
 function repo(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'octo release '));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -30,6 +30,7 @@ function setup(t: TestContext, sdk: {
   codex?: (turn: CodexTurn) => Promise<string | null>;
   plan?: string;
   generate?: typeof import('../src/main/imagegen').generate;
+  openMail?: typeof import('../src/main/mail').open;
   summarize?: typeof import('../src/main/agent').summarize;
   copy?: (text: string) => void;
   execFile?: (cmd: string, args: string[], opts: unknown, done: (err: Error | null, out: string, stderr: string) => void) => void;
@@ -47,6 +48,7 @@ function setup(t: TestContext, sdk: {
   };
   const calls: TurnOptions[] = [];
   const mocks: Record<string, unknown> = {
+    './mail': { ...local('./mail'), open: sdk.openMail ?? assert.fail },
     ...(sdk.register && { './triggers': { ...local('./triggers'), sync: sdk.register } }),
     electron: { app, nativeImage: { createFromPath: () => ({ resize: () => ({ toDataURL: () => 'fixture.png' }) }) }, powerMonitor: sdk.powerMonitor, clipboard: { writeText: sdk.copy ?? assert.fail }, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail, ...sdk.dialog } },
     'node:child_process': { execFileSync: () => '', execFile: sdk.execFile ?? assert.fail },
@@ -1230,6 +1232,94 @@ async function appClient(t: TestContext, turn: TurnOptions) {
   t.after(() => client.close());
   return client;
 }
+
+test('Claude hands off one edited Mail draft only for the exact reviewed request and never marks it as sent', async t => {
+  const opened: unknown[] = [];
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  const { actions, chat, bot, state, runtime, calls } = setup(t, {
+    claude: () => done,
+    openMail: async ({ edited }, check) => { check(); opened.push(edited); },
+  });
+  bot.drafts = false;
+  state.settings.blockAccountWrites = false;
+  state.settings.autoReview = false;
+  actions.send(chat.id, 'prepare');
+  await setImmediate();
+  const turn = calls[0];
+  const client = await appClient(t, turn);
+  const name = 'mcp__octocrew__mail_draft';
+  const args = { to: 'info@example.org', subject: 'Hello', body: 'draft' };
+  const invoke = (input = args) => client.callTool({ name: 'mail_draft', arguments: input });
+  assert.ok((await client.listTools()).tools.some(tool => tool.name === 'mail_draft'));
+  assert.ok((await invoke()).isError);
+  use(turn, 'mail', name);
+  const pending = turn.gate({ id: 'mail', name, args });
+  await setImmediate();
+  assert.equal(runtime.pending[0]?.once, true);
+  const edit = { ...args, to: 'reviewed@example.org', body: 'reviewed' };
+  actions.resolveApproval(runtime.pending[0].id, 'allow', edit);
+  const decision = await pending;
+  assert.equal(decision.effect, 'allow');
+  assert.equal(decision.updatedInput, undefined);
+  assert.equal((await turn.gate({ id: 'duplicate', name, args })).effect, 'deny');
+  assert.ok((await invoke({ ...args, body: 'different' })).isError);
+  const response = await invoke();
+  assert.ok(!response.isError);
+  assert.match(JSON.stringify(response.content), /직접/);
+  result(turn, 'mail', 'Mail draft');
+  assert.ok((await invoke()).isError);
+  assert.deepEqual(opened, [edit]);
+  assert.ok(!chat.messages.some(m => m.sent));
+  assert.ok(!JSON.stringify(state.audit).includes(edit.to));
+  const late = turn.gate({ id: 'late', name, args });
+  await setImmediate();
+  assert.equal(runtime.pending.length, 1);
+  finish();
+  await setImmediate();
+  assert.equal(runtime.pending.length, 0);
+  assert.equal((await late).effect, 'deny');
+});
+
+test('Codex cannot reuse approval after revocation, a stop, forged attachments or an explicit refusal', async t => {
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  let ctx!: ToolCtx & { review: (name: string, input: Record<string, unknown>) => Promise<string | null> };
+  const { actions, chat, runtime, state } = await codexSetup(t, async turn => {
+    ctx = (turn.appTools as AppTools & { ctx: typeof ctx }).ctx;
+    await done;
+    return 'thread';
+  });
+  const args = { to: 'a@example.org', subject: 'Title', body: 'test' };
+  state.settings.blockAccountWrites = false;
+  actions.send(chat.id, 'mail');
+  await setImmediate();
+  for (const mode of ['deny', 'edited', 'file', 'block', 'rule', 'after', 'stop']) {
+    const pending = ctx.review('mail_draft', args);
+    await setImmediate();
+    const { id } = runtime.pending[0];
+    if (mode === 'block') {
+      await actions.updateSettings({ blockAccountWrites: true });
+      assert.equal(runtime.pending.length, 0);
+    }
+    if (mode === 'rule') state.rules.push({ id: 'deny-edited', effect: 'deny', tool: '*', match: 'new@example' });
+    if (mode === 'stop') actions.stop(chat.id);
+    else actions.resolveApproval(id, mode === 'deny' ? 'deny' : 'allow', {
+      ...args, to: mode === 'edited' ? 'not an address' : 'new@example.org', ...(mode === 'file' && { attachments: ['other'] }),
+    });
+    const reason = await pending;
+    if (mode === 'after') {
+      assert.equal(reason, null);
+      state.settings.blockAccountWrites = true;
+      await assert.rejects(ctx.mailDraft(args), /차단|막혀/);
+    } else assert.ok(reason, mode);
+    assert.equal(runtime.pending.length, 0);
+    state.settings.blockAccountWrites = false;
+    state.rules = [];
+  }
+  finish();
+  await setImmediate();
+});
 
 test('knowledge requires the picker, stays with its Bot and revokes old sessions even on same-name replacement', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-choice-'));

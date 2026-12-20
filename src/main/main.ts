@@ -15,7 +15,8 @@ import * as agent from './agent';
 import * as mcp from './mcp';
 import * as tools from './tools';
 import * as gateway from './gateway';
-import { authorize, clearReviewCache, setMeetingReply, useMeetingReply } from './review';
+import * as mail from './mail';
+import { authorize, mailPolicy, clearReviewCache, setMeetingReply, useMeetingReply } from './review';
 import * as routines from './routines';
 import * as triggers from './triggers';
 import * as plugins from './plugins';
@@ -30,7 +31,7 @@ import os from 'node:os';
 import type { ThreadEvent, ThreadItem, Usage as CodexUsage } from '@openai/codex-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { monthlyBudget } from '../shared/budget';
-import { APP_TOOLS } from '../shared/types';
+import { APP_TOOLS, MAIL_DRAFT } from '../shared/types';
 import type {
   ActiveRun, Approval, Attachment, Bot, BotStatus, Broadcast, Conv, Effect, Handoff, Initiator, LoginStatus, McpServer, Message, ModelInfo,
   Chart, Provider, Routine, Rule, RunRecord, Section, Session, Settings, SharedTemplate, Skill, State, Usage,
@@ -103,6 +104,7 @@ const runtime = {
   started: {} as Record<string, number>,
   history: [] as RunRecord[],
 };
+let mailAccess = new AbortController();
 const approvals = new Map<string, ApprovalDone>(); // approval id -> resolve
 
 // ---------- persistence & broadcast ----------
@@ -344,6 +346,7 @@ function systemPrompt(bot: Bot, conv: Conv, knowledgeIds: string[]): string {
     parts.push(`당신은 사용자의 메인 Bot입니다. 사용자가 가장 먼저 찾는 창구로서, 다른 Bot의 전문 분야에 맞는 일은 ${APP_TOOLS}message_bot으로 맡기고 받은 결과를 모아 정리해 보고하세요. 서로 의존하지 않는 일은 여러 Bot에게 한 번에(동시에) 맡겨도 됩니다. 간단한 일은 직접 처리하세요.\n팀 Bot:\n${team.map((b) => `- ${b.name}: ${role(b)}`).join('\n')}`);
   }
   if (state.settings.blockAccountWrites !== false) parts.push('사용자 계정과 연동된 앱(Slack, Gmail, 캘린더, Notion 등)은 읽기만 하세요. 메시지·메일 발송, 일정 생성·응답, 페이지 작성 같은 쓰기는 막혀 있으니 시도하지 말고, 보낼 내용은 채팅에 초안으로 보여주세요.');
+  else parts.push('사용자가 Mac의 Mail에서 초안을 열어 달라고 요청하면 mail_draft를 쓰세요. 발송은 사용자가 직접 합니다.');
   parts.push('답에서 다이어그램은 ```mermaid 코드 블록으로, 수식은 $...$ / $$...$$ (KaTeX)로 쓰면 채팅에 그려집니다. 차트는 작업 폴더에 .viz.json 파일로 저장하고 ' + APP_TOOLS + 'show_visualization(path)으로 채팅에 표시하세요. 형식은 {"title":"제목","points":[{"label":"항목","value":1}]}이며 최대 50개 항목입니다.');
   if (conv.tasks) parts.push(`이 대화의 작업 목록 (${APP_TOOLS}track_tasks로 갱신, 사용자가 직접 체크했을 수 있어요):\n목표: ${conv.tasks.goal}\n${conv.tasks.items.map((t) => `- [${t.status}] ${t.text}`).join('\n')}`);
   const docs = bot.knowledge?.filter(d => knowledgeIds.includes(d.id)).map(d => d.name);
@@ -537,8 +540,29 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
 
   const permissions = engine === 'codex' ? imagegen.commandPermissions(state.settings, initiator, signal) : null;
   const sender = { bot, conv, initiator, signal: permissions?.signal ?? signal };
+  // The SDK hook and the MCP handler are separate. Bind one grant to the exact
+  // request in this turn. Keep edits and reviewed bytes out of the SDK.
+  const mailTurn = new AbortController();
+  let approvedMail: mail.Approved | undefined;
+  let preparingMail = false;
+  const checkMail = (args: mail.Draft) => {
+    if (sender.signal.aborted || runtime.active[conv.id]?.statuses[bot.id] !== activity || !state.bots.includes(bot) || !state.convs.includes(conv)) {
+      throw new Error('종료된 요청이에요');
+    }
+    const policy = mailPolicy({ name: MAIL_DRAFT, args, botId: bot.id, initiator }, state);
+    if (policy.effect === 'deny') throw new Error(policy.reason || '이 메일 초안을 열 수 없어요');
+  };
   const toolCtx: ToolCtx = {
     bot, state, knowledgeIds, workspace: ws,
+    mailDraft: async args => {
+      const draft = approvedMail;
+      if (!draft || draft.signal.aborted || !isDeepStrictEqual(draft.source, args)) throw new Error('메일 초안은 건마다 승인이 필요해요');
+      approvedMail = undefined;
+      const check = () => { checkMail(draft.source); checkMail({ ...draft.source, ...draft.edited }); };
+      check();
+      await mail.open(draft, check);
+      return 'Mail에서 초안을 열었어요. 발송하려면 사용자가 Mail에서 직접 보내야 합니다.';
+    },
     messageBot: (name, message, files) => messageBot(sender, dmRecipient(sender, name), message, files),
     messageBots: (names, message, files) => messageBots(sender, names, message, files),
     createRoutine: (args) => createRoutine(conv, bot, args),
@@ -596,7 +620,30 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       where,
       judge: (rules) => runChild(toolSignal, (abortController) => agent.judgeRules({ rules, call, ...helperOptions(secrets), abortController })),
       skipDraft: () => (initiator === 'user' && useMeetingReply(bot.id, conv.id, call, servers)) || bot.drafts === false,
-    }, () => askApproval(conv, bot, call, toolSignal, gateway.sensitive(call, where)));
+    }, async () => {
+      if (call.name !== MAIL_DRAFT) return askApproval(conv, bot, call, toolSignal, gateway.sensitive(call, where));
+      if (approvedMail?.signal.aborted) approvedMail = undefined;
+      if (preparingMail || approvedMail) return { decision: 'deny', reason: '이전 Mail 초안 검토를 먼저 마쳐 주세요' };
+      preparingMail = true;
+      try {
+        const signal = AbortSignal.any([toolSignal, mailTurn.signal, mailAccess.signal]);
+        const prepared = await mail.prepare(ws, call.args);
+        signal.throwIfAborted();
+        checkMail(prepared.source);
+        const answer = await askApproval(conv, bot, { name: MAIL_DRAFT, args: prepared.source }, signal, true);
+        if (signal.aborted || answer.decision !== 'allow') return { decision: 'deny' };
+        const edits = mail.fields.safeParse(answer.args);
+        if (!edits.success) return { decision: 'deny', reason: '메일 주소와 제목, 본문을 확인해 주세요' };
+        checkMail(prepared.source);
+        checkMail({ ...prepared.source, ...edits.data });
+        approvedMail = { ...prepared, edited: edits.data, signal };
+        return { decision: 'allow' };
+      } catch (err) {
+        return { decision: 'deny', reason: (err as Error).message };
+      } finally {
+        preparingMail = false;
+      }
+    });
     if (toolSignal.aborted) return { effect: 'deny' };
     if (state.rules.length !== before) sync.change();
     const { effect, updatedInput } = decision;
@@ -799,6 +846,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   } catch (err) {
     failure = err instanceof Error ? err.message : String(err);
   } finally {
+    mailTurn.abort();
+    approvedMail = undefined;
     sender.signal.removeEventListener('abort', finishOpenTools);
     finishOpenTools();
   }
@@ -1743,6 +1792,10 @@ const actions = {
       if (response !== 0) for (const k of ['blockAccountWrites', 'autoReview', 'computerAccess'] as const) delete clean[k];
     }
     Object.assign(state.settings, clean);
+    if (clean.blockAccountWrites) {
+      mailAccess.abort();
+      mailAccess = new AbortController();
+    }
     if (clean.linkPreviews === false) previews.clear();
     if (clean.pauseRoutinesWhenIdle !== undefined || clean.routineIdleHours !== undefined) routinesPaused();
     if (clean.blockAccountWrites || clean.computerAccess === 'ask' || clean.computerAccess === 'deny') imagegen.revokeNetwork();

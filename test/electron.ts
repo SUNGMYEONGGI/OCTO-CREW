@@ -27,7 +27,7 @@ async function smoke() {
   store.save(file, initial);
 
   const win = new BrowserWindow({
-    show: false, width: 1440, height: 960,
+    show: false, width: 960, height: 600,
     webPreferences: { preload: path.join(out, 'preload.cjs'), contextIsolation: true, sandbox: true },
   });
   const page = win.webContents;
@@ -40,6 +40,7 @@ async function smoke() {
   });
 
   await composerSmoke(page, path.join(out, 'renderer/index.html'));
+  win.setSize(1440, 960);
 
   // The production main process probes local provider accounts on launch.
   const state = store.load(file);

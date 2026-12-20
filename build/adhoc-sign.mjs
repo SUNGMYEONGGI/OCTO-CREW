@@ -2,11 +2,13 @@ import { sign } from '@electron/osx-sign';
 import { join } from 'node:path';
 
 export default function signAdHoc(options) {
-  const entitlements = join(import.meta.dirname, 'entitlements.mac.plist');
   return sign({
     ...options,
     identity: '-',
     identityValidation: false,
-    optionsForFile: () => ({ entitlements, hardenedRuntime: true }),
+    optionsForFile: file => ({
+      entitlements: join(import.meta.dirname, file === options.app ? 'entitlements.mac.plist' : 'entitlements.mac.inherit.plist'),
+      hardenedRuntime: true,
+    }),
   });
 }
