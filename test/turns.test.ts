@@ -8,6 +8,8 @@ import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { compileFunction } from 'node:vm';
 import { transformSync } from 'esbuild';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Actions } from '../src/main/main';
 import type { StateSync } from '../src/main/state-sync';
 import type { TurnOptions } from '../src/main/agent';
@@ -1187,4 +1189,68 @@ test('API totals reset on new sessions and use no estimate for missing subscript
   actions.send(chat.id, 'no provider means Claude subscription');
   await setImmediate();
   assert.equal(state.usage.costUsd, 6.5);
+});
+
+async function appClient(t: TestContext, turn: TurnOptions) {
+  const { instance } = turn.appServer(await import('@anthropic-ai/claude-agent-sdk'));
+  const client = new Client({ name: 'test', version: '1' });
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  await instance.connect(remote);
+  await client.connect(local);
+  t.after(() => client.close());
+  return client;
+}
+
+test('knowledge requires the picker, stays with its Bot and revokes old sessions even on same-name replacement', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-choice-'));
+  const selected = path.join(dir, 'Notes.md');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(selected, 'PRIVATE REFERENCE');
+  let canceled = true;
+  const { actions, state, chat, bot, calls, snapshot, quit } = setup(t, {
+    dialog: { showOpenDialog: async () => ({ canceled, filePaths: [selected] }) },
+    claude: turn => {
+      turn.onMessage({ type: 'system', subtype: 'init', session_id: 'with-doc' } as SDKMessage);
+      use(turn, 'read1', 'mcp__octocrew__read_knowledge');
+      result(turn, 'read1', 'PRIVATE REFERENCE');
+    },
+  });
+  await actions.addKnowledge(bot.id);
+  assert.equal(bot.knowledge?.length ?? 0, 0);
+  canceled = false;
+  await actions.addKnowledge(bot.id);
+  const doc = bot.knowledge![0];
+  const { text, ...meta } = doc;
+  assert.equal(text, 'PRIVATE REFERENCE');
+  assert.deepEqual(snapshot().bots[0].knowledge, [meta]);
+  assert.doesNotMatch(JSON.stringify(actions.botTemplate(bot.id)), /REFERENCE|Notes\.md|knowledge/);
+  actions.updateBot(bot.id, { knowledge: [] });
+  assert.equal(bot.knowledge![0], doc);
+  const next = actions.createBot('Other', { knowledge: [doc] });
+  assert.equal(state.bots[1].knowledge?.length ?? 0, 0);
+  fs.unlinkSync(selected);
+  actions.send(chat.id, 'look');
+  actions.send(next, 'look');
+  await setImmediate();
+  assert.match(calls[0].systemPrompt, /Notes\.md/);
+  assert.doesNotMatch(calls[0].systemPrompt, /PRIVATE REFERENCE/);
+  assert.doesNotMatch(calls[1].systemPrompt, /Notes\.md|PRIVATE REFERENCE/);
+  const own = await appClient(t, calls[0]);
+  const other = await appClient(t, calls[1]);
+  const lookup = (client: Client) => client.callTool({ name: 'read_knowledge', arguments: { name: 'Notes.md', query: 'reference' } });
+  assert.match(JSON.stringify((await lookup(own)).content), /PRIVATE REFERENCE/);
+  assert.equal((await lookup(other)).isError, true);
+  assert.doesNotMatch(JSON.stringify(snapshot()), /PRIVATE REFERENCE/);
+  actions.removeKnowledge(bot.id, doc.id);
+  fs.writeFileSync(selected, 'NEW REFERENCE');
+  await actions.addKnowledge(bot.id);
+  assert.equal((await lookup(own)).isError, true);
+  assert.throws(() => actions.removeKnowledge(bot.id, doc.id), /문서/);
+  actions.send(chat.id, 'again');
+  await setImmediate();
+  assert.equal(calls[2].sessionId, null);
+  assert.doesNotMatch(calls[2].prompt, /PRIVATE REFERENCE/);
+  const saved = quit();
+  assert.equal(saved.bots[0].knowledge?.[0].text, 'NEW REFERENCE');
+  assert.ok(!JSON.stringify(saved).includes(dir));
 });

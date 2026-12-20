@@ -4,7 +4,7 @@ import { APP_SERVER, APP_TOOLS, mcpSlug } from '../shared/types';
 import type { ActiveRun, Approval, AuditEntry, Bot, Broadcast, Conv, Handoff, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
 import { openSettings, renderSettings, planUsage, refreshUsage, confirmLogout, SETTINGS_TABS } from './settings';
 import { openApps, renderApps, serverTile } from './apps';
-import { memorySection, openMemoryImport } from './memory';
+import { knowledgeSection, memorySection, openMemoryImport } from './memory';
 import {
   h, fill, $, act, icon, avatar, avatarSvg, userAvatar, editing, toast, dialog, openModal, closeModal, modalOpen,
   toggle, popover, relativeDay, shapeOf, shapeMask, SHAPE_COUNT, CREW_COLORS, modelName, modelOptions, setAvatarState,
@@ -1105,6 +1105,7 @@ function detailsTab(c: Conv, bot: Bot | null | undefined): Child[] {
   return [
     ...routinesSection(c),
     ...(bot ? memorySection(bot, S.bots) : []),
+    ...(bot ? knowledgeSection(bot) : []),
     bot ? h('div', { class: 'btns', style: 'justify-content:center;margin-top:20px' }, h('button', { class: 'btn', onclick: () => openConfigure(bot) }, icon('gear', 15), ' Bot 설정')) : null,
   ];
 }

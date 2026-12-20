@@ -3,6 +3,18 @@ import { act, closeModal, dialog, h, icon, openModal, toast } from './ui';
 
 const { count, chars, batch } = MEMORY_LIMITS;
 
+export function knowledgeSection(bot: Bot) {
+  const docs = bot.knowledge ?? [];
+  return [
+    h('div', { class: 'section-title' }, '지식 문서', h('button', { class: 'btn ghost', onclick: () => act('addKnowledge', bot.id) }, '문서 추가')),
+    docs.length ? h('div', { class: 'list knowledge-list' }, docs.map(doc =>
+      h('div', { class: 'row small' }, h('span', { class: 'grow ellipsis', title: doc.name }, doc.name),
+        h('span', { class: 'muted' }, `${(doc.bytes / 1024).toFixed(1)} KB`),
+        h('button', { class: 'x', title: '이 Bot에서 문서 제거', 'aria-label': doc.name + ' 제거', onclick: () => act('removeKnowledge', bot.id, doc.id) }, '×')))) : null,
+    h('div', { class: 'hint' }, 'PDF, DOCX, XLSX, MD, TXT · 파일당 8 MiB까지. 이 Bot이 필요할 때 본문 일부를 모델에 보냅니다.'),
+  ];
+}
+
 function memoryRow(bot: Bot, m: Memory) {
   // The panel can skip a redraw while a neighbouring field is focused.
   let original = m.text;

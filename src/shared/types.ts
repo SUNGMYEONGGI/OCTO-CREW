@@ -31,6 +31,13 @@ export interface Memory {
   ts: number;
 }
 
+export interface Knowledge {
+  id: string;
+  name: string;
+  bytes: number; // extracted UTF-8 text
+  text?: string; // never sent in a renderer snapshot
+}
+
 export interface Bot {
   id: string;
   name: string;
@@ -44,6 +51,7 @@ export interface Bot {
   skillIds: string[];
   serverIds: string[];
   memories: Memory[];
+  knowledge?: Knowledge[];
   fromTemplate?: boolean; // keep imported instructions out of the main Bot's team list
   drafts?: boolean; // false: outside-app writes skip the approval card
   fallbackModel?: string; // tried once when the model is out of quota, rate limited or gone
@@ -126,6 +134,7 @@ export interface Session {
   id: string | null;
   cursor: number;
   skillIds?: string[];
+  knowledgeIds?: string[];
   claudeCostUsd?: number; // last cumulative estimate for this session
   engine?: 'claude' | 'codex';
   codexUsage?: Pick<Usage, 'inputTokens' | 'outputTokens'>; // last totals for this thread

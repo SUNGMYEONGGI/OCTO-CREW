@@ -24,9 +24,9 @@ Superpowers의 executing-plans를 사용해 [설계](../specs/2026-12-20-bot-kno
 
 ### Task 2: Bot별 지식 문서
 
-- [ ] `test/knowledge.test.ts`, `test/turns.test.ts`, `test/electron.ts`에서 형식, 크기, 중복, 파일 삭제, 다른 Bot 및 재개한 세션의 접근을 검사한다. 문서 도구와 UI가 없음을 확인한다.
-- [ ] `src/main/knowledge.ts`에 파서와 검색을 구현하고 `xlsx.ts`의 기존 리더를 활용한다. `main.ts`, `tools.ts`, `src/shared/types.ts`에 메타데이터와 `read_knowledge(name, query?)`를 연결한다. `src/renderer/memory.ts`, `app.ts`에서 추가·제거한다.
-- [ ] 공통 검사 후 #68을 커밋한다.
+- [x] `test/knowledge.test.ts`, `test/turns.test.ts`, `test/electron.ts`에서 형식, 크기, 중복, 파일 삭제, 다른 Bot 및 재개한 세션의 접근을 검사한다. 문서 도구와 UI가 없음을 확인한다.
+- [x] `src/main/knowledge.ts`에 파서와 검색을 구현하고 `xlsx.ts`의 기존 리더를 활용한다. `main.ts`, `tools.ts`, `src/shared/types.ts`에 메타데이터와 `read_knowledge(name, query?)`를 연결한다. `src/renderer/memory.ts`, `app.ts`에서 추가·제거한다.
+- [x] 공통 검사 후 #68을 커밋한다.
 
 ### Task 3: 기억을 골라서 가져오기
 

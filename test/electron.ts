@@ -95,6 +95,12 @@ async function smoke() {
       made++;
       return state.convs[0].id;
     }
+    if (name === 'addKnowledge' || name === 'removeKnowledge') {
+      assert.equal(id, state.bots[0].id);
+      if (name === 'addKnowledge') state.bots[0].knowledge = [{ id: 'doc', name: '논문.md', bytes: 1536 }];
+      else { assert.equal(patch, 'doc'); state.bots[0].knowledge = []; }
+      return sync.change();
+    }
     if (name === 'hostInfo') return null;
     if (name === 'getUsage') return { available: false, chatgpt: null };
     if (name === 'setTaskStatus') {
@@ -145,6 +151,10 @@ async function smoke() {
     })()`);
     assert.ok(clicked, `Expected button ${label} in ${selector}`);
   }
+  await clickButton('.section-title button', '문서 추가');
+  await expectPage("document.querySelector('.knowledge-list')?.innerText.includes('논문.md') && document.querySelector('.knowledge-list').innerText.includes('1.5 KB')", 'Expected knowledge metadata');
+  await clickButton('.knowledge-list button', '×');
+  await expectPage("!document.querySelector('.knowledge-list')", 'Expected knowledge removal');
   await page.executeJavaScript("document.querySelector('.user-chip').click()");
   await clickButton('.popover button', '설정');
   await clickButton('.settings nav button', '사용량 및 청구');
