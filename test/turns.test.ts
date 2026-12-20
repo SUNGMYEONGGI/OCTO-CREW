@@ -29,6 +29,7 @@ function setup(t: TestContext, sdk: {
   claude?: (turn: TurnOptions) => void | Promise<void>;
   codex?: (turn: CodexTurn) => Promise<string | null>;
   plan?: string;
+  judgeRules?: typeof import('../src/main/agent').judgeRules;
   generate?: typeof import('../src/main/imagegen').generate;
   openMail?: typeof import('../src/main/mail').open;
   summarize?: typeof import('../src/main/agent').summarize;
@@ -56,7 +57,7 @@ function setup(t: TestContext, sdk: {
     './tools': { ...local('./tools'), openHttpTurn: async (ctx: ToolCtx) => ({ ctx, close() {} }) },
     './imagegen': { ...local('./imagegen'), status: async () => ({ loggedIn: true, plan: sdk.plan }), models: () => [], runTurn: sdk.codex ?? assert.fail, generate: sdk.generate ?? assert.fail },
     './agent': {
-      ...local('./agent'), summarize: sdk.summarize ?? assert.fail,
+      ...local('./agent'), judgeRules: sdk.judgeRules ?? assert.fail, summarize: sdk.summarize ?? assert.fail,
       runTurn: async (o: TurnOptions) => { calls.push(o); await sdk.claude?.(o); },
     },
   };
@@ -244,6 +245,73 @@ test('turning off drafts never approves a pending request and a late click canno
   actions.send(chat.id, 'next');
   await setImmediate();
   assert.deepEqual(outcomes, ['deny', 'allow']);
+});
+
+test('disabling drafts during a rules check cannot silently approve the current write', async t => {
+  let finish!: (matches: number[]) => void;
+  let outcome: string | undefined;
+  const { actions, state, chat, bot, runtime } = setup(t, {
+    judgeRules: () => new Promise(resolve => { finish = resolve; }),
+    claude: async turn => {
+      outcome = (await turn.gate({ id: 'checking', name: 'mcp__Mail__send', args: { text: 'in review' } })).effect;
+    },
+  });
+  state.settings.blockAccountWrites = false;
+  state.settings.reviewRules = [{ id: 'slow', when: 'review the recipient', effect: 'ask' }];
+  actions.send(chat.id, 'check first');
+  await setImmediate();
+  actions.updateBot(bot.id, { drafts: false });
+  finish([]);
+  await setImmediate();
+  assert.equal(runtime.pending.length, 1);
+  assert.equal(outcome, undefined);
+  actions.resolveApproval(runtime.pending[0].id, 'deny');
+  await setImmediate();
+  assert.equal(outcome, 'deny');
+});
+
+test('a disconnected SDK cannot leave approvals or accept a late persistent grant', async t => {
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  const { actions, state, chat, runtime, calls } = setup(t, { claude: () => done });
+  state.settings.blockAccountWrites = false;
+  actions.send(chat.id, 'start');
+  await setImmediate();
+  const pending = calls[0].gate({ id: 'interrupted', name: 'mcp__Mail__send', args: { text: 'pending' } });
+  await setImmediate();
+  const { id } = runtime.pending[0];
+  finish();
+  await setImmediate();
+  assert.equal(actions.resolveApproval(id, 'always'), false);
+  assert.equal((await pending).effect, 'deny');
+  assert.deepEqual(state.rules, []);
+  assert.equal(runtime.pending.length, 0);
+});
+
+test('deleting a Bot retires its pending Mail draft without stopping the other Bot', async t => {
+  const outcomes: string[] = [];
+  const { actions, state, chat, runtime, bot } = setup(t, { claude: async turn => {
+    const result = await turn.gate({ id: 'draft', name: 'mcp__octocrew__mail_draft', args: { to: 'a@example.org', subject: 'review', body: 'body' } });
+    outcomes.push(result.effect);
+  } });
+  const dm = actions.createBot('Other');
+  const other = state.bots.at(-1)!;
+  const group = actions.createGroup('Pair', [other.id, bot.id]);
+  state.settings.blockAccountWrites = false;
+  actions.send(chat.id, 'keep');
+  actions.send(dm, 'remove');
+  actions.send(group, '@Other remove');
+  await setImmediate();
+  assert.equal(runtime.pending.length, 3);
+  await actions.deleteBot(other.id);
+  await setImmediate();
+  assert.deepEqual(runtime.pending.map(p => p.botId), [bot.id]);
+  assert.equal(runtime.active[dm], undefined);
+  assert.equal(runtime.active[group], undefined);
+  assert.ok(runtime.active[chat.id]);
+  assert.deepEqual(outcomes, ['deny', 'deny']);
+  actions.stop(chat.id);
+  await setImmediate();
 });
 
 test('a refusal and a stop during approval have different outcomes even without tool results', async (t) => {
@@ -992,6 +1060,36 @@ test('the main Bot sees shared teammate names and short labels, never their priv
   assert.equal(state.bots.length, 4);
 });
 
+test('removing a queued teammate keeps completed replies from the other Bots', async t => {
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const started: string[] = [];
+  let result: string | undefined;
+  const { actions, state, runtime, bot, chat } = await codexSetup(t, async turn => {
+    const { ctx } = turn.appTools as AppTools & { ctx: ToolCtx };
+    if (ctx.bot === bot) result = await ctx.messageTeam('reviewers', 'check');
+    else {
+      started.push(ctx.bot.name);
+      await wait;
+      turn.on({ type: 'item.completed', item: { id: 'reply', type: 'agent_message', text: ctx.bot.name } });
+    }
+    return 'thread-' + ctx.bot.id;
+  });
+  for (const name of ['Drop', 'Gem', 'Fold', 'Scout', 'Last']) actions.createBot(name, { model: bot.model });
+  actions.createGroup('reviewers', state.bots.map(b => b.id));
+  actions.send(chat.id, 'delegate');
+  await setImmediate();
+  const rows = runtime.active[chat.id].handoffs!;
+  assert.equal(rows[3].state, 'waiting');
+  await actions.deleteBot(rows[3].botId);
+  release();
+  await setImmediate();
+  assert.deepEqual(started, ['Drop', 'Gem', 'Fold', 'Last']);
+  assert.match(result ?? '', /\[Last\] Last/);
+  assert.deepEqual(rows.map(r => r.state), ['done', 'done', 'done', 'error', 'done']);
+  assert.deepEqual(runtime.active, {});
+});
+
 test('stopping the recipient team marks even the queued fourth handoff as stopped', async t => {
   const started: string[] = [];
   const { actions, state, runtime, bot, chat } = await codexSetup(t, async turn => {
@@ -1557,4 +1655,11 @@ test('overlapping voice transcriptions read only their own recording and remove 
   await assert.rejects(transcribe('failed'), /unsupported/);
   assert.equal(new Set(recordings).size, 3);
   for (const wav of recordings) assert.equal(fs.existsSync(wav), false);
+});
+
+test('voice chat returns the saved message id even for an instant turn', async (t) => {
+  const { actions, chat } = setup(t);
+  const id = actions.send(chat.id, 'spoken', [], null, { voiceChat: true });
+  await setImmediate();
+  assert.equal(id, chat.messages.find(m => m.voiceChat)?.id);
 });

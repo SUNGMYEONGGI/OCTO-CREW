@@ -735,7 +735,7 @@ function threadView(c: Conv): HTMLElement | null {
   if (els?.rootId !== root.id) {
     const replyDraft = draftFor(c.id + '/' + root.id);
     const ta: HTMLTextAreaElement = h('textarea', { rows: 1, value: replyDraft.text, placeholder: '스레드에 답장… (@이름으로 다른 Bot 부르기)',
-      oninput: () => { replyDraft.text = ta.value; resize(ta); sendBtn.classList.toggle('idle', !ta.value.trim()); renderSuggest(ta, ta.parentElement || undefined, true); },
+      oninput: () => { replyDraft.text = ta.value; replyDraft.textVersion++; resize(ta); sendBtn.classList.toggle('idle', !ta.value.trim()); renderSuggest(ta, ta.parentElement || undefined, true); },
       onkeydown: (e) => { if (suggestKeys(e)) return; if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); reply(); } },
       onblur: hideSuggest });
     const reply = async () => {
@@ -817,10 +817,12 @@ interface Draft {
   text: string;
   attachments: Attachment[];
   skillId: string | null;
+  textVersion: number;
+  skillVersion: number;
   sending?: boolean;
 }
 
-const emptyDraft = (): Draft => ({ text: '', attachments: [], skillId: null });
+const emptyDraft = (): Draft => ({ text: '', attachments: [], skillId: null, textVersion: 0, skillVersion: 0 });
 const drafts = new Map<string, Draft>();
 let draft = emptyDraft();
 
@@ -863,12 +865,13 @@ function renderComposerState() {
 const APP_STATUS: Record<string, string> = { connected: '연결됨', auth: '인증 필요', error: '오류', connecting: '연결 중' };
 function suggestions(el: HTMLTextAreaElement = input(), thread = false): Suggestion[] {
   const before = el.value.slice(0, el.selectionStart);
-  const c = currentConv();
+  const c = conv();
+  if (!c) return [];
   const slash = before.match(/^\/([^\s]*)$/);
   if (slash && !thread) {
     const ids = new Set(c.botIds.flatMap((id) => botById(id)?.skillIds || []));
     return S.skills.filter((s) => ids.has(s.id) && !s.disabled && s.name.toLowerCase().startsWith(slash[1].toLowerCase()))
-      .map((s) => ({ label: s.name, icon: 'sparkle', hint: s.description, apply: () => { draft.skillId = s.id; el.value = el.value.slice(before.length); } }));
+      .map((s) => ({ label: s.name, icon: 'sparkle', hint: s.description, apply: () => { draft.skillId = s.id; draft.skillVersion++; el.value = el.value.slice(before.length); } }));
   }
   const at = before.match(/@([^@\n]*)$/);
   if (at) {
@@ -1046,8 +1049,7 @@ type VoiceChat = {
   silentSince: number;
   start: number;
   raf: number;
-  after: number;
-  sawRunning: boolean;
+  messageId?: string;
 };
 let vc: VoiceChat | null = null;
 const VC_LABEL = { listening: '듣는 중', transcribing: '받아 적는 중', thinking: '생각 중', speaking: '말하는 중' };
@@ -1063,7 +1065,7 @@ function startVoiceChat(convId: string, stream: MediaStream) {
     void ctx.close();
     throw err;
   }
-  vc = { convId, stream, ctx, analyser, buf: new Float32Array(1024), level: 0, state: 'listening', media: null, chunks: [], voiced: 0, silentSince: 0, start: Date.now(), raf: 0, after: 0, sawRunning: false };
+  vc = { convId, stream, ctx, analyser, buf: new Float32Array(1024), level: 0, state: 'listening', media: null, chunks: [], voiced: 0, silentSince: 0, start: Date.now(), raf: 0 };
   vcListen();
 }
 
@@ -1124,23 +1126,28 @@ async function vcFinish(v: VoiceChat, media: MediaRecorder) {
   const text = await act('transcribe', wav);
   if (vc !== v) return;
   if (!text?.trim() || isRunning(v.convId)) return vcListen();
-  Object.assign(v, { state: 'thinking', after: S.convs.find((c) => c.id === v.convId)?.messages.length || 0, sawRunning: false });
-  renderVoiceChat();
   const dataUrl = await blobToDataUrl(blob);
   if (vc !== v) return;
   const sent = await act('send', v.convId, text, [], null, { voice: { dataUrl, duration }, voiceChat: true });
-  if (!sent && vc === v) stopVoiceChat();
+  if (vc !== v) return;
+  if (typeof sent !== 'string') return stopVoiceChat();
+  v.messageId = sent;
+  v.state = 'thinking';
+  renderVoiceChat();
 }
 
 // Called on every state update: once the reply is in, read it out.
 function renderVoiceChat() {
   const el = $('#chat .voice-chat');
   const v = vc;
-  if (v?.state === 'thinking') {
-    if (isRunning(v.convId)) v.sawRunning = true;
-    else if (v.sawRunning) {
-      const c = S.convs.find((x) => x.id === v.convId);
-      const reply = (c?.messages.slice(v.after) || []).filter((m) => m.role === 'assistant' && !m.threadOf && (m.content || m.error)).map((m) => m.content || '오류가 났어요').join(' ');
+  if (v?.state === 'thinking' && !isRunning(v.convId)) {
+    // A fast turn may share a single state update with the next typed message.
+    const messages = conv()?.messages || [];
+    const at = messages.findLastIndex(m => m.id === v.messageId && m.voiceChat);
+    if (at >= 0) {
+      let end = at + 1;
+      while (end < messages.length && messages[end].role !== 'user') end++;
+      const reply = messages.slice(at + 1, end).filter((m) => m.role === 'assistant' && !m.threadOf && (m.content || m.error)).map((m) => m.content || '오류가 났어요').join(' ');
       v.state = 'speaking';
       const u = new SpeechSynthesisUtterance(reply.replace(/```[\s\S]*?```/g, ' 코드 생략 ').replace(/[#*`>_|]/g, ' ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') || '답이 없어요');
       u.lang = 'ko-KR';
@@ -1170,7 +1177,7 @@ async function submit() {
 }
 
 async function sendDraft(owner: Draft, convId: string, threadOf?: string) {
-  const { text, skillId } = owner;
+  const { text, skillId, textVersion, skillVersion } = owner;
   const files = owner.attachments.slice();
   if (owner.sending || (!text.trim() && !files.length && !skillId)) return;
   const skill = S.skills.find(s => s.id === skillId);
@@ -1181,9 +1188,9 @@ async function sendDraft(owner: Draft, convId: string, threadOf?: string) {
   owner.sending = false;
   if (!ok) return;
   // The user may have switched chats or started the next message before the reply.
-  if (owner.text === text) owner.text = '';
+  if (owner.textVersion === textVersion) owner.text = '';
   owner.attachments = owner.attachments.filter(a => !files.includes(a));
-  if (owner.skillId === skillId) owner.skillId = null;
+  if (owner.skillVersion === skillVersion) owner.skillId = null;
   if (convId !== ui.convId) return renderConvList();
   const el = threadOf ? (ui.threadId === threadOf && ui.threadEls?.ta) : owner === draft && input();
   if (!el) return;
@@ -1205,7 +1212,7 @@ function buildComposer() {
   ], { place: 'above' }) }, icon('plus', 18));
   const textarea: HTMLTextAreaElement = h('textarea', {
     rows: 1,
-    oninput: () => { draft.text = textarea.value; resize(textarea); renderSuggest(); renderComposerState(); },
+    oninput: () => { draft.text = textarea.value; draft.textVersion++; resize(textarea); renderSuggest(); renderComposerState(); },
     onkeydown: (e) => {
       if (suggestKeys(e)) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
@@ -1859,10 +1866,12 @@ function step(dir: number) {
 }
 
 function travel(dir: number) {
-  const i = ui.history.index + dir;
-  if (i < 0 || i >= ui.history.list.length) return;
-  ui.history.index = i;
-  select(ui.history.list[i], false);
+  const { list, index } = ui.history;
+  for (let i = index + dir; i >= 0 && i < list.length; i += dir) {
+    if (list[i] === ui.convId || !S.convs.some(c => c.id === list[i])) continue;
+    ui.history.index = i;
+    return select(list[i], false);
+  }
 }
 
 // Opens the chat (and thread) holding a message and flashes it: ⌘K results.

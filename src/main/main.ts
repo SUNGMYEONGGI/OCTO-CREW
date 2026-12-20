@@ -104,6 +104,7 @@ const runtime = {
   started: {} as Record<string, number>,
   history: [] as RunRecord[],
 };
+const botRemoval = new WeakMap<Bot, AbortController>();
 let mailAccess = new AbortController();
 const approvals = new Map<string, ApprovalDone>(); // approval id -> resolve
 
@@ -542,7 +543,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const sender = { bot, conv, initiator, signal: permissions?.signal ?? signal };
   // The SDK hook and the MCP handler are separate. Bind one grant to the exact
   // request in this turn. Keep edits and reviewed bytes out of the SDK.
-  const mailTurn = new AbortController();
+  const turnEnd = new AbortController();
+  const toolSignal = AbortSignal.any([sender.signal, turnEnd.signal]);
   let approvedMail: mail.Approved | undefined;
   let preparingMail = false;
   const checkMail = (args: mail.Draft) => {
@@ -612,21 +614,23 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
 
   // External-app writes come to the user as an editable draft (unless this bot's
   // drafts are off); what the user sends is what the tool gets.
-  const gate = async (call: Call & { id: string }, toolSignal = signal): Promise<GateResult> => {
+  const gate = async (call: Call & { id: string }): Promise<GateResult> => {
+    if (toolSignal.aborted) return { effect: 'deny' };
+    const draftsOff = bot.drafts === false;
     const before = state.rules.length;
     const where = { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() };
     const decision = await authorize({ ...call, botId: bot.id, initiator }, {
       state, servers, turnKeys, signal: toolSignal,
       where,
       judge: (rules) => runChild(toolSignal, (abortController) => agent.judgeRules({ rules, call, ...helperOptions(secrets), abortController })),
-      skipDraft: () => (initiator === 'user' && useMeetingReply(bot.id, conv.id, call, servers)) || bot.drafts === false,
+      skipDraft: () => (initiator === 'user' && useMeetingReply(bot.id, conv.id, call, servers)) || (draftsOff && bot.drafts === false),
     }, async () => {
       if (call.name !== MAIL_DRAFT) return askApproval(conv, bot, call, toolSignal, gateway.sensitive(call, where));
       if (approvedMail?.signal.aborted) approvedMail = undefined;
       if (preparingMail || approvedMail) return { decision: 'deny', reason: '이전 Mail 초안 검토를 먼저 마쳐 주세요' };
       preparingMail = true;
       try {
-        const signal = AbortSignal.any([toolSignal, mailTurn.signal, mailAccess.signal]);
+        const signal = AbortSignal.any([toolSignal, mailAccess.signal]);
         const prepared = await mail.prepare(ws, call.args);
         signal.throwIfAborted();
         checkMail(prepared.source);
@@ -846,7 +850,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   } catch (err) {
     failure = err instanceof Error ? err.message : String(err);
   } finally {
-    mailTurn.abort();
+    turnEnd.abort();
     approvedMail = undefined;
     sender.signal.removeEventListener('abort', finishOpenTools);
     finishOpenTools();
@@ -952,7 +956,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       appTools = await tools.openHttpTurn({
         ...toolCtx,
         review: async (name, args) => {
-          const r = await gate({ id: store.id('call'), name: `${APP_TOOLS}${name}`, args }, permissions.signal);
+          const r = await gate({ id: store.id('call'), name: `${APP_TOOLS}${name}`, args });
           return r.effect === 'allow' ? null : r.reason || '거부됨';
         },
       });
@@ -1035,16 +1039,21 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, { req
   const ran = new Set<string>();
   const handoffs: Handoff[] = [];
   let ok = true;
-  const run = async (bot: Bot) => {
+  const run = async (bot: Bot | undefined) => {
+    if (!bot) { ok = false; return; } // Removed while waiting for a team slot.
     ran.add(bot.id);
     const request = incoming?.find(row => row.botId === bot.id);
     if (request) request.state = 'running';
+    // A Bot can be active in several groups. Removing it must leave its peers running.
+    const removal = botRemoval.get(bot) ?? new AbortController();
+    botRemoval.set(bot, removal);
+    const signal = AbortSignal.any([controller.signal, removal.signal]);
     let success = false;
     try {
-      success = await turnWithFallback(conv, bot, initiator, controller.signal, context);
+      success = await turnWithFallback(conv, bot, initiator, signal, context);
       if (!success) ok = false;
     } finally {
-      if (request) request.state = controller.signal.aborted ? 'stopped' : success ? 'done' : 'error';
+      if (request) request.state = signal.aborted ? 'stopped' : success ? 'done' : 'error';
       sync.refresh();
     }
   };
@@ -1085,7 +1094,7 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, { req
 
 // Team members asked by another bot (message_team) answer at the same time,
 // a few at once; no @mention handoffs.
-async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal, run: (bot: Bot) => Promise<void>): Promise<void> {
+async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal, run: (bot: Bot | undefined) => Promise<void>): Promise<void> {
   const queue = botIds.filter((id) => findBot(id));
   const working: string[] = [];
   const plans: NonNullable<ActiveRun['plans']> = {};
@@ -1098,7 +1107,7 @@ async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal
     working.push(id);
     show();
     try {
-      await run(getBot(id));
+      await run(findBot(id));
     } finally {
       delete statuses[id];
       working.splice(working.indexOf(id), 1);
@@ -1107,12 +1116,14 @@ async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal
   });
 }
 
-function postUserMessage(conv: Conv, fields: Partial<Message>, request = ''): Promise<boolean> {
+function postUserMessage(conv: Conv, fields: Partial<Message>, request = ''): string {
   const post = (targets: string[]) => {
     checkBudget(targets);
-    conv.messages.push({ content: '', ...fields, id: store.id('msg'), role: 'user', ts: Date.now() });
+    const id = store.id('msg');
+    conv.messages.push({ content: '', ...fields, id, role: 'user', ts: Date.now() });
     touch(conv);
-    return respond(conv, targets, 'user', { ...(fields.threadOf ? { threadOf: fields.threadOf } : {}), request });
+    void respond(conv, targets, 'user', { ...(fields.threadOf ? { threadOf: fields.threadOf } : {}), request });
+    return id;
   };
   if (fields.threadOf) {
     // Threads are where bots talk to each other: any bot can be @named into one;
@@ -1596,8 +1607,8 @@ const actions = {
     const skill = skillId && state.skills.find(s => s.id === skillId && !s.disabled && conv.botIds.some(id => findBot(id)?.skillIds.includes(s.id)));
     if (skillId && !skill) throw new Error('지금 사용할 수 없는 스킬이에요');
     const skillOnly = skill && content === `/${skill.name}`;
-    postUserMessage(conv, { content, attachments, ...extra, skillId }, skillOnly ? '' : content);
-    return true;
+    const id = postUserMessage(conv, { content, attachments, ...extra, skillId }, skillOnly ? '' : content);
+    return extra.voiceChat ? id : true;
   },
   stop(convId: string) {
     runtime.running.get(convId)?.abort();
@@ -1694,6 +1705,9 @@ const actions = {
   },
   deleteBot(id: string) {
     if (id === mainBot()?.id) throw new Error('메인 Bot은 삭제할 수 없어요. 먼저 다른 Bot을 메인 Bot으로 지정하세요');
+    const bot = findBot(id);
+    if (bot) botRemoval.get(bot)?.abort();
+    for (const c of state.convs) if (c.kind === 'dm' && c.botIds[0] === id) runtime.running.get(c.id)?.abort();
     state.bots = state.bots.filter((b) => b.id !== id);
     state.skills = state.skills.filter(s => s.ownerId !== id);
     state.convs = state.convs.filter((c) => !(c.kind === 'dm' && c.botIds[0] === id));

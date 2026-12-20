@@ -149,4 +149,6 @@ Node 22.24.0과 26.15.0에서 각각 새로 설치해 의존성 감사 0건, 테
 - [x] **Mail 초안 [#74](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/74)** 받는 사람 한 명과 제목·본문을 편집하고 첨부 목록을 확인한다. Bot 작업 폴더의 일반 파일을 최대 5개, 합계 20 MiB까지 허용한다. 계정 쓰기 차단과 무인 실행 중에는 열 수 없다. 매번 승인해야 하며 발송은 사용자가 Mail에서 직접 한다.
 - [x] **PR 검토 [#114](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/114)** 기존 CodeRabbit 검토 대상에 `^develop$`를 추가했다. [공식 설정](https://docs.coderabbit.ai/reference/configuration)과 스키마를 확인하고 브랜치 이름 10개 중 `develop`만 일치하는지 검사했다.
 
-[Electron 화면](test/composer.ts)과 [메인 프로세스](test/turns.test.ts)에서 대화 전환, 승인 취소와 권한 회수를 확인했다. 임시 프로필에서 합성 음원으로 녹음을 시험했다. [Mail 인계](test/mail.test.ts)는 모의 객체로 검사하고, macOS에서 작성 창을 여는 부분을 대체해 스크립트 입력과 한글 파일 경로를 확인했다. 실제 마이크, Mail 계정, 키체인과 설치된 앱은 사용하지 않았다.
+[Electron 화면](test/composer.ts)과 [메인 프로세스](test/turns.test.ts)에서 전송한 문장을 다시 입력해도 초안이 남고, 뒤로 가기에서 삭제한 대화를 건너뛰는지 확인했다. 음성 채팅은 해당 질문의 답변만 읽는다. Bot을 삭제하거나 작업이 끝나면 남은 승인을 취소하고, 팀에서는 다른 Bot의 답변을 받아 온다.
+
+임시 프로필에서 합성 음원으로 녹음을 시험했다. [Mail 인계](test/mail.test.ts)는 모의 객체로 검사하고, macOS에서 작성 창을 여는 부분을 대체해 스크립트 입력과 한글 파일 경로를 확인했다. 실제 마이크, Mail 계정, 키체인과 설치된 앱은 사용하지 않았다.

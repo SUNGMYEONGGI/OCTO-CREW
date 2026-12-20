@@ -23,7 +23,7 @@ export async function composerSmoke(page: WebContents, html: string) {
   const calls: unknown[][] = [];
   const stops: string[] = [];
   const decisions: unknown[][] = [];
-  let release!: (ok: boolean) => void;
+  let release!: (ok: boolean | string) => void;
   let access: boolean | Promise<boolean> = true;
   let sentVoice!: () => void;
   let transcribing!: () => void;
@@ -52,7 +52,7 @@ export async function composerSmoke(page: WebContents, html: string) {
     if (name === 'send') {
       calls.push(args);
       if (args[4]?.voice) sentVoice();
-      return new Promise<boolean>(resolve => { release = resolve; });
+      return new Promise<boolean | string>(resolve => { release = resolve; });
     }
     assert.fail('Unexpected composer action ' + name);
   });
@@ -191,6 +191,21 @@ export async function composerSmoke(page: WebContents, html: string) {
   view.runtime.running = [];
   sync.refresh();
   await until("!!document.querySelector('#chat .composer .send')");
+  const repeat = async () => {
+    await type('/Pap');
+    await js("document.querySelector('.suggest button').dispatchEvent(new MouseEvent('mousedown'))");
+    await type('same');
+  };
+  await repeat();
+  await click(send);
+  await type('');
+  await repeat();
+  release(true);
+  await select(second.id);
+  await select(first.id);
+  assert.deepEqual(calls.shift(), [first.id, 'same', [], 'paper']);
+  assert.equal(await value(), 'same', 'A retyped draft is still new when its text matches the previous send');
+  assert.match(await js("document.querySelector('.pending-attach').innerText"), /Paper/);
   await type('/Pap');
   await js("document.querySelector('.suggest button').dispatchEvent(new MouseEvent('mousedown'))");
   await select(second.id);
@@ -200,10 +215,13 @@ export async function composerSmoke(page: WebContents, html: string) {
   await select(first.id);
   assert.equal(await js("document.querySelector('.pending-attach').innerText"), '', 'Do not restore revoked skills');
   await type('discarded');
+  await select(second.id);
   state.convs.splice(0, 1);
   sync.change();
   await until("window.app.getState().convs.length === 1");
   assert.equal(await value(), 'second only');
+  await js("document.dispatchEvent(new KeyboardEvent('keydown', { key: '[', metaKey: true }))");
+  assert.equal(await value(), 'second only', 'Back cannot make a deleted chat the recipient');
   state.convs.push(first);
   sync.change();
   await until("window.app.getState().convs.length === 2");
@@ -315,15 +333,38 @@ export async function composerSmoke(page: WebContents, html: string) {
   await js(`(() => {
     audioTest.unreadable = false;
     audioTest.delta = 0;
-    let frames = 0;
-    AudioContext.prototype.createAnalyser = () => ({ getFloatTimeDomainData(buf) {
-      frames++;
-      buf.fill(frames <= 10 ? 0.5 : 0);
-      if (frames === 12) audioTest.delta += 2000;
+    Object.defineProperty(window, 'speechSynthesis', { value: {
+      getVoices: () => [], cancel() {}, speak(u) { audioTest.spoken = u.text; },
     } });
+    AudioContext.prototype.createAnalyser = () => {
+      let frames = 0;
+      return { getFloatTimeDomainData(buf) {
+        frames++;
+        buf.fill(frames <= 10 ? 0.5 : 0);
+        if (frames === 12) audioTest.delta += 2000;
+      } };
+    };
     // The hidden test window does not always receive animation frames.
     window.requestAnimationFrame = fn => setTimeout(() => fn(performance.now()), 1);
   })()`);
+  // A fast voice turn and the next typed turn can arrive in the same state patch.
+  const utterance = new Promise<void>(resolve => { transcribing = resolve; });
+  await click(voice);
+  await utterance;
+  const dispatched = new Promise<void>(resolve => { sentVoice = resolve; });
+  transcript('spoken');
+  await dispatched;
+  assert.ok((calls.shift()![4] as { voiceChat: boolean }).voiceChat);
+  release('utterance');
+  first.messages.push(
+    { id: 'utterance', role: 'user', content: 'spoken', voiceChat: true, ts: 1 },
+    { id: 'response', role: 'assistant', content: 'only this', ts: 2 },
+    { id: 'typed', role: 'user', content: 'next', ts: 3 },
+    { id: 'other-reply', role: 'assistant', content: 'private', ts: 4 },
+  );
+  sync.change();
+  await until("audioTest.spoken === 'only this'");
+  await back();
   const captured = new Promise<void>(resolve => { transcribing = resolve; });
   await click(voice);
   await captured;
@@ -336,7 +377,7 @@ export async function composerSmoke(page: WebContents, html: string) {
     AudioContext.prototype.createMediaStreamSource = () => { throw new Error('no track'); };
   })()`);
   await click(voice);
-  await until('audioTest.closed === 10');
+  await until('audioTest.closed === 11');
   assert.equal(await js('audioTest.contextClosed'), true, 'Release a voice chat context if the stream disappears during setup');
   await js(`(() => {
     window.FileReader = class { readAsDataURL() { queueMicrotask(() => this.onerror?.(new Error('read failed'))); } };
