@@ -51,9 +51,18 @@ async function smoke() {
     return true;
   });
   let scheduleSaved = false;
+  const previewCalls: string[] = [];
+  let finishPreview: (value: { title: string } | null) => void = () => assert.fail('Expected a delayed preview');
   ipcMain.handle('act', (_event, name, id, patch, status, routineId) => {
+    if (name === 'linkPreview') {
+      previewCalls.push(id);
+      if (id.endsWith('/slow')) return new Promise<{ title: string } | null>(resolve => { finishPreview = resolve; });
+      return { title: '<b>발표 자료</b>', description: '실험 설계', site: 'Demo',
+        image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' };
+    }
     if (name === 'updateSettings') {
-      if ('monthlyLimitUsd' in id) assert.ok(id.monthlyLimitUsd === 10 || id.monthlyLimitUsd === 20);
+      if ('linkPreviews' in id) assert.equal(typeof id.linkPreviews, 'boolean');
+      else if ('monthlyLimitUsd' in id) assert.ok(id.monthlyLimitUsd === 10 || id.monthlyLimitUsd === 20);
       else assert.deepEqual(id, 'routineIdleHours' in id ? { routineIdleHours: 2 } : { pauseRoutinesWhenIdle: true });
       Object.assign(state.settings, id);
       return sync.change();
@@ -503,6 +512,48 @@ async function smoke() {
   await expectPage("!!document.querySelector('.viewer .chart-view iframe')", 'Expected chart viewer from the library');
   await frameHas('.bar', '.viewer');
   await page.executeJavaScript("document.querySelector('.viewer-head .circle-btn').click()");
+  const selectPreviews = async (enabled: boolean) => {
+    await page.executeJavaScript("document.querySelector('.user-chip').click()");
+    await clickButton('.popover button', '설정');
+    assert.ok(await page.executeJavaScript("!!document.querySelector('.settings [name=linkPreviews]')"), 'Expected preview preference');
+    await page.executeJavaScript("document.querySelector('.settings [name=linkPreviews]').click()");
+    await expectPage(`window.app.getState().settings.linkPreviews === ${enabled}`, 'Expected changed preview preference');
+    await page.executeJavaScript("document.querySelector('.settings .close').click()");
+  };
+  chat.messages.push(
+    { id: 'link', role: 'assistant', botId, ts: Date.now(), content: '[연구 결과](https://example.org/paper) [또 보기](https://example.org/paper) [내부](https://localhost/)' },
+    { id: 'my-link', role: 'user', ts: Date.now(), content: 'https://example.org/slow.' },
+  );
+  sync.change();
+  await expectPage("!!document.querySelector('[data-mid=link] a')", 'Expected citation');
+  assert.equal(await page.executeJavaScript("document.querySelectorAll('.link-preview').length"), 0);
+  await selectPreviews(true);
+  await expectPage("document.querySelectorAll('button.link-preview').length === 2", 'Expected distinct HTTPS previews');
+  assert.deepEqual(previewCalls, []);
+  await page.executeJavaScript("document.querySelector('[data-mid=link] button.link-preview').click()");
+  await expectPage(`(() => {
+    const c = document.querySelector('[data-mid=link] .link-preview');
+    return c?.innerText.includes('<b>발표 자료</b>') && !c.querySelector('b') &&
+      c.innerText.includes('실험 설계') && c.innerText.includes('example.org') && c.querySelector('img')?.src.startsWith('data:image/png');
+  })()`, 'Expected plain text metadata and a local thumbnail');
+  await page.executeJavaScript("document.querySelector('[data-mid=my-link] button.link-preview').click()");
+  await expectPage("document.querySelector('[data-mid=my-link] button.link-preview')?.disabled", 'Expected loading state');
+  const mine = chat.messages.at(-1)!;
+  mine.reactions = ['👍'];
+  sync.edit(chat, mine);
+  await expectPage("!!document.querySelector('[data-mid=my-link] .reaction')", 'Expected a refresh during a lookup');
+  finishPreview(null);
+  await expectPage("document.querySelector('[data-mid=my-link] button.link-preview:not(:disabled)')?.innerText.includes('다시 시도')", 'Expected retry on the new bubble');
+  await page.executeJavaScript("document.querySelector('[data-mid=my-link] button.link-preview').click()");
+  await expectPage("document.querySelector('[data-mid=my-link] button.link-preview')?.disabled", 'Expected retry lookup');
+  await selectPreviews(false);
+  assert.deepEqual(previewCalls, ['https://example.org/paper', 'https://example.org/slow', 'https://example.org/slow']);
+  finishPreview({ title: 'STALE RESULT' });
+  await selectPreviews(true);
+  await expectPage("document.querySelectorAll('button.link-preview:not(:disabled)').length === 2", 'Expected reset on disabling previews');
+  assert.equal(await page.executeJavaScript("document.body.innerText.includes('STALE RESULT')"), false);
+  assert.equal(previewCalls.length, 3);
+  await selectPreviews(false);
   const draft: Message = { id: 'draft', role: 'tool', botId: chat.botIds[0], name: 'mcp__Mail__send', sent: true, ts: Date.now(), content: '', outcome: 'unknown' };
   chat.messages.push(draft, { ...draft, id: 'sent', outcome: 'ok' });
   state.audit.push({ id: 'audit', ts: draft.ts, botId: chat.botIds[0], convId: chat.id, tool: 'Read',

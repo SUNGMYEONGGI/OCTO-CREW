@@ -39,6 +39,7 @@ function defaultState(): State {
       theme: 'system',
       accent: 'bot',
       spellcheck: true,
+      linkPreviews: false,
       notifications: true,
       monthlyLimitUsd: 0,
       pauseRoutinesWhenIdle: false,

@@ -304,6 +304,9 @@ export function confirmLogout(): void {
 
 const VIEWS: Record<Tab, () => Child[]> = {
   general() {
+    const previews = toggle(S.settings.linkPreviews, v => set({ linkPreviews: v }));
+    previews.name = 'linkPreviews';
+    previews.setAttribute('aria-label', '링크 미리보기');
     const when = h('input', { class: 'field', placeholder: '예: 내 대신 이메일에 답장해 줘' });
     let effect: Effect = 'allow';
     const label: Record<Effect, string> = { allow: '자동으로 허용', ask: '먼저 묻기', deny: '차단' };
@@ -332,6 +335,7 @@ const VIEWS: Record<Tab, () => Child[]> = {
       h('h3', {}, '시스템'),
       h('div', { class: 'group' },
         row('하드웨어 가속 사용', toggle(S.settings.hardwareAcceleration, (v) => { set({ hardwareAcceleration: v }); toast('앱을 다시 시작하면 적용돼요'); })),
+        row('링크 미리보기', previews, '대화에서 미리보기를 누르면 해당 HTTPS 사이트에 주소를 요청합니다. 끄면 임시 미리보기를 지웁니다.'),
         row('알림', toggle(S.settings.notifications, (v) => set({ notifications: v })), '앱이 뒤에 있을 때 Bot의 답장을 알림으로 받아요.'),
         row('마이크', micSelect(), '음성 메모와 음성 채팅에 쓸 마이크예요.'),
         row('새 버전 알림', toggle(S.settings.updateCheck, (v) => set({ updateCheck: v })), '앱을 열 때와 하루에 한 번 GitHub에서 새 버전이 나왔는지 확인해요. 자동으로 설치하지는 않아요.'),

@@ -434,6 +434,13 @@ a.btn { color: var(--base); text-decoration: none; }
 @keyframes dot-pulse { 0%, 100% { opacity: .35; transform: scale(.85); } 40% { opacity: 1; transform: scale(1); } }
 
 /* ---------- message extras: hover bar, reactions, thread replies ---------- */
+.link-previews { display: grid; max-width: 100%; gap: 5px; justify-items: start; }
+.user > .link-previews { justify-items: end; }
+button.link-preview { white-space: normal; overflow-wrap: anywhere; text-align: left; font-size: 13px; }
+div.link-preview { padding: 10px 12px; border-radius: 12px; background: var(--soft); width: min(360px, 100%); min-width: 0; }
+.link-preview img { width: 58px; height: 58px; border-radius: 8px; object-fit: cover; }
+.link-preview strong, .link-preview strong + div { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.link-preview strong { font-size: 14px; margin: 3px 0; }
 .msg-wrap { position: relative; display: flex; flex-direction: column; gap: 4px; max-width: 100%; min-width: 0; }
 .msg-wrap.user { max-width: 80%; }
 .msg-wrap.user { align-self: flex-end; align-items: flex-end; }

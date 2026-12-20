@@ -42,9 +42,9 @@ Superpowers의 executing-plans를 사용해 [설계](../specs/2026-12-20-bot-kno
 
 ### Task 5: 선택한 링크 미리보기
 
-- [ ] `test/links.test.ts`, `test/turns.test.ts`, `test/electron.ts`에서 공개 HTTPS, 내부 주소, 리디렉션, 응답 크기와 시간, 캐시, 설정 전환 시 늦은 응답을 모의 검증한다. 미리보기 설정과 요청 경로가 없음을 확인한다.
-- [ ] `src/main/links.ts`와 `main.ts`에 네트워크 검사와 제한된 캐시를 추가한다. `src/shared/types.ts`, `src/main/store.ts`, `src/renderer/settings.ts`, `app.ts`, `styles.css`에 기본 꺼짐과 미리보기를 연결한다.
-- [ ] `README.md`와 `TODO.md`에 사용 방법과 한계를 기록하고 공통 검사 후 #73을 커밋한다.
+- [x] `test/links.test.ts`, `test/turns.test.ts`, `test/electron.ts`에서 공개 HTTPS, 내부 주소, 리디렉션, 응답 크기와 시간, 캐시, 설정 전환 시 늦은 응답을 모의 검증한다. 미리보기 설정과 요청 경로가 없음을 확인한다.
+- [x] `src/main/links.ts`와 `main.ts`에 네트워크 검사와 제한된 캐시를 추가한다. `src/shared/types.ts`, `src/main/store.ts`, `src/renderer/settings.ts`, `app.ts`, `styles.css`에 기본 꺼짐과 미리보기를 연결한다.
+- [x] `README.md`와 `TODO.md`에 사용 방법과 한계를 기록하고 공통 검사 후 #73을 커밋한다.
 
 ## 병합 전후 확인
 

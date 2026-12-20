@@ -9,6 +9,7 @@ import { StateSync } from './state-sync';
 import { runBatch, runChild, runDelegated } from './delegation';
 import { SecretStorage, type SecretStore } from './secrets';
 import { addDocument, extensions, readDocument } from './knowledge';
+import { LinkPreviews } from './links';
 import { memoryActions, memoryPrompt } from './memory';
 import * as agent from './agent';
 import * as mcp from './mcp';
@@ -1514,7 +1515,13 @@ function readAttachment(file: string): Attachment {
 
 // ---------- actions callable from the renderer ----------
 
+const previews = new LinkPreviews();
 const actions = {
+  async linkPreview(url: string) {
+    if (state.settings.linkPreviews !== true) return null;
+    const card = await previews.get(url);
+    return state.settings.linkPreviews === true ? card : null;
+  },
   // extra: { threadOf } for a thread reply, { voice } for a voice memo.
   // "다른 모델로 다시 시도" on a model error: the bot keeps the new model.
   retryWithModel(convId: string, msgId: string, model: string) {
@@ -1724,6 +1731,7 @@ const actions = {
       if (response !== 0) for (const k of ['blockAccountWrites', 'autoReview', 'computerAccess'] as const) delete clean[k];
     }
     Object.assign(state.settings, clean);
+    if (clean.linkPreviews === false) previews.clear();
     if (clean.pauseRoutinesWhenIdle !== undefined || clean.routineIdleHours !== undefined) routinesPaused();
     if (clean.blockAccountWrites || clean.computerAccess === 'ask' || clean.computerAccess === 'deny') imagegen.revokeNetwork();
     if (clean.updateCheck) void checkAppUpdate();
@@ -2157,7 +2165,7 @@ export type Actions = typeof actions;
 
 // These actions leave state.json alone. Login status publishes its own refresh.
 const QUERIES = new Set<keyof Actions>([
-  'botTemplate', 'previewTemplate', 'shareTemplate', 'listFiles', 'hostInfo', 'getUsage', 'checkUpdates', 'openFile', 'revealWorkspace', 'generateIcon', 'readFile', 'micAccess', 'transcribe',
+  'linkPreview', 'botTemplate', 'previewTemplate', 'shareTemplate', 'listFiles', 'hostInfo', 'getUsage', 'checkUpdates', 'openFile', 'revealWorkspace', 'generateIcon', 'readFile', 'micAccess', 'transcribe',
   'refreshClaude', 'refreshChatgpt', 'logoutClaude', 'logoutChatgpt',
 ]);
 // Only the app's own page may call actions: not a subframe, not a navigated-away page.

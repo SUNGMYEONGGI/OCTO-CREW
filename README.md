@@ -117,11 +117,11 @@ The app picks up your Claude Code login on first launch. If it does not, open �
 | Sidebar | Bots, groups and sections. Pinned first, unread dots, ★ on the main Bot. Right-click for pin, move to section, mark unread, rename, set as main Bot, hide, delete. |
 | Chat | DMs and group chats with streaming replies, reactions, attachments, rich rendering, question cards and approval cards. |
 | Threads | Side conversations under any message. `@name` pulls in any Bot; Bots reply to each other there. |
-| Right panel | The Bot's profile, memory, skills, MCP servers, and its workspace library (files it made, viewable in-app). |
+| Right panel | The Bot's profile, memory, reference documents, skills, MCP servers, and its workspace library (files it made, viewable in-app). |
 | Tasks panel | Running and recent background runs, with who is working on what. |
 | `+` menu | New Bot, new group, templates, import Bots from CSV, import memory from another assistant. |
 | 앱 연결 (`⇧⌘M`) | A catalog of 51 MCP apps (Google Workspace, Notion, Linear, GitHub, Figma, ...), custom MCP servers, `mcp.json` import, plugins. |
-| 설정 (`⌘,`) | Four tabs: **일반** (account, providers, models, appearance, notifications), **컴퓨터** (what Bots may do on this Mac, review rules), **사용량 및 청구** (subscription usage), **업데이트**. |
+| 설정 (`⌘,`) | **일반** (account, providers, models, link previews), **컴퓨터** (permissions and review rules), **사용량 및 청구** (subscription usage and monthly API limit), **업데이트**, **스킬** and **루틴**. |
 | Skills (`⇧⌘W`), Routines, Activity log | Opened from the command palette (`⌘K`), Bot settings and the support menu. |
 
 ### Keyboard shortcuts
@@ -146,7 +146,11 @@ The app picks up your Claude Code login on first launch. If it does not, open �
 - **Bot-to-Bot delegation**: `message_bot` drops a message in the target Bot's DM and returns its answer. If the target is busy, the call waits up to 10 minutes. Stopping the sender cancels its queued requests and stops the work it started in DMs and team chats. Other conversations keep running. Files and messages already delivered stay in the chat.
 - **Threads where Bots talk to each other**: mentions in a thread reach any Bot; without a mention the thread's participants answer. Replies hand off from Bot to Bot inside the thread.
 - **Who is doing what.** The 크루 gallery includes Drop for research, Fold for writing and Gem for review. Track each recipient from request through work, approval, completion, cancellation or error. Questions and approvals identify the Bot. The tasks panel keeps the last 30 runs of this session.
-- **Memory you can edit.** You can save up to 500 facts per Bot, add up to 2,000 characters per fact and import up to 200 at a time. Bots can use `remember` and `forget`. Each prompt includes up to 12,000 characters of memory, starting with the latest edits. Older entries that exceed the limits stay on disk. You can shorten or delete them.
+- **Memory you can edit.** You can save up to 500 facts per Bot, add up to 2,000 characters per fact and import up to 200 at a time. Paste a list under 다른 AI에서 가져오기 and select the rows to save. You can select rows past the first 200. Changing the receiving Bot clears the selection and checks for duplicates again. Bots can use `remember` and `forget`. Each prompt includes up to 12,000 characters of memory, starting with the latest edits. Older entries that exceed the limits stay on disk. You can shorten or delete them.
+- **Reference documents.** In a Bot’s DM, open 세부 정보 › 지식 문서 › 문서 추가. Choose a UTF-8 TXT or Markdown file, a text PDF, DOCX or XLSX. Each original may be up to 8 MiB. Each Bot can store up to 20 documents and 2 MiB of extracted text. Spreadsheets support up to 20 sheets and 2,000 rows per sheet. Scans need OCR first.
+  - OCTO CREW saves extracted text locally. The model receives names and can request excerpts. Removing a document revokes lookup and starts a fresh model session on the next turn. Existing replies, summaries and provider history may still contain quoted text. Templates omit the documents.
+- **Monthly API budget.** In 설정 › 사용량 및 청구, enter a USD limit or leave it blank for no limit. The app warns at 80% and pauses new API-key turns at 100%, including routines and handoffs. Raising the limit or entering zero resumes new turns. The total resets each local calendar month. Running requests can exceed the limit.
+  - Only [Claude SDK estimates](https://code.claude.com/docs/en/agent-sdk/cost-tracking) reported for API access count, including summaries and rule checks. Prior activity without a dated estimate is excluded. An old API session without a cost baseline starts fresh once. Subscription and Codex turns show token usage only. Codex API-key turns respect a reached limit but do not add USD. Use your provider's billing controls for a hard cap.
 - **Conversation history.** A fresh session includes the Bot’s own replies. Above 40,000 characters, Haiku summarizes older messages and the Bot reads at least the last 20 in full. OCTO CREW reuses that summary until more than 40 messages follow it. 대화 압축 starts a fresh session on the next turn.
 - **Scheduled routines.** Use 일정 추가 in a chat or 설정 › 루틴 to pick a Bot and preview the next run. Edit a time or prompt without resetting the failure count. Up to 20 routines can be active. Ten consecutive failures disable a routine. 지금 실행 is available only when the chat is idle.
   - `schedule_routine` takes one schedule. Use `every_minutes` (minimum 15), `daily_time` or `weekdays` (both `HH:MM`), `weekly` (e.g. `{"days":[1,5],"time":"17:00"}`) or `monthly` (e.g. `{"day":31,"time":"09:00"}`).
@@ -162,6 +166,8 @@ The app picks up your Claude Code login on first launch. If it does not, open �
 - **Cards instead of guesses**: `ask_user` shows a choice card and the Bot waits. A draft to an outside app arrives as an editable approval card, and what you edit is what is sent.
 - **Voice, on the device**: voice memos and turn-based voice chat use macOS Speech through a small Swift helper compiled on first use. Nothing leaves the machine for transcription. Voice chat replies are spoken with the system voice. Pick the microphone in 설정 › 일반; an unplugged one falls back to the system default.
 - **Rich answers**: Markdown, Mermaid diagrams, KaTeX math, CSV as tables, HTML files previewed in-app, generated images inline. The library also previews PDFs (Chromium's viewer) and `.xlsx` workbooks, one tab per sheet (values only, read with macOS `unzip`).
+- **Charts.** Ask a Bot to save a `.viz.json` file such as `{"title":"Visits","points":[{"label":"Mon","value":12},{"label":"Tue","value":18}]}`. Use up to 50 points and 32 KiB. Switch between bars, a line and a table in the chat or the library. The chart frame blocks scripts and network access.
+- **Link previews.** Enable 설정 › 일반 › 링크 미리보기 to show buttons for the first three distinct eligible URLs per message. A click sends the URL, including its query, to the site. The site can see your IP. The app sends no cookies or login credentials and follows no redirects. Only HTTPS on port 443 with a public IPv4 DNS result is supported. The preview reads up to 96 KiB of HTML and a same-origin raster thumbnail up to 256 KiB. Turning the setting off cancels requests and clears the in-memory cache.
 - **Search past messages**: type two or more characters in `⌘K` to find messages in every chat and thread; picking one opens the chat and highlights it. Bots search the chats they are in with `search_conversations`.
 - **Goals and task lists.** Use the `track_tasks` checklist above the composer to tick tasks or clear the list. When a Codex Bot uses `update_plan`, you also see its live count under Codex 계획. Only the checklist stays after the turn.
 - **Skills.** Read the source and full text of any skill in 설정 › 스킬, even when disabled. Open 스킬 전문 보기 from the plugin prompt to review instructions before enabling them. A Bot can load enabled skills by name with `use_skill` or propose one with `propose_skill`. Save a proposal with the button on its card. Removing a skill from a Bot starts a fresh model session on its next turn. Prior chat messages stay in history.
@@ -178,6 +184,8 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 | --- | --- |
 | `ask_user` | Shows a question card with options; the Bot ends its turn and waits for the answer. |
 | `remember` / `forget` | Adds or removes an entry in the Bot's memory. |
+| `read_knowledge(name, query?)` | Returns up to 4,000 characters from this Bot's document, around the first match if a query is supplied. |
+| `show_visualization(path)` | Reads a validated `.viz.json` file in this Bot's workspace and adds a chart to the chat. |
 | `message_bot` / `message_bots` | Sends a DM to one or more Bots and returns each reply. Duplicate mentions of the same Bot count once. |
 | `schedule_routine` | Creates a routine in this chat using `every_minutes`, `daily_time`, `weekdays`, `weekly`, `monthly`, `cron`, `webhook`, `watch_path` or `github_repo`. |
 | `cancel_routine` | Switches a routine off. |
@@ -221,7 +229,7 @@ You can change these settings in the app.
 
 | Path (under `~/Library/Application Support/OCTO CREW/`) | Contents |
 | --- | --- |
-| `state.json` | Settings, Bots, chats, memories, skills, routines, rules, activity log, usage. |
+| `state.json` | Settings, Bots, chats, memories, extracted reference text, skills, routines, rules, activity log and monthly API estimates. |
 | `secrets.bin` | Tokens and keys, encrypted with `safeStorage`. |
 | `codex/` | The app-private `CODEX_HOME` for ChatGPT Bots. |
 | `icons/`, `codex-inbox/` | Generated images and their inputs. |

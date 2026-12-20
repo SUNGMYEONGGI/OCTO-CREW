@@ -57,6 +57,13 @@ export interface Bot {
   fallbackModel?: string; // tried once when the model is out of quota, rate limited or gone
 }
 
+export interface LinkPreview {
+  title: string;
+  description?: string;
+  site?: string;
+  image?: string;
+}
+
 export interface Attachment {
   name: string;
   dataUrl?: string;
@@ -296,6 +303,7 @@ export interface Settings {
   theme: 'system' | 'light' | 'dark';
   accent: string;
   spellcheck: boolean;
+  linkPreviews: boolean;
   notifications: boolean;
   monthlyLimitUsd: number;
   pauseRoutinesWhenIdle: boolean;

@@ -1315,3 +1315,19 @@ test('Codex chart cards use the same validated result', async t => {
   await setImmediate();
   assert.deepEqual(chat.messages.at(-1)?.card, { type: 'chart', chart: chartSpec });
 });
+
+test('link previews are opt-in, bypass persistence and ignore a result after the setting is turned off', async t => {
+  const { actions, state } = setup(t);
+  assert.equal(state.settings.linkPreviews, false);
+  const { LinkPreviews } = await import('../src/main/links');
+  const get = t.mock.method(LinkPreviews.prototype, 'get', async () => ({ title: 'Fixture' }));
+  const url = 'https://example.org/';
+  assert.equal(await actions.linkPreview(url), null);
+  assert.equal(get.mock.callCount(), 0);
+  await actions.updateSettings({ linkPreviews: true });
+  assert.deepEqual(await actions.linkPreview(url), { title: 'Fixture' });
+  const late = actions.linkPreview(url);
+  await actions.updateSettings({ linkPreviews: false });
+  assert.equal(await late, null);
+  assert.doesNotMatch(JSON.stringify(state), /Fixture|example.org/);
+});

@@ -124,3 +124,15 @@
 추가로 임시 폴더에서 파일 감시를 켜고 정지 전후에 파일 세 개를 만들었다. 재개한 뒤 만든 파일 하나만 전달됐다. 설치된 앱, 실제 계정, 키체인과 Mac의 실제 잠금·절전은 사용하지 않았다.
 
 Node 22.24.0과 26.15.0에서 각각 새로 설치해 의존성 감사 0건, 테스트 187개 통과, 타입 검사와 앱·사이트 빌드를 확인했다. 별도 임시 홈에서 계정 조회를 끄고 전원 상태를 모의 처리한 뒤 메인 프로세스, preload, 화면을 실제 IPC로 연결했다. 템플릿 생성, 일정 편집, 일시정지, 새로고침, 재개 후의 저장 파일을 확인했다.
+
+### API 사용량과 Bot별 자료 관리, 미리보기 5건
+
+[PR #154](https://github.com/SUNGMYEONGGI/OCTO-CREW/pull/154) 이후 [실행 계획](docs/superpowers/plans/2026-12-20-bot-knowledge-and-usage.md)에 따라 비용 한도, 참고 문서와 기억, 대화에서 확인할 자료를 순서대로 개선했다.
+
+- [x] **월 API 한도 [#76](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/76)** 설정에서 USD 한도를 정한다. 80%에 도달하면 알리고 100%부터 새 API 작업과 루틴을 멈춘다. 이미 시작한 작업은 계속한다. Claude SDK가 보고한 API 추정액만 합산하며 세션을 재개하면 차액만 더한다. 구독과 Codex는 토큰만 집계한다.
+- [x] **지식 문서 [#68](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/68)** DM 세부 정보에서 TXT, Markdown, PDF, DOCX, XLSX 문서를 추가하고 제거할 수 있다. Bot은 문서 이름을 보고 필요한 부분을 최대 4,000자까지 읽는다. 삭제 후 같은 이름으로 추가한 파일은 이전 세션에서 열 수 없다. 기존 답변에 인용된 내용은 남는다.
+- [x] **기억 가져오기 [#69](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/69)** 붙여 넣은 목록에서 원하는 항목을 최대 200개까지 고른다. 받을 Bot을 바꾸면 선택을 해제하고 중복과 남은 공간을 다시 확인한다.
+- [x] **차트 [#75](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/75)** 작업 폴더의 `.viz.json`을 채팅과 라이브러리에서 막대, 선, 표로 표시한다. 확대 창에도 같은 표시 방식을 적용한다. 차트 안에서는 스크립트와 네트워크 요청을 차단한다.
+- [x] **링크 미리보기 [#73](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/73)** 기본값은 꺼짐이다. 설정을 켜고 미리보기를 눌러야 해당 주소를 요청한다. 공개 IPv4로 연결되는 HTTPS 주소만 허용한다. 설정을 끄면 진행 중인 요청을 취소하고 캐시를 비운다.
+
+[문서 추출](test/knowledge.test.ts)은 임시 파일로, [링크 요청](test/links.test.ts)은 모의 DNS와 HTTPS 응답으로 확인했다. [메인 프로세스](test/turns.test.ts)와 [Electron 화면](test/electron.ts)에서 월 경계, 한도 변경, 문서 권한 회수, 기억 선택, 차트 격리와 늦게 도착한 응답을 검사했다. 실제 계정과 키체인, 설치된 앱은 사용하지 않았다.

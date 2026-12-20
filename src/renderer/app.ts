@@ -1,7 +1,7 @@
 import type { FileEntry } from '../main/tools';
 import { ASSISTANT_RULES, CATEGORIES, TEMPLATES, type BotTemplate } from './templates';
 import { APP_SERVER, APP_TOOLS, mcpSlug } from '../shared/types';
-import type { ActiveRun, Approval, AuditEntry, Bot, Broadcast, Conv, Handoff, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
+import type { ActiveRun, Approval, AuditEntry, Bot, Broadcast, Conv, Handoff, LinkPreview, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
 import { openSettings, renderSettings, planUsage, refreshUsage, confirmLogout, SETTINGS_TABS } from './settings';
 import { openApps, renderApps, serverTile } from './apps';
 import { knowledgeSection, memorySection, openMemoryImport } from './memory';
@@ -13,6 +13,7 @@ import {
 import { createTemplateButton, importTemplate, pasteTemplate, shareBot, shareButtons, templateDetails } from './share';
 import { describe, isEvent, timeSchedule } from '../shared/schedule';
 import { openRoutine, resumeButton, routineWhen } from './routines';
+import { previewUrl } from '../shared/links';
 import { monthlyBudget } from '../shared/budget';
 import { applyPatch } from '../shared/state-patch';
 import { searchMessages } from '../shared/search';
@@ -394,6 +395,54 @@ function botBubble(c: Conv, m: Message): HTMLElement {
   return bubble;
 }
 
+// A renderer refresh may replace a bubble mid-request. Only a click starts a lookup.
+const linkRequests = new Map<string, Promise<LinkPreview | null | undefined>>();
+function linkCards(m: Message, bubble: HTMLElement) {
+  if (!S.settings.linkPreviews || m.voice) return null;
+  const candidates = m.role === 'user'
+    ? (m.content.match(/https:\/\/[^\s<>"'`]+/gi) || []).map(s => s.replace(/[.,!?;:)\]}]+$/, ''))
+    : [...bubble.querySelectorAll<HTMLAnchorElement>('a[href]')].map(a => a.href);
+  const urls = new Map<string, string>();
+  for (const raw of candidates) {
+    const url = previewUrl(raw);
+    if (url) urls.set(url.href, url.hostname);
+    if (urls.size === 3) break;
+  }
+  if (!urls.size) return null;
+  return h('div', { class: 'link-previews' }, [...urls].map(([href, host]) => {
+    const button = h('button', { class: 'link-preview btn soft', title: href }, host + ' 미리보기');
+    const show = async (request: Promise<LinkPreview | null | undefined>) => {
+      button.disabled = true;
+      button.textContent = host + ' 불러오는 중…';
+      const card = await request;
+      if (!S.settings.linkPreviews || !button.isConnected) return;
+      const current = linkRequests.get(href);
+      if (!card || !current) {
+        if (current === request) linkRequests.delete(href);
+        button.disabled = false;
+        button.textContent = host + ' · 미리보기 다시 시도';
+        return;
+      }
+      if (current !== request) return;
+      button.replaceWith(h('div', { class: 'link-preview row', title: href },
+        card.image && h('img', { src: card.image, alt: '' }),
+        h('div', { class: 'grow' },
+          h('div', { class: 'muted small ellipsis' }, host, card.site ? ' · ' + card.site : ''),
+          h('strong', {}, card.title),
+          card.description && h('div', { class: 'muted small' }, card.description))));
+    };
+    button.onclick = () => {
+      if (!linkRequests.has(href) && linkRequests.size >= 32) linkRequests.delete(linkRequests.keys().next().value!);
+      const request = linkRequests.get(href) ?? act('linkPreview', href);
+      linkRequests.set(href, request);
+      void show(request);
+    };
+    const cached = linkRequests.get(href);
+    if (cached) void show(cached);
+    return button;
+  }));
+}
+
 // Hover bar (quick reactions, more, reply in thread), reactions and the
 // "답장 N개" row around one bubble.
 const QUICK = ['👍', '❤️', '😂', '🎉', '👀', '✅'];
@@ -409,7 +458,7 @@ function withExtras(c: Conv, m: Message, bubble: HTMLElement, side: 'bot' | 'use
   const repliers = [...new Set(replies.filter((x) => x.role === 'assistant').map((x) => x.botId))].map((id) => botById(id)).filter((b): b is Bot => Boolean(b));
   const row = replies.length ? h('button', { class: 'replies', onclick: () => openThread(m.id) },
     repliers.slice(0, 3).map((b) => avatar(b, 18)), h('b', {}, `답장 ${replies.length}개`), h('span', { class: 'muted' }, relativeDay(replies[replies.length - 1].ts))) : null;
-  return h('div', { class: `msg-wrap ${side}${ui.flashId === m.id ? ' found' : ''}`, 'data-mid': m.id }, bubble, reactions, row, bar);
+  return h('div', { class: `msg-wrap ${side}${ui.flashId === m.id ? ' found' : ''}`, 'data-mid': m.id }, bubble, linkCards(m, bubble), reactions, row, bar);
 }
 
 function emojiPicker(anchor: Element, pick: (emoji: string) => void): void {
@@ -1575,7 +1624,12 @@ window.desktop.onStream(({ convId, msgId, text }: StreamChunk) => {
     if (!pendingStream.size) return;
     for (const [id, msg] of pendingStream) {
       const el = document.querySelector(`[data-msg="${id}"]`);
-      if (el) el.innerHTML = md(msg.content);
+      if (el) {
+        el.innerHTML = md(msg.content);
+        el.parentElement?.querySelector(':scope > .link-previews')?.remove();
+        const links = linkCards(msg, el as HTMLElement);
+        if (links) el.after(links);
+      }
       else if (msg.threadOf) renderPanel();
       else renderThread();
     }
@@ -1615,6 +1669,10 @@ const streamIdle = new Map<string, ReturnType<typeof setTimeout>>();
 window.addEventListener('focus', () => S && render());
 function receive(state: Broadcast) {
   pendingStream.clear();
+  if (!state.settings.linkPreviews && linkRequests.size) {
+    linkRequests.clear();
+    document.querySelectorAll('.link-previews').forEach(el => el.remove());
+  }
   const first = !S;
   for (const convId of S?.runtime.running || []) {
     const botId = S.runtime.active?.[convId]?.botId;
