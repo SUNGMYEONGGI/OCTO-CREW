@@ -23,14 +23,25 @@ export async function composerSmoke(page: WebContents, html: string) {
   const calls: unknown[][] = [];
   const stops: string[] = [];
   let release!: (ok: boolean) => void;
+  let access: boolean | Promise<boolean> = true;
+  let sentVoice!: () => void;
+  let transcribing!: () => void;
+  let transcript!: (text: string) => void;
   let choose!: (files: Attachment[]) => void;
   ipcMain.handle('init', () => sync.init());
   ipcMain.handle('act', (_, name, ...args) => {
     if (name === 'getUsage') return { available: false, chatgpt: null };
     if (name === 'pickAttachments') return new Promise<Attachment[]>(resolve => { choose = resolve; });
     if (name === 'stop') return stops.push(args[0]);
+    if (name === 'micAccess') return access;
+    if (name === 'transcribe') {
+      assert.match(args[0], /^data:audio\/wav;base64,/);
+      transcribing();
+      return new Promise<string>(resolve => { transcript = resolve; });
+    }
     if (name === 'send') {
       calls.push(args);
+      if (args[4]?.voice) sentVoice();
       return new Promise<boolean>(resolve => { release = resolve; });
     }
     assert.fail('Unexpected composer action ' + name);
@@ -142,6 +153,105 @@ export async function composerSmoke(page: WebContents, html: string) {
   await until("window.app.getState().convs.length === 2");
   await select(first.id);
   assert.equal(await value(), '', 'Deleted drafts must not return');
+  // Neither a device nor a provider is used. The last audio chunk arrives on stop.
+  await js(`(() => {
+    const f = window.audioTest = { requested: 0, closed: 0, started: 0, delta: 0 };
+    const now = Date.now;
+    Date.now = () => now() + f.delta;
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia() {
+      f.requested++;
+      const stream = { getTracks() { return [{ stop() { f.closed++; } }]; } };
+      if (f.delay) return new Promise(resolve => { f.grant = () => resolve(stream); });
+      return Promise.resolve(stream);
+    } } });
+    window.MediaRecorder = class {
+      start() { f.started++; f.recorder = this; this.state = 'recording'; }
+      stop() {
+        this.state = 'inactive';
+        queueMicrotask(() => {
+          this.ondataavailable?.({ data: new Blob(['tail']) });
+          this.onstop?.();
+        });
+      }
+    };
+    window.AudioContext = class {
+      createAnalyser() { return { getFloatTimeDomainData() {} }; }
+      createMediaStreamSource() { return { connect() {} }; }
+      async decodeAudioData(buf) {
+        f.last = new TextDecoder().decode(buf);
+        if (f.unreadable) throw new Error('invalid audio');
+        return new AudioBuffer({length: 160, sampleRate: 16000});
+      }
+      close() { f.contextClosed = true; }
+    };
+  })()`);
+  const memo = '#chat .composer .mic';
+  const voice = '#chat [title="음성 채팅"]';
+  const back = async () => { await select(second.id); await select(first.id); };
+  let permission!: (ok: boolean) => void;
+  access = new Promise<boolean>(resolve => { permission = resolve; });
+  await click(voice);
+  await back();
+  permission(true);
+  access = true;
+  assert.equal(await js('audioTest.requested'), 0);
+  await js('audioTest.delay = true');
+  await click(memo);
+  await until('!!audioTest.grant');
+  await back();
+  await js('audioTest.grant()');
+  assert.deepEqual(await js('[audioTest.started, audioTest.closed]'), [0, 1], 'Release a stale stream even after returning');
+  await js('audioTest.delay = false');
+  await click(memo);
+  await until("!!document.querySelector('.rec-dot')");
+  await select(second.id);
+  assert.equal(await js("!!document.querySelector('.voice-chip')"), false, 'The memo cannot follow the user into another DM');
+  assert.equal(await js('audioTest.closed'), 2);
+  await select(first.id);
+  await click(voice);
+  await until("!!document.querySelector('.voice-chat.on')");
+  await back();
+  assert.equal(await js("!!document.querySelector('.voice-chat.on')"), false);
+  assert.equal(await js('audioTest.closed'), 3);
+  for (const cancel of [true, false]) {
+    await click(memo);
+    await until("!!document.querySelector('.rec-dot')");
+    await js('audioTest.delta += 1000');
+    const ready = new Promise<void>(resolve => { transcribing = resolve; });
+    await click(send);
+    await ready;
+    assert.equal(await js('audioTest.last'), 'tail');
+    if (cancel) await back();
+    const submitted = new Promise<void>(resolve => { sentVoice = resolve; });
+    transcript('spoken');
+    if (cancel) {
+      await until("!document.querySelector('.voice-chip')");
+    } else {
+      await submitted;
+      assert.equal(calls.length, 1);
+      const args = calls.shift()!;
+      assert.deepEqual(args.slice(0, 4), [first.id, 'spoken', [], null]);
+      assert.equal((args[4] as { voice: { dataUrl: string } }).voice.dataUrl, 'data:audio/webm;base64,dGFpbA==');
+      release(true);
+      await until("!document.querySelector('.voice-chip')");
+    }
+  }
+  assert.equal(await js('audioTest.closed'), 5);
+  await js('audioTest.unreadable = true; audioTest.contextClosed = false');
+  await click(memo);
+  await until("!!document.querySelector('.rec-dot')");
+  await js('audioTest.delta += 1000');
+  await click(send);
+  await until("!document.querySelector('.voice-chip')");
+  assert.equal(await js('audioTest.contextClosed'), true, 'Close the decoder when a recording is unreadable');
+  for (const button of [memo, voice]) {
+    await click(button);
+    await until("!!document.querySelector('.voice-chip, .voice-chat.on')");
+    await js('audioTest.recorder.stop()');
+    assert.equal(await js("!!document.querySelector('.voice-chip, .voice-chat.on')"), false, 'Recover when a device stops recording');
+  }
+  assert.equal(await js('audioTest.closed'), 8);
+  assert.deepEqual(calls, []);
   ipcMain.removeHandler('act');
   ipcMain.removeHandler('init');
 }

@@ -1592,13 +1592,16 @@ const actions = {
   },
   // Voice memo (16 kHz WAV data URL) to text, on device.
   async transcribe(wavDataUrl: string): Promise<string> {
-    const dir = path.join(dataDir(), 'voice');
-    fs.mkdirSync(dir, { recursive: true });
-    const wav = path.join(dir, 'memo.wav');
-    fs.writeFileSync(wav, Buffer.from(wavDataUrl.split(',')[1], 'base64'));
-    const text = await runStt(wav).catch((err: Error) => { throw new Error(`음성을 텍스트로 바꾸지 못했어요: ${err.message}`); });
-    if (!text) throw new Error('음성을 알아듣지 못했어요');
-    return text;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-stt-'));
+    try {
+      const wav = path.join(dir, 'memo.wav');
+      fs.writeFileSync(wav, Buffer.from(wavDataUrl.split(',')[1], 'base64'), { mode: 0o600 });
+      const text = await runStt(wav).catch((err: Error) => { throw new Error(`음성을 텍스트로 바꾸지 못했어요: ${err.message}`); });
+      if (!text) throw new Error('음성을 알아듣지 못했어요');
+      return text;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   },
   acceptSkill(convId: string, msgId: string) {
     const card = editMessage(findConv(convId), msgId).card;

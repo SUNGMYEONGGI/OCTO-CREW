@@ -223,9 +223,9 @@ export const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resol
 
 // Recorded audio (webm/opus) -> 16 kHz mono 16-bit WAV data URL for transcription.
 export async function toWav16k(blob: Blob): Promise<string> {
+  const data = await blob.arrayBuffer();
   const ctx = new AudioContext();
-  const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
-  ctx.close();
+  const decoded = await ctx.decodeAudioData(data).finally(() => ctx.close());
   const rate = 16000;
   const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
   const src = off.createBufferSource();

@@ -917,62 +917,96 @@ const hideSuggest = () => setTimeout(() => { document.querySelector('.suggest')?
 
 // The microphone chosen in 설정 › 일반, falling back to the system default
 // when it has been unplugged.
-async function openMic(extra: MediaTrackConstraints = {}): Promise<MediaStream> {
-  const id = S.settings.micId;
-  if (id) {
-    try {
-      return await navigator.mediaDevices.getUserMedia({ audio: { ...extra, deviceId: { exact: id } } });
-    } catch {}
-  }
-  return navigator.mediaDevices.getUserMedia({ audio: Object.keys(extra).length ? extra : true });
-}
-
+let mic: { convId: string } | null = null;
 let rec: { media: MediaRecorder; chunks: Blob[]; start: number; stream: MediaStream; timer: ReturnType<typeof setInterval> } | null = null;
-async function startVoice() {
-  if (rec || ui.voiceBusy || vc) return;
-  if (!(await act('micAccess'))) return toast('마이크 권한이 필요해요. 시스템 설정 › 개인정보 보호 및 보안 › 마이크에서 허용해 주세요');
-  let stream;
-  try {
-    stream = await openMic();
-  } catch {
-    return toast('마이크를 시작할 수 없어요');
-  }
+const releaseMic = (stream: MediaStream) => stream.getTracks().forEach(t => t.stop());
+
+function recordAudio(stream: MediaStream, chunks: Blob[]) {
   const media = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
-  rec = { media, chunks: [], start: Date.now(), stream, timer: setInterval(renderComposerState, 500) };
-  media.ondataavailable = (e) => rec?.chunks.push(e.data);
+  media.ondataavailable = e => chunks.push(e.data);
+  // Normal sends install their own stop handler. An unplugged device can stop itself.
+  media.onstop = () => {
+    if (rec?.media !== media && vc?.media !== media) return;
+    discardVoice();
+    toast('마이크 연결이 끊겨 녹음을 종료했어요');
+  };
   media.start(250);
-  renderComposerState();
+  return media;
 }
 
-function stopVoice(): Promise<{ blob: Blob; duration: number }> {
-  const r = rec;
+async function startVoice(chat: boolean) {
+  if (mic || !ui.convId) return;
+  // A → B → A is still a different request, even when the conversation ID matches.
+  const owner = mic = { convId: ui.convId };
+  const audio = chat ? { echoCancellation: true, noiseSuppression: true } : {};
+  const id = S.settings.micId;
+  let stream: MediaStream | undefined;
+  try {
+    const allowed = await act('micAccess');
+    if (mic !== owner) return;
+    if (!allowed) {
+      mic = null;
+      return toast('마이크 권한이 필요해요. 시스템 설정 › 개인정보 보호 및 보안 › 마이크에서 허용해 주세요');
+    }
+    if (id) {
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: { ...audio, deviceId: { exact: id } } }); }
+      catch { if (mic !== owner) return; }
+    }
+    stream ??= await navigator.mediaDevices.getUserMedia({ audio: chat ? audio : true });
+    if (mic !== owner) return releaseMic(stream);
+    if (chat) return startVoiceChat(owner.convId, stream);
+    const chunks: Blob[] = [];
+    const media = recordAudio(stream, chunks);
+    rec = { media, chunks, start: Date.now(), stream, timer: setInterval(renderComposerState, 500) };
+    renderComposerState();
+  } catch {
+    if (mic !== owner) return;
+    if (stream && !vc && !rec) releaseMic(stream);
+    discardVoice();
+    toast('마이크를 시작할 수 없어요');
+  }
+}
+
+function stopVoice(r: NonNullable<typeof rec>) {
   rec = null;
-  if (!r) return Promise.resolve({ blob: new Blob(), duration: 0 });
   clearInterval(r.timer);
-  return new Promise((resolve) => {
-    r.media.onstop = () => { r.stream.getTracks().forEach((t) => t.stop()); resolve({ blob: new Blob(r.chunks, { type: 'audio/webm' }), duration: (Date.now() - r.start) / 1000 }); };
+  const stopped = new Promise<Blob>(resolve => {
+    if (r.media.state === 'inactive') return resolve(new Blob());
+    r.media.onstop = () => resolve(new Blob(r.chunks, { type: 'audio/webm' }));
     r.media.stop();
   });
+  releaseMic(r.stream);
+  return stopped;
 }
 
-async function discardVoice() {
-  if (rec) await stopVoice();
+function discardVoice() {
+  mic = null;
+  ui.voiceBusy = false;
+  if (rec) void stopVoice(rec);
+  if (vc) stopVoiceChat();
   renderComposerState();
 }
 
 async function sendVoice() {
-  const convId = ui.convId;
-  const { blob, duration } = await stopVoice();
-  if (!convId) return;
-  if (duration < 0.6) return renderComposerState();
+  const owner = mic;
+  if (!owner || !rec) return;
+  const duration = (Date.now() - rec.start) / 1000;
   ui.voiceBusy = true;
-  renderComposerState();
   try {
-    const text = await act('transcribe', await toWav16k(blob));
-    if (text) await act('send', convId, text, [], null, { voice: { dataUrl: await blobToDataUrl(blob), duration } });
-  } finally {
-    ui.voiceBusy = false;
+    const stopped = stopVoice(rec);
     renderComposerState();
+    const blob = await stopped;
+    if (mic !== owner || duration < 0.6) return;
+    const wav = await toWav16k(blob);
+    if (mic !== owner) return;
+    const text = await act('transcribe', wav);
+    if (mic !== owner || !text?.trim()) return;
+    const dataUrl = await blobToDataUrl(blob);
+    if (mic === owner) await act('send', owner.convId, text, [], null, { voice: { dataUrl, duration } });
+  } catch {
+    if (mic === owner) toast('녹음 파일을 읽을 수 없어요');
+  } finally {
+    if (mic === owner) discardVoice();
   }
 }
 
@@ -1000,16 +1034,7 @@ type VoiceChat = {
 let vc: VoiceChat | null = null;
 const VC_LABEL = { listening: '듣는 중', transcribing: '받아 적는 중', thinking: '생각 중', speaking: '말하는 중' };
 
-async function startVoiceChat() {
-  if (vc || rec || !ui.convId) return;
-  const convId = ui.convId;
-  if (!(await act('micAccess'))) return toast('마이크 권한이 필요해요. 시스템 설정 › 개인정보 보호 및 보안 › 마이크에서 허용해 주세요');
-  let stream;
-  try {
-    stream = await openMic({ echoCancellation: true, noiseSuppression: true });
-  } catch {
-    return toast('마이크를 시작할 수 없어요');
-  }
+function startVoiceChat(convId: string, stream: MediaStream) {
   const ctx = new AudioContext();
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 1024;
@@ -1020,26 +1045,25 @@ async function startVoiceChat() {
 
 function stopVoiceChat() {
   if (!vc) return;
-  speechSynthesis.cancel();
-  cancelAnimationFrame(vc.raf);
-  if (vc.media?.state === 'recording') vc.media.stop();
-  vc.stream.getTracks().forEach((t) => t.stop());
-  vc.ctx.close();
+  const v = vc;
   vc = null;
+  mic = null;
+  speechSynthesis.cancel();
+  cancelAnimationFrame(v.raf);
+  if (v.media?.state === 'recording') v.media.stop();
+  releaseMic(v.stream);
+  void v.ctx.close();
   renderVoiceChat();
 }
 
 function vcListen() {
   const v = vc;
-  if (!v) return;
+  if (!v || v.media?.state === 'recording') return;
   Object.assign(v, { state: 'listening', chunks: [], voiced: 0, silentSince: 0, start: Date.now() });
-  const media = new MediaRecorder(v.stream, { mimeType: 'audio/webm;codecs=opus' });
-  v.media = media;
-  media.ondataavailable = (e) => v.chunks.push(e.data);
-  media.start(250);
+  const media = v.media = recordAudio(v.stream, v.chunks);
   renderVoiceChat();
   const tick = () => {
-    if (vc !== v || v.state !== 'listening') return;
+    if (vc !== v || v.state !== 'listening' || media.state === 'inactive') return;
     v.analyser.getFloatTimeDomainData(v.buf);
     const rms = Math.sqrt(v.buf.reduce((a, x) => a + x * x, 0) / v.buf.length);
     v.level = Math.min(1, rms * 12);
@@ -1061,12 +1085,17 @@ async function vcFinish(v: VoiceChat, media: MediaRecorder) {
   const duration = (Date.now() - v.start) / 1000;
   const blob = await new Promise<Blob>((resolve) => { media.onstop = () => resolve(new Blob(v.chunks, { type: 'audio/webm' })); media.stop(); });
   if (vc !== v) return;
-  const text = await act('transcribe', await toWav16k(blob)).catch(() => '');
+  const wav = await toWav16k(blob).catch(() => null);
+  if (vc !== v) return;
+  if (!wav) { toast('녹음 파일을 읽을 수 없어요'); return stopVoiceChat(); }
+  const text = await act('transcribe', wav);
   if (vc !== v) return;
   if (!text?.trim() || isRunning(v.convId)) return vcListen();
   Object.assign(v, { state: 'thinking', after: S.convs.find((c) => c.id === v.convId)?.messages.length || 0, sawRunning: false });
   renderVoiceChat();
-  const sent = await act('send', v.convId, text, [], null, { voice: { dataUrl: await blobToDataUrl(blob), duration }, voiceChat: true });
+  const dataUrl = await blobToDataUrl(blob);
+  if (vc !== v) return;
+  const sent = await act('send', v.convId, text, [], null, { voice: { dataUrl, duration }, voiceChat: true });
   if (!sent && vc === v) stopVoiceChat();
 }
 
@@ -1083,7 +1112,7 @@ function renderVoiceChat() {
       const u = new SpeechSynthesisUtterance(reply.replace(/```[\s\S]*?```/g, ' 코드 생략 ').replace(/[#*`>_|]/g, ' ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') || '답이 없어요');
       u.lang = 'ko-KR';
       u.voice = speechSynthesis.getVoices().find((x) => x.lang.startsWith('ko')) || null;
-      u.onend = () => { if (vc?.state === 'speaking') vcListen(); };
+      u.onend = () => { if (vc === v && v.state === 'speaking') vcListen(); };
       speechSynthesis.speak(u);
     }
   }
@@ -1092,7 +1121,7 @@ function renderVoiceChat() {
   if (!v) return fill(el);
   const bot = botById(S.convs.find((c) => c.id === v.convId)?.botIds[0]);
   fill(el, bot ? avatar(bot, 22) : null,
-    h('span', { class: 'grow' }, `음성 채팅 · ${VC_LABEL[v.state]}`, v.convId !== ui.convId ? h('span', { class: 'muted' }, ` (${bot?.name || ''})`) : null),
+    h('span', { class: 'grow' }, `음성 채팅 · ${VC_LABEL[v.state]}`),
     v.state === 'listening' ? h('span', { class: 'meter-wrap' }, h('span', { class: 'level' })) : null,
     v.state === 'speaking' ? h('button', { class: 'btn ghost', onclick: () => { speechSynthesis.cancel(); vcListen(); } }, '건너뛰기') : null,
     h('button', { class: 'btn ghost danger', onclick: stopVoiceChat }, '끝내기'));
@@ -1102,6 +1131,7 @@ async function submit() {
   const convId = ui.convId;
   if (!convId) return;
   if (isRunning(convId)) return toast('Bot이 답하는 중이에요. 끝나면 보내 주세요');
+  if (ui.voiceBusy) return;
   if (rec) return sendVoice();
   await sendDraft(draft, convId);
 }
@@ -1159,8 +1189,8 @@ function buildComposer() {
       h('div', { class: 'voice-chat' }),
       h('div', { class: 'pending-attach' }),
       h('div', { class: 'composer' }, plus, textarea,
-        h('button', { class: 'round plain', title: '음성 채팅', onclick: startVoiceChat }, icon('wave', 18)),
-        h('button', { class: 'round plain mic', title: '음성 메모 녹음', onclick: startVoice }, icon('mic', 18)),
+        h('button', { class: 'round plain', title: '음성 채팅', onclick: () => startVoice(true) }, icon('wave', 18)),
+        h('button', { class: 'round plain mic', title: '음성 메모 녹음', onclick: () => startVoice(false) }, icon('mic', 18)),
         h('button', { class: 'round action send', onclick: () => ui.convId && isRunning(ui.convId) ? act('stop', ui.convId) : submit() }))));
 }
 
@@ -1630,6 +1660,7 @@ function select(id: string | null | undefined, remember = true): void {
 
 function changeChat(id: string | null) {
   if (id === ui.convId) return;
+  if (mic) discardVoice();
   ui.threadId = null;
   ui.threadEls = null;
   ui.keepUnread = null;

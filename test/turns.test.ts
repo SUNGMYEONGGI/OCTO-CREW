@@ -32,6 +32,7 @@ function setup(t: TestContext, sdk: {
   generate?: typeof import('../src/main/imagegen').generate;
   summarize?: typeof import('../src/main/agent').summarize;
   copy?: (text: string) => void;
+  execFile?: (cmd: string, args: string[], opts: unknown, done: (err: Error | null, out: string, stderr: string) => void) => void;
   powerMonitor?: EventEmitter;
   register?: (routines: Routine[]) => void;
   dialog?: Partial<Pick<Electron.Dialog, 'showOpenDialog' | 'showMessageBox' | 'showSaveDialog'>>;
@@ -48,7 +49,7 @@ function setup(t: TestContext, sdk: {
   const mocks: Record<string, unknown> = {
     ...(sdk.register && { './triggers': { ...local('./triggers'), sync: sdk.register } }),
     electron: { app, nativeImage: { createFromPath: () => ({ resize: () => ({ toDataURL: () => 'fixture.png' }) }) }, powerMonitor: sdk.powerMonitor, clipboard: { writeText: sdk.copy ?? assert.fail }, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail, ...sdk.dialog } },
-    'node:child_process': { execFileSync: () => '', execFile: assert.fail },
+    'node:child_process': { execFileSync: () => '', execFile: sdk.execFile ?? assert.fail },
     './rename': { LEGACY_NAMES: [], moveWorkspaces() {}, recoverSessions() {} },
     './tools': { ...local('./tools'), openHttpTurn: async (ctx: ToolCtx) => ({ ctx, close() {} }) },
     './imagegen': { ...local('./imagegen'), status: async () => ({ loggedIn: true, plan: sdk.plan }), models: () => [], runTurn: sdk.codex ?? assert.fail, generate: sdk.generate ?? assert.fail },
@@ -1424,4 +1425,21 @@ test('a send arriving after a new run, lost skill or closed thread preserves the
   assert.throws(() => actions.send(chat.id, 'orphan', [], null, { threadOf: 'removed' }), /스레드/);
   assert.deepEqual(chat.messages.filter(m => m.role === 'user').map(m => m.content), ['running']);
   assert.equal(calls.length, 1);
+});
+
+test('overlapping voice transcriptions read only their own recording and remove it even on failure', async t => {
+  const recordings: string[] = [];
+  const { actions } = setup(t, { execFile: (cmd, args, _opts, done) => {
+    if (cmd === 'swiftc') return done(null, '', '');
+    assert.equal(path.basename(cmd), 'stt');
+    recordings.push(args[0]);
+    const text = fs.readFileSync(args[0], 'utf8');
+    if (text === 'failed') return done(new Error('unsupported'), '', '');
+    done(null, text, '');
+  } });
+  const transcribe = (s: string) => actions.transcribe('data:audio/wav;base64,' + Buffer.from(s).toString('base64'));
+  assert.deepEqual(await Promise.all([transcribe('first'), transcribe('next')]), ['first', 'next']);
+  await assert.rejects(transcribe('failed'), /unsupported/);
+  assert.equal(new Set(recordings).size, 3);
+  for (const wav of recordings) assert.equal(fs.existsSync(wav), false);
 });
