@@ -11,7 +11,7 @@ if (process.versions.electron) {
   const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'octocrew-electron-')));
   try {
     const run = spawnSync(require('electron'), [
-      `--user-data-dir=${profile}`, '--disable-background-networking', __filename,
+      `--user-data-dir=${profile}`, '--use-mock-keychain', '--disable-background-networking', __filename,
     ], { env: { HOME: profile, PATH: '/usr/bin:/bin', TMPDIR: profile }, stdio: 'inherit', timeout: 30_000, killSignal: 'SIGKILL' });
     if (run.error) throw run.error;
     process.exitCode = run.status ?? 1;

@@ -4,7 +4,7 @@ import { marked, type Tokens } from 'marked';
 import DOMPurify from 'dompurify';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
-import type { Message } from '../shared/types';
+import type { Chart, Message } from '../shared/types';
 import { h, fill, icon, openModal, closeModal } from './ui';
 
 type MathToken = Tokens.Generic & { text: string; display?: boolean };
@@ -107,6 +107,7 @@ export interface ViewerFile {
   text?: string;
   ext?: string;
   url?: string;
+  chart?: Chart;
   sheets?: { name: string; rows: string[][] }[];
 }
 
@@ -131,6 +132,66 @@ function sheetsView(sheets: NonNullable<ViewerFile['sheets']>): HTMLElement {
   return view;
 }
 
+type ChartMode = '막대' | '선' | '표';
+const chartModes = new WeakMap<Chart, ChartMode>();
+
+// No document HTML or scripts. Interactions live in the parent, labels are text nodes.
+function chartDocument(chart: Chart, mode: ChartMode) {
+  const escape = (s: string) => h('span', {}, s).innerHTML;
+  const values = chart.points.map(p => Number(p.value));
+  const low = Math.min(0, ...values), high = Math.max(0, ...values);
+  const position = (v: number) => (v - low) / (high - low || 1);
+  const zero = position(0);
+  const rows = chart.points.map(({ label }, i) => {
+    const x = position(values[i]);
+    const bar = mode === '막대' ? `<td class="scale"><div class="axis" style="left:${zero * 100}%"></div>
+      <div class="bar" style="left:${Math.min(x, zero) * 100}%;width:${Math.abs(x - zero) * 100}%;background:${x < zero ? '#dc7644' : '#4285e5'}"></div></td>` : '';
+    return `<tr><th scope="row">${escape(label)}</th>${bar}<td>${values[i]}</td></tr>`;
+  });
+  let body = `<table><tbody>${rows.join('')}</tbody></table>`;
+  if (mode === '선') {
+    const width = Math.max(320, values.length * 90);
+    const y = (value: number) => 174 - position(value) * 146;
+    const coords = values.map((v, i) => [width * (i + 0.5) / values.length, y(v)]);
+    body = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} 216" style="min-width:${width}px" role="img">
+      <title>${escape(chart.title)}</title><path d="M0 ${y(0)}H${width}" stroke="currentColor" opacity=".24"/>
+      <polyline points="${coords.join(' ')}" fill="none" stroke="#4285e5" stroke-width="2.5"/>
+      ${coords.map(([x, yy], i) => {
+        const label = Array.from(chart.points[i].label);
+        const value = String(values[i]).length > 10 ? values[i].toExponential(3) : values[i];
+        return `<g><title>${escape(chart.points[i].label)} · ${values[i]}</title><circle cx="${x}" cy="${yy}" r="4" fill="#4285e5"/>
+          <text x="${x}" y="${yy - 11}">${value}</text>
+          <text x="${x}" y="204">${escape(label.length > 6 ? label.slice(0, 5).join('') + '…' : label.join(''))}</text></g>`;
+      }).join('')}</svg>`;
+  }
+  return `<!doctype html><html lang="ko"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+    <style>
+      :root{color-scheme:${document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'}}
+      body{margin:0;font:14px system-ui;color:CanvasText;font-variant-numeric:tabular-nums}
+      table{width:100%;border-spacing:0} th,td{padding:10px 6px;border-bottom:1px solid #8883}
+      th{text-align:left;overflow-wrap:anywhere;font-weight:500}td{text-align:right}
+      .scale{position:relative;width:50%}.axis,.bar{position:absolute;top:26%;bottom:26%;border-radius:3px}
+      .axis{background:#8886;width:1px;top:0;bottom:0}
+      svg{width:100%;height:100vh;display:block}text{fill:currentColor;text-anchor:middle;font-size:12px}
+    </style><body>${body}</body></html>`;
+}
+
+export function chartView(chart: Chart, inline = true): HTMLElement {
+  const frame = h('iframe', { sandbox: '', title: chart.title, loading: inline ? 'lazy' : 'eager' });
+  const modes: ChartMode[] = ['막대', '선', '표'];
+  const choose = (mode: ChartMode) => {
+    chartModes.set(chart, mode);
+    buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(modes[i] === mode)));
+    frame.srcdoc = chartDocument(chart, mode);
+  };
+  const buttons = modes.map(mode => h('button', { class: 'btn ghost', onclick: () => choose(mode) }, mode));
+  choose(chartModes.get(chart) ?? '막대');
+  return h('div', { class: inline ? 'card chart-view' : 'chart-view' },
+    h('div', { class: 'row' }, inline ? h('strong', { class: 'grow' }, chart.title) : null, buttons,
+      inline && h('button', { class: 'btn soft', onclick: () => openViewer({ kind: 'chart', name: chart.title, chart }) }, '확대')),
+    frame);
+}
+
 export function openViewer(file: ViewerFile, openExternal: (() => void) | null = null): void {
   let body: HTMLElement;
   if (file.kind === 'image') body = h('img', { class: 'viewer-img', src: file.dataUrl, alt: file.name });
@@ -139,13 +200,14 @@ export function openViewer(file: ViewerFile, openExternal: (() => void) | null =
   else if (file.kind === 'html') body = h('iframe', { class: 'viewer-frame', sandbox: 'allow-scripts', src: file.url });
   else if (file.kind === 'pdf') body = h('iframe', { class: 'viewer-frame', src: file.url }); // no sandbox: it would block the PDF viewer
   else if (file.kind === 'table') body = grid(parseCsv(file.text || '', file.ext === '.tsv' ? '\t' : ','));
+  else if (file.kind === 'chart' && file.chart) body = chartView(file.chart, false);
   else if (file.kind === 'sheets') body = sheetsView(file.sheets || []);
   else if (file.kind === 'text') body = h('pre', { class: 'viewer-text' }, file.text);
   else body = h('div', { class: 'viewer-none muted' }, icon('file', 34), '이 파일은 여기서 미리 볼 수 없어요');
   if (body.classList.contains('viewer-doc')) renderDiagrams(body);
   openModal(h('div', { class: 'modal viewer' },
     h('div', { class: 'viewer-head row' },
-      h('span', { class: 'grow ellipsis' }, file.name),
+      h('span', { class: 'grow ellipsis' }, file.chart?.title || file.name),
       openExternal ? h('button', { class: 'btn ghost', onclick: openExternal }, icon('external', 15), ' 기본 앱으로 열기') : null,
       h('button', { class: 'circle-btn', title: '전체 화면 종료', onclick: closeModal }, icon('close', 18))),
     h('div', { class: 'viewer-body' }, body)));

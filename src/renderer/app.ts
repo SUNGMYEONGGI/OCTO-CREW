@@ -1,10 +1,10 @@
 import type { FileEntry } from '../main/tools';
 import { ASSISTANT_RULES, CATEGORIES, TEMPLATES, type BotTemplate } from './templates';
 import { APP_SERVER, APP_TOOLS, mcpSlug } from '../shared/types';
-import type { ActiveRun, Approval, AuditEntry, Bot, Broadcast, Conv, Handoff, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
+import type { ActiveRun, Approval, AuditEntry, Bot, Broadcast, Conv, Handoff, LinkPreview, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
 import { openSettings, renderSettings, planUsage, refreshUsage, confirmLogout, SETTINGS_TABS } from './settings';
 import { openApps, renderApps, serverTile } from './apps';
-import { memorySection, openMemoryImport } from './memory';
+import { knowledgeSection, memorySection, openMemoryImport } from './memory';
 import {
   h, fill, $, act, icon, avatar, avatarSvg, userAvatar, editing, toast, dialog, openModal, closeModal, modalOpen,
   toggle, popover, relativeDay, shapeOf, shapeMask, SHAPE_COUNT, CREW_COLORS, modelName, modelOptions, setAvatarState,
@@ -13,9 +13,11 @@ import {
 import { createTemplateButton, importTemplate, pasteTemplate, shareBot, shareButtons, templateDetails } from './share';
 import { describe, isEvent, timeSchedule } from '../shared/schedule';
 import { openRoutine, resumeButton, routineWhen } from './routines';
+import { previewUrl } from '../shared/links';
+import { monthlyBudget } from '../shared/budget';
 import { applyPatch } from '../shared/state-patch';
 import { searchMessages } from '../shared/search';
-import { md, renderDiagrams, openViewer, voiceBubble, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
+import { md, renderDiagrams, chartView, openViewer, voiceBubble, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
 import { initOnboarding, renderOnboarding } from './onboarding';
 
 let S: Broadcast; // latest state snapshot from the main process
@@ -319,6 +321,7 @@ function toolItem(c: Conv, m: Message): HTMLElement | null {
   }
   if (m.effect === 'deny') return null;
   const { card } = m;
+  if (card?.type === 'chart' && m.outcome === 'ok') return chartView(card.chart);
   if (card?.type === 'question') return questionCard(c, { ...m, card });
   if (card?.type === 'skill') return skillCard(c, { ...m, card });
   if (card?.type === 'meeting') return meetingCard(c, { ...m, card });
@@ -392,6 +395,54 @@ function botBubble(c: Conv, m: Message): HTMLElement {
   return bubble;
 }
 
+// A renderer refresh may replace a bubble mid-request. Only a click starts a lookup.
+const linkRequests = new Map<string, Promise<LinkPreview | null | undefined>>();
+function linkCards(m: Message, bubble: HTMLElement) {
+  if (!S.settings.linkPreviews || m.voice) return null;
+  const candidates = m.role === 'user'
+    ? (m.content.match(/https:\/\/[^\s<>"'`]+/gi) || []).map(s => s.replace(/[.,!?;:)\]}]+$/, ''))
+    : [...bubble.querySelectorAll<HTMLAnchorElement>('a[href]')].map(a => a.href);
+  const urls = new Map<string, string>();
+  for (const raw of candidates) {
+    const url = previewUrl(raw);
+    if (url) urls.set(url.href, url.hostname);
+    if (urls.size === 3) break;
+  }
+  if (!urls.size) return null;
+  return h('div', { class: 'link-previews' }, [...urls].map(([href, host]) => {
+    const button = h('button', { class: 'link-preview btn soft', title: href }, host + ' 미리보기');
+    const show = async (request: Promise<LinkPreview | null | undefined>) => {
+      button.disabled = true;
+      button.textContent = host + ' 불러오는 중…';
+      const card = await request;
+      if (!S.settings.linkPreviews || !button.isConnected) return;
+      const current = linkRequests.get(href);
+      if (!card || !current) {
+        if (current === request) linkRequests.delete(href);
+        button.disabled = false;
+        button.textContent = host + ' · 미리보기 다시 시도';
+        return;
+      }
+      if (current !== request) return;
+      button.replaceWith(h('div', { class: 'link-preview row', title: href },
+        card.image && h('img', { src: card.image, alt: '' }),
+        h('div', { class: 'grow' },
+          h('div', { class: 'muted small ellipsis' }, host, card.site ? ' · ' + card.site : ''),
+          h('strong', {}, card.title),
+          card.description && h('div', { class: 'muted small' }, card.description))));
+    };
+    button.onclick = () => {
+      if (!linkRequests.has(href) && linkRequests.size >= 32) linkRequests.delete(linkRequests.keys().next().value!);
+      const request = linkRequests.get(href) ?? act('linkPreview', href);
+      linkRequests.set(href, request);
+      void show(request);
+    };
+    const cached = linkRequests.get(href);
+    if (cached) void show(cached);
+    return button;
+  }));
+}
+
 // Hover bar (quick reactions, more, reply in thread), reactions and the
 // "답장 N개" row around one bubble.
 const QUICK = ['👍', '❤️', '😂', '🎉', '👀', '✅'];
@@ -407,7 +458,7 @@ function withExtras(c: Conv, m: Message, bubble: HTMLElement, side: 'bot' | 'use
   const repliers = [...new Set(replies.filter((x) => x.role === 'assistant').map((x) => x.botId))].map((id) => botById(id)).filter((b): b is Bot => Boolean(b));
   const row = replies.length ? h('button', { class: 'replies', onclick: () => openThread(m.id) },
     repliers.slice(0, 3).map((b) => avatar(b, 18)), h('b', {}, `답장 ${replies.length}개`), h('span', { class: 'muted' }, relativeDay(replies[replies.length - 1].ts))) : null;
-  return h('div', { class: `msg-wrap ${side}${ui.flashId === m.id ? ' found' : ''}`, 'data-mid': m.id }, bubble, reactions, row, bar);
+  return h('div', { class: `msg-wrap ${side}${ui.flashId === m.id ? ' found' : ''}`, 'data-mid': m.id }, bubble, linkCards(m, bubble), reactions, row, bar);
 }
 
 function emojiPicker(anchor: Element, pick: (emoji: string) => void): void {
@@ -671,10 +722,10 @@ function threadView(c: Conv): HTMLElement | null {
     const reply = async () => {
       const text = ta.value.trim();
       if (!text || isRunning(c.id)) return text && toast('Bot이 답하는 중이에요. 끝나면 보내 주세요');
+      if (!await act('send', c.id, text, [], null, { threadOf: root.id })) return;
       ta.value = '';
       ta.style.height = 'auto';
       sendBtn.classList.add('idle');
-      await act('send', c.id, text, [], null, { threadOf: root.id });
     };
     const sendBtn: HTMLElement = h('button', { class: 'round action send idle', title: '보내기', onclick: () => reply() }, icon('send', 18));
     els = ui.threadEls = { rootId: root.id, ta, list: h('div', { class: 'thread-list' }) };
@@ -707,6 +758,11 @@ function renderChat() {
   ta.placeholder = c.kind === 'group' ? `${c.name}에게 메시지 보내기` : '답변을 입력하거나 다른 이야기를 하세요';
   ta.spellcheck = S.settings.spellcheck;
   renderThread();
+  const { percent, blocked } = monthlyBudget(S);
+  const notice = $('#chat .budget-notice');
+  const warning = percent >= 80 ? `이번 달 API 한도 ${percent}% 사용${blocked ? ' · 새 API 작업 중지' : ''}` : '';
+  if ((notice.firstChild?.textContent || '') !== warning) fill(notice, warning || null,
+    warning ? h('button', { class: 'btn soft', onclick: () => openSettings('usage') }, '한도 변경') : null);
   const progress = $('#chat .codex-progress');
   const counts = Object.entries(S.runtime.active?.[c.id]?.plans || {}).map(([id, { done, total }]) => {
     const name = c.kind === 'group' || id !== c.botIds[0] ? `${botById(id)?.name || 'Bot'} ` : '';
@@ -992,7 +1048,8 @@ async function vcFinish(v: VoiceChat, media: MediaRecorder) {
   if (!text?.trim() || isRunning(v.convId)) return vcListen();
   Object.assign(v, { state: 'thinking', after: S.convs.find((c) => c.id === v.convId)?.messages.length || 0, sawRunning: false });
   renderVoiceChat();
-  await act('send', v.convId, text, [], null, { voice: { dataUrl: await blobToDataUrl(blob), duration }, voiceChat: true });
+  const sent = await act('send', v.convId, text, [], null, { voice: { dataUrl: await blobToDataUrl(blob), duration }, voiceChat: true });
+  if (!sent && vc === v) stopVoiceChat();
 }
 
 // Called on every state update: once the reply is in, read it out.
@@ -1031,7 +1088,8 @@ async function submit() {
   const text = input().value.trim();
   if (!text && !ui.attachments.length && !ui.skillId) return;
   const skill = S.skills.find((s) => s.id === ui.skillId);
-  await act('send', convId, text || (skill ? `/${skill.name}` : '첨부 파일을 확인해 주세요'), ui.attachments, ui.skillId);
+  const sent = await act('send', convId, text || (skill ? `/${skill.name}` : '첨부 파일을 확인해 주세요'), ui.attachments, ui.skillId);
+  if (!sent || ui.convId !== convId) return;
   input().value = '';
   input().style.height = 'auto';
   ui.attachments = [];
@@ -1057,6 +1115,7 @@ function buildComposer() {
     h('div', { class: 'chat-top' }),
     h('div', { class: 'thread' }),
     h('div', { class: 'composer-wrap' },
+      h('div', { class: 'budget-notice small', role: 'status' }),
       h('div', { class: 'codex-progress small', role: 'status' }),
       h('div', { class: 'goal' }),
       h('div', { class: 'voice-chat' }),
@@ -1096,6 +1155,7 @@ function detailsTab(c: Conv, bot: Bot | null | undefined): Child[] {
   return [
     ...routinesSection(c),
     ...(bot ? memorySection(bot, S.bots) : []),
+    ...(bot ? knowledgeSection(bot) : []),
     bot ? h('div', { class: 'btns', style: 'justify-content:center;margin-top:20px' }, h('button', { class: 'btn', onclick: () => openConfigure(bot) }, icon('gear', 15), ' Bot 설정')) : null,
   ];
 }
@@ -1311,15 +1371,18 @@ function profileEditor(state: Look, nameField: HTMLElement | null = null) {
       return void fill(body, seg, h('div', { class: 'pixel-studio' }, preview, grid.el), nameField, colors, h('div', { style: 'text-align:center' }, reset));
     }
     const ready = S.chatgpt?.loggedIn && S.settings.chatgpt;
+    const api = S.chatgpt?.plan === 'API';
+    const paused = api && monthlyBudget(S).blocked;
     const face = busy ? h('div', { class: 'spin-wrap' }, h('span', { class: 'ring spin' }))
       : state.image ? avatar({ image: state.image }, 112) : h('div', { class: 'spin-wrap muted' }, icon('image', 30));
     fill(drop, source ? h('img', { src: source, alt: '' }) : icon('image', 22),
       h('span', { class: 'grow' }, source ? '이 이미지 속 인물·캐릭터를 아이콘으로 바꿔요. 눌러서 바꾸기' : '사진이나 캐릭터 이미지를 끌어다 놓거나 눌러서 고르세요'));
     fill(body, seg, h('div', { class: 'studio' }, face, nameField,
       ready ? [drop, file, note,
-        h('button', { class: 'btn soft', disabled: busy ? true : null, onclick: generate }, icon('sparkle', 15), busy ? ' 생성 중… (1분 정도)' : state.image ? ' 다시 생성' : ' 프로필 생성'),
-        h('div', { class: 'muted small' }, 'ChatGPT 구독으로 OCTO CREW 스타일 프로필 아이콘을 만들어요.')]
-        : [h('div', { class: 'muted small', style: 'text-align:center' }, 'AI 프로필은 ChatGPT 구독으로 만들어요.'),
+        h('button', { class: 'btn soft', disabled: busy || paused ? true : null, onclick: generate }, icon('sparkle', 15), busy ? ' 생성 중… (1분 정도)' : state.image ? ' 다시 생성' : ' 프로필 생성'),
+        h('div', { class: 'muted small' }, paused ? '월 API 한도에 도달했어요. 설정 › 사용량 및 청구에서 한도를 변경해 주세요.'
+          : api ? 'Codex API 키로 프로필 아이콘을 만들어요. 별도 요금이 발생할 수 있어요.' : 'ChatGPT 구독으로 OCTO CREW 스타일 프로필 아이콘을 만들어요.')]
+        : [h('div', { class: 'muted small', style: 'text-align:center' }, 'AI 프로필을 만들려면 ChatGPT를 연결해 주세요.'),
           h('button', { class: 'btn soft', onclick: () => { closeModal(); openSettings('general'); } }, icon('openai', 15), ' ChatGPT 연결')]));
   };
   draw();
@@ -1564,7 +1627,12 @@ window.desktop.onStream(({ convId, msgId, text }: StreamChunk) => {
     if (!pendingStream.size) return;
     for (const [id, msg] of pendingStream) {
       const el = document.querySelector(`[data-msg="${id}"]`);
-      if (el) el.innerHTML = md(msg.content);
+      if (el) {
+        el.innerHTML = md(msg.content);
+        el.parentElement?.querySelector(':scope > .link-previews')?.remove();
+        const links = linkCards(msg, el as HTMLElement);
+        if (links) el.after(links);
+      }
       else if (msg.threadOf) renderPanel();
       else renderThread();
     }
@@ -1604,6 +1672,10 @@ const streamIdle = new Map<string, ReturnType<typeof setTimeout>>();
 window.addEventListener('focus', () => S && render());
 function receive(state: Broadcast) {
   pendingStream.clear();
+  if (!state.settings.linkPreviews && linkRequests.size) {
+    linkRequests.clear();
+    document.querySelectorAll('.link-previews').forEach(el => el.remove());
+  }
   const first = !S;
   for (const convId of S?.runtime.running || []) {
     const botId = S.runtime.active?.[convId]?.botId;

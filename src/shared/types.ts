@@ -31,6 +31,13 @@ export interface Memory {
   ts: number;
 }
 
+export interface Knowledge {
+  id: string;
+  name: string;
+  bytes: number; // extracted UTF-8 text
+  text?: string; // never sent in a renderer snapshot
+}
+
 export interface Bot {
   id: string;
   name: string;
@@ -44,9 +51,17 @@ export interface Bot {
   skillIds: string[];
   serverIds: string[];
   memories: Memory[];
+  knowledge?: Knowledge[];
   fromTemplate?: boolean; // keep imported instructions out of the main Bot's team list
   drafts?: boolean; // false: outside-app writes skip the approval card
   fallbackModel?: string; // tried once when the model is out of quota, rate limited or gone
+}
+
+export interface LinkPreview {
+  title: string;
+  description?: string;
+  site?: string;
+  image?: string;
 }
 
 export interface Attachment {
@@ -79,7 +94,12 @@ export interface SkillCard {
   body: string;
   saved?: boolean;
 }
-export type Card = QuestionCard | MeetingCard | SkillCard;
+export interface Chart {
+  title: string;
+  points: { label: string; value: number }[];
+}
+
+export type Card = QuestionCard | MeetingCard | SkillCard | { type: 'chart'; chart: Chart };
 
 export interface ToolCall {
   id: string;
@@ -126,6 +146,8 @@ export interface Session {
   id: string | null;
   cursor: number;
   skillIds?: string[];
+  knowledgeIds?: string[];
+  claudeCostUsd?: number; // last cumulative estimate for this session
   engine?: 'claude' | 'codex';
   codexUsage?: Pick<Usage, 'inputTokens' | 'outputTokens'>; // last totals for this thread
 }
@@ -281,7 +303,9 @@ export interface Settings {
   theme: 'system' | 'light' | 'dark';
   accent: string;
   spellcheck: boolean;
+  linkPreviews: boolean;
   notifications: boolean;
+  monthlyLimitUsd: number;
   pauseRoutinesWhenIdle: boolean;
   routineIdleHours: number;
   timezone: string;
@@ -318,6 +342,7 @@ export interface State {
   rules: Rule[];
   audit: AuditEntry[];
   usage: Usage;
+  apiSpend: Record<string, number>; // local YYYY-MM, API estimates only
 }
 
 // ----- what the main process broadcasts -----

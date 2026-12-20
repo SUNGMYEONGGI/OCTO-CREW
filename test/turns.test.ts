@@ -8,6 +8,8 @@ import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { compileFunction } from 'node:vm';
 import { transformSync } from 'esbuild';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Actions } from '../src/main/main';
 import type { StateSync } from '../src/main/state-sync';
 import type { TurnOptions } from '../src/main/agent';
@@ -26,6 +28,8 @@ const load = compileFunction(transformSync(source, { loader: 'ts', format: 'cjs'
 function setup(t: TestContext, sdk: {
   claude?: (turn: TurnOptions) => void | Promise<void>;
   codex?: (turn: CodexTurn) => Promise<string | null>;
+  plan?: string;
+  generate?: typeof import('../src/main/imagegen').generate;
   summarize?: typeof import('../src/main/agent').summarize;
   copy?: (text: string) => void;
   powerMonitor?: EventEmitter;
@@ -43,11 +47,11 @@ function setup(t: TestContext, sdk: {
   const calls: TurnOptions[] = [];
   const mocks: Record<string, unknown> = {
     ...(sdk.register && { './triggers': { ...local('./triggers'), sync: sdk.register } }),
-    electron: { app, powerMonitor: sdk.powerMonitor, clipboard: { writeText: sdk.copy ?? assert.fail }, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail, ...sdk.dialog } },
+    electron: { app, nativeImage: { createFromPath: () => ({ resize: () => ({ toDataURL: () => 'fixture.png' }) }) }, powerMonitor: sdk.powerMonitor, clipboard: { writeText: sdk.copy ?? assert.fail }, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail, ...sdk.dialog } },
     'node:child_process': { execFileSync: () => '', execFile: assert.fail },
     './rename': { LEGACY_NAMES: [], moveWorkspaces() {}, recoverSessions() {} },
     './tools': { ...local('./tools'), openHttpTurn: async (ctx: ToolCtx) => ({ ctx, close() {} }) },
-    './imagegen': { ...local('./imagegen'), status: async () => ({ loggedIn: true }), models: () => [], runTurn: sdk.codex ?? assert.fail },
+    './imagegen': { ...local('./imagegen'), status: async () => ({ loggedIn: true, plan: sdk.plan }), models: () => [], runTurn: sdk.codex ?? assert.fail, generate: sdk.generate ?? assert.fail },
     './agent': {
       ...local('./agent'), summarize: sdk.summarize ?? assert.fail,
       runTurn: async (o: TurnOptions) => { calls.push(o); await sdk.claude?.(o); },
@@ -1051,4 +1055,357 @@ test('removing a Bot skill grant resets its Codex thread once and preserves usag
   assert.match(turns[0].prompt, /PRIVATE REPORT/);
   assert.doesNotMatch(turns[1].prompt, /PRIVATE REPORT/);
   assert.equal(state.usage.inputTokens, 25);
+});
+
+function withApi({ state, secretStorage }: ReturnType<typeof setup>, kind: 'anthropic' | 'custom' = 'anthropic') {
+  state.settings.providers.push({ id: 'api', kind, name: 'Test' });
+  state.settings.provider = 'api';
+  Object.assign(secretStorage.read(), { __provider_api: 'fixture' });
+}
+
+const costResult = (usd: number, session = 'paid') => ({
+  type: 'result', subtype: 'success', session_id: session, total_cost_usd: usd,
+  result: 'ok', usage: { input_tokens: 10, output_tokens: 2 }, permission_denials: [],
+} as unknown as SDKMessage);
+
+test('monthly API budget counts resumed cost once, keeps an error baseline, rolls over and persists', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: +new Date(2026, 11, 31, 23, 55) });
+  const costs = [8, 0, 10, 10.05, 10.1];
+  const ctx = setup(t, { claude: ({ onMessage }) => onMessage(costResult(costs.shift()!)) });
+  const { actions, chat, state, calls, quit, bot } = ctx;
+  withApi(ctx);
+  assert.equal(state.settings.monthlyLimitUsd, 0);
+  for (const invalid of [NaN, Infinity, -1, 0.001]) await assert.rejects(actions.updateSettings({ monthlyLimitUsd: invalid }), /한도/);
+  await actions.updateSettings({ monthlyLimitUsd: 10 });
+  for (const amount of [8, 8, 10]) {
+    actions.send(chat.id, 'start');
+    await setImmediate();
+    assert.equal(state.apiSpend['2026-12'], amount);
+  }
+  assert.equal(state.usage.costUsd, 10);
+  assert.equal(state.usage.bots![bot.id].default.costUsd, 10);
+  const before = structuredClone(chat);
+  assert.throws(() => actions.send(chat.id, 'blocked'), /한도/);
+  assert.deepEqual(chat, before);
+  assert.equal(calls.length, 3);
+  await actions.updateSettings({ monthlyLimitUsd: 10.05 });
+  actions.send(chat.id, 'resume');
+  await setImmediate();
+  assert.equal(state.apiSpend['2026-12'], 10.05);
+  assert.doesNotMatch(calls[3].prompt, /blocked/);
+  t.mock.timers.tick(10 * 60_000);
+  actions.send(chat.id, 'new year');
+  await setImmediate();
+  assert.equal(calls.length, 5);
+  assert.deepEqual(quit().apiSpend, { '2026-12': 10.05, '2027-01': 0.05 });
+});
+
+test('subscription turns remain usable at the cap and API estimates follow the provider used when the turn started', async t => {
+  const ctx = setup(t, { claude: ({ onMessage }) => {
+    ctx.state.settings.provider = 'claude';
+    onMessage(costResult(ctx.calls.length));
+  } });
+  const { actions, state, chat, calls } = ctx;
+  withApi(ctx, 'custom');
+  await actions.updateSettings({ monthlyLimitUsd: 1 });
+  actions.send(chat.id, 'api');
+  await setImmediate();
+  actions.send(chat.id, 'subscription');
+  await setImmediate();
+  assert.equal(calls.length, 2);
+  assert.equal(state.usage.inputTokens, 20);
+  assert.equal(state.usage.costUsd, 1);
+  assert.deepEqual(Object.values(state.apiSpend), [1]);
+  state.settings.provider = 'api';
+  assert.throws(() => actions.send(chat.id, 'blocked'), /한도/);
+  await actions.updateSettings({ monthlyLimitUsd: 0 });
+  actions.send(chat.id, 'allowed');
+  await setImmediate();
+  assert.deepEqual(Object.values(state.apiSpend), [2]);
+});
+
+test('reaching the API limit during summarization stops a new SDK run and preserves paused routines', async t => {
+  const ctx = setup(t, { summarize: async ({ onCost }) => { onCost?.(1); return 'summary'; } });
+  const { actions, chat, state, bot, calls, tickRoutines, fireEvent } = ctx;
+  withApi(ctx);
+  await actions.updateSettings({ monthlyLimitUsd: 1 });
+  chat.messages.push({ id: 'large', role: 'user', ts: 1, content: 'x'.repeat(41_000) });
+  for (let i = 0; i < 21; i++) chat.messages.push({ id: String(i), ts: i, role: 'assistant', botId: bot.id, content: 'reply' });
+  actions.send(chat.id, 'summary');
+  await setImmediate();
+  assert.equal(calls.length, 0);
+  assert.equal(state.usage.turns, 0);
+  assert.deepEqual(Object.values(state.apiSpend), [1]);
+  const r: Routine = { id: 'paid', convId: chat.id, botId: bot.id, prompt: 'check', schedule: { type: 'interval', minutes: 15 }, enabled: true, failures: 9, createdAt: 1, lastRun: 1 };
+  state.routines.push(r);
+  const before = structuredClone({ chat, r });
+  assert.throws(() => actions.runRoutineNow(r.id), /한도/);
+  tickRoutines();
+  fireEvent(r, 'ignored');
+  await setImmediate();
+  assert.deepEqual({ chat, r }, before);
+  assert.equal(calls.length, 0);
+});
+
+test('a subscribed Codex Bot cannot hand work to a capped API Bot or bypass the cap with retry', async t => {
+  const ctx = await codexSetup(t, async turn => {
+    const { ctx: tools } = turn.appTools as AppTools & { ctx: ToolCtx };
+    await assert.rejects(tools.messageBot('Analyst', 'blocked handoff'), /한도/);
+    return 'subscription';
+  });
+  const { state, bot, chat, actions, calls } = ctx;
+  withApi(ctx);
+  const other = actions.createBot('Analyst');
+  const target = state.convs.find(c => c.id === other)!;
+  await actions.updateSettings({ monthlyLimitUsd: 1 });
+  const date = new Date();
+  state.apiSpend = { [date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0')]: 1 };
+  actions.send(chat.id, 'ask');
+  await setImmediate();
+  assert.equal(chat.sessions[bot.id].id, 'subscription');
+  assert.equal(target.messages.length, 0);
+  assert.equal(calls.length, 0);
+  chat.messages.push({ id: 'failed', role: 'assistant', botId: bot.id, ts: 2, content: '', modelDown: true });
+  assert.throws(() => actions.retryWithModel(chat.id, 'failed', ''), /한도/);
+  assert.equal(bot.model, 'openai:test');
+  assert.equal(chat.messages.at(-1)?.id, 'failed');
+});
+
+test('API totals reset on new sessions and use no estimate for missing subscription providers', async t => {
+  const totals: [number, string][] = [[1, 'a'], [1, 'a'], [0.5, 'a'], [2, 'b'], [0, 'c'], [3, 'c'], [4, 'c']];
+  const ctx = setup(t, { claude: ({ onMessage }) => {
+    const [usd, id] = totals.shift()!;
+    onMessage({ type: 'system', subtype: 'init', session_id: id } as SDKMessage);
+    onMessage(costResult(usd, id));
+  } });
+  const { chat, calls, bot, actions, state } = ctx;
+  withApi(ctx);
+  chat.sessions[bot.id] = { id: 'legacy', cursor: 0 };
+  for (const amount of [1, 1, 1.5, 3.5, 3.5, 6.5]) {
+    actions.send(chat.id, 'test');
+    await setImmediate();
+    assert.equal(state.usage.costUsd, amount);
+  }
+  assert.equal(calls[0].sessionId, null);
+  state.settings.providers = [];
+  actions.send(chat.id, 'no provider means Claude subscription');
+  await setImmediate();
+  assert.equal(state.usage.costUsd, 6.5);
+});
+
+async function appClient(t: TestContext, turn: TurnOptions) {
+  const { instance } = turn.appServer(await import('@anthropic-ai/claude-agent-sdk'));
+  const client = new Client({ name: 'test', version: '1' });
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  await instance.connect(remote);
+  await client.connect(local);
+  t.after(() => client.close());
+  return client;
+}
+
+test('knowledge requires the picker, stays with its Bot and revokes old sessions even on same-name replacement', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-choice-'));
+  const selected = path.join(dir, 'Notes.md');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(selected, 'PRIVATE REFERENCE');
+  let canceled = true;
+  const { actions, state, chat, bot, calls, snapshot, quit } = setup(t, {
+    dialog: { showOpenDialog: async () => ({ canceled, filePaths: [selected] }) },
+    claude: turn => {
+      turn.onMessage({ type: 'system', subtype: 'init', session_id: 'with-doc' } as SDKMessage);
+      use(turn, 'read1', 'mcp__octocrew__read_knowledge');
+      result(turn, 'read1', 'PRIVATE REFERENCE');
+    },
+  });
+  await actions.addKnowledge(bot.id);
+  assert.equal(bot.knowledge?.length ?? 0, 0);
+  canceled = false;
+  await actions.addKnowledge(bot.id);
+  const doc = bot.knowledge![0];
+  const { text, ...meta } = doc;
+  assert.equal(text, 'PRIVATE REFERENCE');
+  assert.deepEqual(snapshot().bots[0].knowledge, [meta]);
+  assert.doesNotMatch(JSON.stringify(actions.botTemplate(bot.id)), /REFERENCE|Notes\.md|knowledge/);
+  actions.updateBot(bot.id, { knowledge: [] });
+  assert.equal(bot.knowledge![0], doc);
+  const next = actions.createBot('Other', { knowledge: [doc] });
+  assert.equal(state.bots[1].knowledge?.length ?? 0, 0);
+  fs.unlinkSync(selected);
+  actions.send(chat.id, 'look');
+  actions.send(next, 'look');
+  await setImmediate();
+  assert.match(calls[0].systemPrompt, /Notes\.md/);
+  assert.doesNotMatch(calls[0].systemPrompt, /PRIVATE REFERENCE/);
+  assert.doesNotMatch(calls[1].systemPrompt, /Notes\.md|PRIVATE REFERENCE/);
+  const own = await appClient(t, calls[0]);
+  const other = await appClient(t, calls[1]);
+  const lookup = (client: Client) => client.callTool({ name: 'read_knowledge', arguments: { name: 'Notes.md', query: 'reference' } });
+  assert.match(JSON.stringify((await lookup(own)).content), /PRIVATE REFERENCE/);
+  assert.equal((await lookup(other)).isError, true);
+  assert.doesNotMatch(JSON.stringify(snapshot()), /PRIVATE REFERENCE/);
+  actions.removeKnowledge(bot.id, doc.id);
+  fs.writeFileSync(selected, 'NEW REFERENCE');
+  await actions.addKnowledge(bot.id);
+  assert.equal((await lookup(own)).isError, true);
+  assert.throws(() => actions.removeKnowledge(bot.id, doc.id), /문서/);
+  actions.send(chat.id, 'again');
+  await setImmediate();
+  assert.equal(calls[2].sessionId, null);
+  assert.doesNotMatch(calls[2].prompt, /PRIVATE REFERENCE/);
+  const saved = quit();
+  assert.equal(saved.bots[0].knowledge?.[0].text, 'NEW REFERENCE');
+  assert.ok(!JSON.stringify(saved).includes(dir));
+});
+
+const chartTool = 'mcp__octocrew__show_visualization';
+const chartSpec = { title: 'Weekly totals', points: [{ label: '<img src=x>', value: -3 }, { label: 'B', value: 0 }] };
+
+test('visualization reads only bounded chart files in the current Bot workspace, including for the library', async t => {
+  const { actions, calls, chat, bot } = setup(t);
+  actions.send(chat.id, 'plot');
+  await setImmediate();
+  const turn = calls[0];
+  const client = await appClient(t, turn);
+  const show = (file: string) => client.callTool({ name: 'show_visualization', arguments: { path: file } });
+  const file = 'totals.viz.json';
+  const full = path.join(turn.cwd, file);
+  fs.writeFileSync(full, JSON.stringify(chartSpec));
+  assert.deepEqual(await actions.readFile(bot.id, file), { kind: 'chart', name: file, chart: chartSpec });
+  assert.match(turn.systemPrompt, /show_visualization/);
+  assert.match(JSON.stringify((await show(file)).content), /Weekly totals/);
+  await assert.rejects(actions.readFile('..', file));
+  const outside = path.resolve(turn.cwd, '..', file);
+  fs.writeFileSync(outside, JSON.stringify(chartSpec));
+  fs.symlinkSync(outside, path.join(turn.cwd, 'link.viz.json'));
+  for (const name of ['../' + file, 'link.viz.json', '.']) {
+    assert.equal((await show(name)).isError, true);
+    await assert.rejects(actions.readFile(bot.id, name));
+  }
+  fs.writeFileSync(path.join(turn.cwd, 'plain.json'), JSON.stringify(chartSpec));
+  assert.equal((await show('plain.json')).isError, true);
+  assert.equal((await actions.readFile(bot.id, 'plain.json')).kind, 'text');
+  for (const body of ['{}', 'bad', JSON.stringify({ ...chartSpec, script: 'bad' }),
+    JSON.stringify({ ...chartSpec, points: [] }), JSON.stringify({ ...chartSpec, points: Array(101).fill(chartSpec.points[0]) }),
+    JSON.stringify(chartSpec).replace('-3', '1e999'), JSON.stringify(chartSpec) + ' '.repeat(65536)]) {
+    fs.writeFileSync(full, body);
+    await assert.rejects(actions.readFile(bot.id, file));
+    assert.equal((await show(file)).isError, true);
+  }
+});
+
+test('visualization cards only survive successful, well-formed tool results without a late denial', async t => {
+  const { actions, chat } = setup(t, { claude: turn => {
+    for (const id of ['ok', 'failed', 'malformed', 'denied']) {
+      use(turn, id, chartTool);
+      result(turn, id, id === 'malformed' ? '<svg>bad</svg>' : JSON.stringify(chartSpec), id === 'failed');
+    }
+    turn.onMessage({ type: 'system', subtype: 'permission_denied', tool_use_id: 'denied', tool_name: chartTool } as SDKMessage);
+  } });
+  actions.send(chat.id, 'plot');
+  await setImmediate();
+  assert.deepEqual(chat.messages.filter(m => m.card).map(m => [m.toolCallId, m.card]), [['ok', { type: 'chart', chart: chartSpec }]]);
+});
+
+test('Codex chart cards use the same validated result', async t => {
+  const { actions, chat } = await codexSetup(t, async ({ on }) => {
+    on({ type: 'item.completed', item: { type: 'mcp_tool_call', id: 'chart', server: 'octocrew', tool: 'show_visualization',
+      status: 'completed', arguments: { path: 'file.viz.json' },
+      result: { content: [{ type: 'text', text: JSON.stringify(chartSpec) }], structured_content: null } } });
+    return 'chart-thread';
+  });
+  actions.send(chat.id, 'plot');
+  await setImmediate();
+  assert.deepEqual(chat.messages.at(-1)?.card, { type: 'chart', chart: chartSpec });
+});
+
+test('link previews are opt-in, bypass persistence and ignore a result after the setting is turned off', async t => {
+  const { actions, state } = setup(t);
+  assert.equal(state.settings.linkPreviews, false);
+  const { LinkPreviews } = await import('../src/main/links');
+  const get = t.mock.method(LinkPreviews.prototype, 'get', async () => ({ title: 'Fixture' }));
+  const url = 'https://example.org/';
+  assert.equal(await actions.linkPreview(url), null);
+  assert.equal(get.mock.callCount(), 0);
+  await actions.updateSettings({ linkPreviews: true });
+  assert.deepEqual(await actions.linkPreview(url), { title: 'Fixture' });
+  const late = actions.linkPreview(url);
+  await actions.updateSettings({ linkPreviews: false });
+  assert.equal(await late, null);
+  assert.doesNotMatch(JSON.stringify(state), /Fixture|example.org/);
+});
+
+test('the monthly limit blocks API-key Codex chat and icon generation but not subscription icons', async t => {
+  const generate = t.mock.fn(async () => 'fake-icon');
+  const codex = t.mock.fn(async () => 'thread');
+  for (const plan of ['API', 'plus']) {
+    const { state, chat, bot, actions } = setup(t, { plan, generate, codex });
+    state.settings.chatgpt = true;
+    bot.model = 'openai:test';
+    await actions.refreshChatgpt();
+    await actions.updateSettings({ monthlyLimitUsd: 10 });
+    const now = new Date();
+    state.apiSpend[now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0')] = 10;
+    if (plan === 'API') {
+      assert.throws(() => actions.send(chat.id, 'blocked'), /한도/);
+      await assert.rejects(actions.generateIcon({ note: 'blocked' }), /한도/);
+      assert.equal(generate.mock.callCount(), 0);
+      assert.equal(codex.mock.callCount(), 0);
+      await actions.updateSettings({ monthlyLimitUsd: 11 });
+    }
+    assert.equal(await actions.generateIcon({ note: 'allowed' }), 'fixture.png');
+  }
+  assert.equal(generate.mock.callCount(), 2);
+});
+
+test('quitting a resumed turn saves its document grants before Claude or Codex finishes', async t => {
+  for (const engine of ['claude', 'codex'] as const) {
+    let release!: () => void;
+    const wait = () => new Promise<void>(resolve => { release = resolve; });
+    const { state, chat, bot, actions, quit } = setup(t, {
+      claude: wait, codex: async () => { await wait(); return 'resumed'; },
+    });
+    if (engine === 'codex') {
+      state.settings.chatgpt = true;
+      bot.model = 'openai:test';
+      await actions.refreshChatgpt();
+    }
+    chat.sessions[bot.id] = { id: 'resumed', cursor: 0, knowledgeIds: [], engine };
+    bot.knowledge = [{ id: 'old', name: 'Private.md', text: 'before removal', bytes: 14 }];
+    actions.send(chat.id, 'look');
+    await setImmediate();
+    const saved = quit();
+    release();
+    await setImmediate();
+    assert.deepEqual(saved.convs[0].sessions[bot.id].knowledgeIds, ['old'], engine);
+  }
+});
+
+test('a final API estimate after Stop counts once without restoring messages or successful cards', async t => {
+  const ctx = setup(t, { claude: turn => {
+    if (ctx.calls.length === 1) {
+      use(turn, 'late', 'mcp__octocrew__ask_user');
+      ctx.actions.stop(ctx.chat.id);
+      result(turn, 'late', 'ignored');
+      turn.onMessage({ ...costResult(99), isReplay: true } as SDKMessage);
+      turn.onMessage(costResult(10));
+    } else turn.onMessage(costResult(11));
+  } });
+  withApi(ctx);
+  const { actions, state, chat, bot } = ctx;
+  chat.sessions[bot.id] = { id: 'paid', cursor: 0, claudeCostUsd: 8 };
+  const now = new Date();
+  const key = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+  state.apiSpend[key] = 8;
+  await actions.updateSettings({ monthlyLimitUsd: 10 });
+  actions.send(chat.id, 'start');
+  await setImmediate();
+  assert.equal(state.apiSpend[key], 10);
+  assert.equal(state.audit[0].outcome, 'interrupted');
+  assert.ok(!chat.messages.some(m => m.card || m.content.includes('ignored')));
+  assert.throws(() => actions.send(chat.id, 'blocked'), /한도/);
+  await actions.updateSettings({ monthlyLimitUsd: 15 });
+  actions.send(chat.id, 'resume');
+  await setImmediate();
+  assert.equal(state.apiSpend[key], 11);
+  assert.equal(state.usage.costUsd, 3);
 });

@@ -1,13 +1,8 @@
 import { MEMORY_LIMITS, type Bot, type Memory } from '../shared/types';
+import { codePointCount } from '../shared/memory';
 import { id } from './store';
 
 const { count, chars, batch } = MEMORY_LIMITS;
-
-function codePointCount(text: string): number {
-  let n = 0;
-  for (const _ of text) n++;
-  return n;
-}
 
 function writeMemory(bot: Bot, raw: string, current?: Memory): Memory | { error: string } {
   const text = typeof raw === 'string' ? raw.trim() : '';

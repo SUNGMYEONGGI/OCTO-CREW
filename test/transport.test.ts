@@ -44,3 +44,23 @@ test('Codex shares a listener but only runs approved calls for an active bearer 
   await invoke(second);
   assert.deepEqual(calls, ['second']);
 });
+
+test('Codex can only read the active Bot’s granted documents', async t => {
+  const { defaultState } = await import('../src/main/store');
+  const state = defaultState();
+  const bot = state.bots[0];
+  bot.knowledge = [{ id: 'one', name: 'file.md', bytes: 5, text: 'hello' }];
+  const ctx = { state, bot, knowledgeIds: ['one'] } as ToolCtx;
+  const turn = await openHttpTurn({ ...ctx, review: async () => null });
+  t.after(turn.close);
+  const client = new Client({ name: 'knowledge', version: '1' });
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(turn.url), { requestInit: { headers: { Connection: 'close', Authorization: 'Bearer ' + turn.token } } }));
+  const read = () => client.callTool({ name: 'read_knowledge', arguments: { name: 'file.md' } });
+  assert.match(JSON.stringify((await read()).content), /hello/);
+  bot.knowledge[0].id = 'new';
+  assert.equal((await read()).isError, true);
+  state.bots = [];
+  bot.knowledge[0].id = 'one';
+  assert.equal((await read()).isError, true);
+});

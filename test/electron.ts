@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { memoryActions } from '../src/main/memory';
 import { StateSync } from '../src/main/state-sync';
 import * as store from '../src/main/store';
 import type { Message } from '../src/shared/types';
@@ -50,9 +51,19 @@ async function smoke() {
     return true;
   });
   let scheduleSaved = false;
+  const previewCalls: string[] = [];
+  let finishPreview: (value: { title: string } | null) => void = () => assert.fail('Expected a delayed preview');
   ipcMain.handle('act', (_event, name, id, patch, status, routineId) => {
+    if (name === 'linkPreview') {
+      previewCalls.push(id);
+      if (id.endsWith('/slow')) return new Promise<{ title: string } | null>(resolve => { finishPreview = resolve; });
+      return { title: '<b>발표 자료</b>', description: '실험 설계', site: 'Demo',
+        image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' };
+    }
     if (name === 'updateSettings') {
-      assert.deepEqual(id, 'routineIdleHours' in id ? { routineIdleHours: 2 } : { pauseRoutinesWhenIdle: true });
+      if ('linkPreviews' in id) assert.equal(typeof id.linkPreviews, 'boolean');
+      else if ('monthlyLimitUsd' in id) assert.ok(id.monthlyLimitUsd === 10 || id.monthlyLimitUsd === 20);
+      else assert.deepEqual(id, 'routineIdleHours' in id ? { routineIdleHours: 2 } : { pauseRoutinesWhenIdle: true });
       Object.assign(state.settings, id);
       return sync.change();
     }
@@ -93,6 +104,24 @@ async function smoke() {
       assert.deepEqual(id.skills, example.skills);
       made++;
       return state.convs[0].id;
+    }
+    if (name === 'addMemories') {
+      assert.equal(id, state.bots[0].id);
+      assert.deepEqual(patch, ['항목 201']);
+      const saved = memoryActions(() => state.bots[0]).addMemories(id, patch);
+      sync.change();
+      return saved;
+    }
+    if (name === 'addKnowledge' || name === 'removeKnowledge') {
+      assert.equal(id, state.bots[0].id);
+      if (name === 'addKnowledge') state.bots[0].knowledge = [{ id: 'doc', name: '논문.md', bytes: 1536 }];
+      else { assert.equal(patch, 'doc'); state.bots[0].knowledge = []; }
+      return sync.change();
+    }
+    if (name === 'listFiles') return [{ path: 'weekly.viz.json', mtime: 1, size: 500 }];
+    if (name === 'readFile') {
+      assert.equal(patch, 'weekly.viz.json');
+      return { kind: 'chart', chart, name: patch };
     }
     if (name === 'hostInfo') return null;
     if (name === 'getUsage') return { available: false, chatgpt: null };
@@ -144,8 +173,81 @@ async function smoke() {
     })()`);
     assert.ok(clicked, `Expected button ${label} in ${selector}`);
   }
+  await clickButton('.section-title button', '문서 추가');
+  await expectPage("document.querySelector('.knowledge-list')?.innerText.includes('논문.md') && document.querySelector('.knowledge-list').innerText.includes('1.5 KB')", 'Expected knowledge metadata');
+  await clickButton('.knowledge-list button', '×');
+  await expectPage("!document.querySelector('.knowledge-list')", 'Expected knowledge removal');
+  const receiver = store.newBot('Receiver', 1);
+  receiver.memories.push({ id: 'saved', text: '저장됨', ts: 0 });
+  state.bots.push(receiver);
+  sync.change();
+  await expectPage("window.app.getState().bots.length === 2", 'Expected memory recipient');
+  const paste = async (text: string) => page.executeJavaScript(`(() => {
+    const el = document.querySelector('.dialog textarea');
+    el.value = ${JSON.stringify(text)};
+    el.dispatchEvent(new Event('input'));
+  })()`);
+  const memoryBoxes = '.memory-preview input[type=checkbox]';
+  await clickButton('#panel .list button', '다른 AI에서 가져오기');
+  await paste('- 저장됨\n• 취소할 내용\n- 취소할 내용');
+  assert.equal(await page.executeJavaScript(`document.querySelectorAll('${memoryBoxes}').length`), 3);
+  await page.executeJavaScript(`document.querySelector('${memoryBoxes}').click()`);
+  await page.executeJavaScript("document.querySelector('.dialog select').selectedIndex = 1; document.querySelector('.dialog select').dispatchEvent(new Event('change'))");
+  assert.ok(await page.executeJavaScript(`document.querySelector('${memoryBoxes}').disabled && !document.querySelector('${memoryBoxes}:checked')`));
+  await clickButton('.dialog-foot button', '취소');
+  assert.equal(state.bots[0].memories.length, 0);
+  assert.equal(receiver.memories.length, 1);
+  await clickButton('#panel .list button', '다른 AI에서 가져오기');
+  await paste('1. 박사과정 준비 중\n2. 요약은 한국어로\n- 요약은 한국어로\n• 매주 수요일 연구회의');
+  await clickButton('.memory-import button', '전체 선택');
+  await page.executeJavaScript(`document.querySelector('${memoryBoxes}').click()`);
+  assert.equal(await page.executeJavaScript(`document.querySelectorAll('${memoryBoxes}:checked').length`), 2);
+  await paste(Array.from({length: 202}, (_, i) => '- 항목 ' + i).join('\n'));
+  await clickButton('.memory-import button', '앞 200개 선택');
+  assert.equal(await page.executeJavaScript(`document.querySelectorAll('${memoryBoxes}:checked').length`), 200);
+  await clickButton('.memory-import button', '선택 해제');
+  await page.executeJavaScript(`(() => {
+    const rows = [...document.querySelectorAll('${memoryBoxes}')];
+    rows[0].click(); rows[0].click(); rows[201].click();
+  })()`);
+  await clickButton('.dialog-foot button', '1개 가져오기');
+  await expectPage("!document.querySelector('.memory-import') && document.querySelector('.memory-text')?.value === '항목 201'", 'Expected only the chosen memory');
+  assert.deepEqual(state.bots[0].memories.map(m => m.text), ['항목 201']);
+  assert.equal(state.bots.pop(), receiver);
+  sync.change();
   await page.executeJavaScript("document.querySelector('.user-chip').click()");
   await clickButton('.popover button', '설정');
+  await clickButton('.settings nav button', '사용량 및 청구');
+  assert.ok(await page.executeJavaScript("!!document.querySelector('[name=monthlyLimitUsd]')"), 'Expected an opt-in monthly API limit');
+  await page.executeJavaScript("document.querySelector('[name=monthlyLimitUsd]').value = '10'");
+  await clickButton('.settings .api-budget button', '저장');
+  await expectPage("window.app.getState().settings.monthlyLimitUsd === 10", 'Expected saved limit');
+  await page.executeJavaScript("document.querySelector('.settings .close').click()");
+  const now = new Date();
+  const month = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+  state.apiSpend[month] = 8;
+  sync.change();
+  await expectPage("document.querySelector('.budget-notice')?.innerText.includes('80%')", 'Expected 80% warning');
+  state.apiSpend[month] = 10;
+  state.settings.chatgpt = true;
+  for (const plan of ['API', 'plus']) {
+    view.chatgpt = { loggedIn: true, plan };
+    sync.change();
+    await expectPage(`window.app.getState().chatgpt?.plan === '${plan}' && document.querySelector('.budget-notice')?.innerText.includes('중지')`, 'Expected stop at 100%');
+    await page.executeJavaScript("document.querySelector('#panel [title=\"아바타 바꾸기\"]').click()");
+    await clickButton('.dialog .seg button', 'AI 프로필');
+    const paused = await page.executeJavaScript("[document.querySelector('.studio button.btn')?.disabled, document.querySelector('.studio').innerText.includes('월 API 한도')]");
+    assert.deepEqual(paused, [plan === 'API', plan === 'API']);
+    await clickButton('.dialog-foot button', '취소');
+  }
+  state.settings.chatgpt = false;
+  view.chatgpt = null;
+  sync.change();
+  await clickButton('.budget-notice button', '한도 변경');
+  await expectPage("document.querySelector('[name=monthlyLimitUsd]')?.value === '10'", 'Limit card should open usage');
+  await page.executeJavaScript("document.querySelector('[name=monthlyLimitUsd]').value = '20'");
+  await clickButton('.settings .api-budget button', '저장');
+  await expectPage("window.app.getState().settings.monthlyLimitUsd === 20 && !document.querySelector('.budget-notice').innerText", 'Expected immediate resume on a raise');
   await clickButton('.settings nav button', '스킬');
   await clickButton('.settings .srow button', '전문 보기');
   assert.equal(await page.executeJavaScript("document.querySelector('.skill-body').textContent"), initial.skills[0].body);
@@ -372,6 +474,98 @@ async function smoke() {
     const bubble = document.querySelector('#chat [data-msg="reply"]');
     return !!bubble?.querySelector('.katex math') && bubble.querySelector('.diagram svg')?.textContent.includes('Finish');
   })()`, 'Expected a typeset equation and a Mermaid SVG');
+  const unsafeLabel = '<img src=x onerror=alert(1)>';
+  const chart = { title: '주별 처리량', points: [
+    { label: '1주', value: 16 }, { label: '2주', value: -4 }, { label: '3주', value: 0 }, { label: unsafeLabel, value: 21 },
+  ] };
+  const plot: Message = { id: 'chart', botId, role: 'tool', name: 'mcp__octocrew__show_visualization', content: '', outcome: 'ok', ts: Date.now(), card: { type: 'chart', chart } };
+  chat.messages.push(plot);
+  sync.change();
+  await expectPage("!!document.querySelector('#chat .chart-view iframe')", 'Expected an inline chart');
+  assert.ok(await page.executeJavaScript(`(() => {
+    const frame = document.querySelector('#chat .chart-view iframe');
+    return frame.getAttribute('sandbox') === '' && frame.srcdoc.includes("default-src 'none'") &&
+      frame.title.includes('주별 처리량') && !frame.srcdoc.includes('<img');
+  })()`));
+  // A sandbox without allow-scripts rejects even an injected test script. Inspect the generated markup in an inert template.
+  const frameHas = async (selector: string, root = '#chat') => {
+    const text = await page.executeJavaScript(`(() => {
+      const inert = document.createElement('template');
+      inert.innerHTML = document.querySelector('${root} .chart-view iframe').srcdoc;
+      if (inert.content.querySelector('script, img, a, form')) return null;
+      return inert.content.querySelector(${JSON.stringify(selector)})?.textContent;
+    })()`);
+    assert.equal(typeof text, 'string', 'Missing chart frame content ' + selector);
+    return text;
+  };
+  await frameHas('.bar');
+  for (let i = 0; i < 80 && !page.mainFrame.frames.some(f => f.url === 'about:srcdoc'); i++) await delay(25);
+  const frame = page.mainFrame.frames.find(f => f.url === 'about:srcdoc');
+  assert.ok(frame);
+  await assert.rejects(frame.executeJavaScript('1'), /Script not run/);
+  assert.match(errors.shift() || '', /Blocked script execution in 'about:srcdoc'.*sandboxed/);
+  await clickButton('#chat .chart-view button', '선');
+  await frameHas('polyline');
+  await clickButton('#chat .chart-view button', '표');
+  assert.equal(await frameHas('table tbody tr:nth-child(4) th'), unsafeLabel);
+  await clickButton('#chat .chart-view button', '확대');
+  await expectPage("document.querySelector('.viewer .chart-view iframe')?.srcdoc.includes('<table')", 'Expected expanded table');
+  await clickButton('.viewer .chart-view button', '막대');
+  await frameHas('.bar', '.viewer');
+  await page.executeJavaScript("document.querySelector('.viewer-head .circle-btn').click()");
+  plot.outcome = 'refused';
+  plot.effect = 'deny';
+  delete plot.card;
+  sync.edit(chat, plot);
+  await expectPage("!document.querySelector('.chart-view')", 'Expected chart removal after denial');
+  await clickButton('#panel .tab', '라이브러리');
+  await expectPage("!!document.querySelector('#panel button.file')", 'Expected chart file in the library');
+  await clickButton('#panel button.file', 'weekly.viz.json');
+  await expectPage("!!document.querySelector('.viewer .chart-view iframe')", 'Expected chart viewer from the library');
+  await frameHas('.bar', '.viewer');
+  await page.executeJavaScript("document.querySelector('.viewer-head .circle-btn').click()");
+  const selectPreviews = async (enabled: boolean) => {
+    await page.executeJavaScript("document.querySelector('.user-chip').click()");
+    await clickButton('.popover button', '설정');
+    assert.ok(await page.executeJavaScript("!!document.querySelector('.settings [name=linkPreviews]')"), 'Expected preview preference');
+    await page.executeJavaScript("document.querySelector('.settings [name=linkPreviews]').click()");
+    await expectPage(`window.app.getState().settings.linkPreviews === ${enabled}`, 'Expected changed preview preference');
+    await page.executeJavaScript("document.querySelector('.settings .close').click()");
+  };
+  chat.messages.push(
+    { id: 'link', role: 'assistant', botId, ts: Date.now(), content: '[연구 결과](https://example.org/paper) [또 보기](https://example.org/paper) [내부](https://localhost/)' },
+    { id: 'my-link', role: 'user', ts: Date.now(), content: 'https://example.org/slow.' },
+  );
+  sync.change();
+  await expectPage("!!document.querySelector('[data-mid=link] a')", 'Expected citation');
+  assert.equal(await page.executeJavaScript("document.querySelectorAll('.link-preview').length"), 0);
+  await selectPreviews(true);
+  await expectPage("document.querySelectorAll('button.link-preview').length === 2", 'Expected distinct HTTPS previews');
+  assert.deepEqual(previewCalls, []);
+  await page.executeJavaScript("document.querySelector('[data-mid=link] button.link-preview').click()");
+  await expectPage(`(() => {
+    const c = document.querySelector('[data-mid=link] .link-preview');
+    return c?.innerText.includes('<b>발표 자료</b>') && !c.querySelector('b') &&
+      c.innerText.includes('실험 설계') && c.innerText.includes('example.org') && c.querySelector('img')?.src.startsWith('data:image/png');
+  })()`, 'Expected plain text metadata and a local thumbnail');
+  await page.executeJavaScript("document.querySelector('[data-mid=my-link] button.link-preview').click()");
+  await expectPage("document.querySelector('[data-mid=my-link] button.link-preview')?.disabled", 'Expected loading state');
+  const mine = chat.messages.at(-1)!;
+  mine.reactions = ['👍'];
+  sync.edit(chat, mine);
+  await expectPage("!!document.querySelector('[data-mid=my-link] .reaction')", 'Expected a refresh during a lookup');
+  finishPreview(null);
+  await expectPage("document.querySelector('[data-mid=my-link] button.link-preview:not(:disabled)')?.innerText.includes('다시 시도')", 'Expected retry on the new bubble');
+  await page.executeJavaScript("document.querySelector('[data-mid=my-link] button.link-preview').click()");
+  await expectPage("document.querySelector('[data-mid=my-link] button.link-preview')?.disabled", 'Expected retry lookup');
+  await selectPreviews(false);
+  assert.deepEqual(previewCalls, ['https://example.org/paper', 'https://example.org/slow', 'https://example.org/slow']);
+  finishPreview({ title: 'STALE RESULT' });
+  await selectPreviews(true);
+  await expectPage("document.querySelectorAll('button.link-preview:not(:disabled)').length === 2", 'Expected reset on disabling previews');
+  assert.equal(await page.executeJavaScript("document.body.innerText.includes('STALE RESULT')"), false);
+  assert.equal(previewCalls.length, 3);
+  await selectPreviews(false);
   const draft: Message = { id: 'draft', role: 'tool', botId: chat.botIds[0], name: 'mcp__Mail__send', sent: true, ts: Date.now(), content: '', outcome: 'unknown' };
   chat.messages.push(draft, { ...draft, id: 'sent', outcome: 'ok' });
   state.audit.push({ id: 'audit', ts: draft.ts, botId: chat.botIds[0], convId: chat.id, tool: 'Read',

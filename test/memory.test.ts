@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { previewMemories } from '../src/shared/memory';
 import { memoryActions, memoryPrompt } from '../src/main/memory';
 import { defaultState, load } from '../src/main/store';
 import { buildServer, type ToolCtx } from '../src/main/tools';
@@ -134,4 +135,22 @@ test('recent edits and later arrivals take precedence without truncating stored 
   assert.ok(prompt.endsWith('🐙…\n- [d] 네 번째\n- [c] 세 번째'));
   assert.ok([...prompt].length <= 12000);
   assert.deepEqual(bot.memories, before);
+});
+
+test('preview handles numbered lists and code points and counts available slots for the selected Bot', () => {
+  const bot = defaultState().bots[0];
+  bot.memories.push({ id: 'a', text: ' 첫 항목 ', ts: 1 });
+  const emoji = '🐙'.repeat(2000);
+  const text = ['- 첫 항목', '', '2. 둘째  ', '3) 둘째', '• ' + emoji, '* ' + emoji + '가', ' - '].join('\r\n');
+  const { entries, limit } = previewMemories(text, bot);
+  assert.deepEqual(entries.map(e => e.text), ['첫 항목', '둘째', '둘째', emoji, emoji + '가']);
+  assert.deepEqual(entries.map(e => !!e.reason), [true, false, true, false, true]);
+  assert.equal(limit, 200);
+  const next = defaultState().bots[0];
+  for (let i = 0; i < 499; i++) next.memories.push({ id: String(i), text: String(i), ts: 0 });
+  assert.equal(previewMemories(text, next).limit, 1);
+  assert.equal(previewMemories(text, next).entries[0].reason, '');
+  memoryActions(() => next).addMemories(next.id, ['둘째']);
+  assert.equal(previewMemories(text, next).limit, 0);
+  assert.equal(previewMemories(text, bot).entries[1].reason, '');
 });

@@ -3,6 +3,7 @@ import type { Actions } from '../main/main';
 import { APP_TOOLS, UNATTENDED } from '../shared/types';
 import type { Broadcast, Effect, Provider, Settings, Skill, Usage } from '../shared/types';
 import { h, fill, $, act, icon, editing, openModal, closeModal, userAvatar, toggle, avatar, popover, toast, modelName, modelOptions, outcomeLabel, dialog, skillDetail, type Child } from './ui';
+import { monthlyBudget } from '../shared/budget';
 import { isEvent } from '../shared/schedule';
 import { openRoutine, resumeButton, routineWhen } from './routines';
 import { LOGOS } from './logos';
@@ -251,7 +252,7 @@ function taskModels() {
       row('기본 모델', picker(chatLogo, chatLabel,
         (a) => modelMenu(a, chatGroups, [], S.settings.model, (v) => set({ model: v })),
         (a) => popover(a, [{ icon: 'update', label: '제공자 기본값으로 재설정', onclick: () => set({ model: '' }) }])),
-      S.settings.chatgpt ? 'Bot이 대화에 쓰는 모델이에요. ChatGPT 모델은 ChatGPT 구독(Codex)으로 실행돼요. Bot 설정에서 Bot마다 바꿀 수 있어요.' : 'Bot이 대화에 쓰는 모델이에요. Bot 설정에서 Bot마다 바꿀 수 있어요.')),
+      S.settings.chatgpt ? 'Bot이 대화에 쓰는 모델이에요. ChatGPT 모델은 Codex로 실행돼요. Bot 설정에서 Bot마다 바꿀 수 있어요.' : 'Bot이 대화에 쓰는 모델이에요. Bot 설정에서 Bot마다 바꿀 수 있어요.')),
     h('div', { class: 'group' },
       row('이미지 생성 모델', picker(S.settings.imageModel === 'chatgpt' || S.chatgpt?.loggedIn ? small(CHATGPT) : null, imageLabel,
         (a) => modelMenu(a, imageGroups, [{ value: 'auto', label: '자동' }], S.settings.imageModel, (v) => set({ imageModel: v }))),
@@ -303,6 +304,9 @@ export function confirmLogout(): void {
 
 const VIEWS: Record<Tab, () => Child[]> = {
   general() {
+    const previews = toggle(S.settings.linkPreviews, v => set({ linkPreviews: v }));
+    previews.name = 'linkPreviews';
+    previews.setAttribute('aria-label', '링크 미리보기');
     const when = h('input', { class: 'field', placeholder: '예: 내 대신 이메일에 답장해 줘' });
     let effect: Effect = 'allow';
     const label: Record<Effect, string> = { allow: '자동으로 허용', ask: '먼저 묻기', deny: '차단' };
@@ -331,6 +335,7 @@ const VIEWS: Record<Tab, () => Child[]> = {
       h('h3', {}, '시스템'),
       h('div', { class: 'group' },
         row('하드웨어 가속 사용', toggle(S.settings.hardwareAcceleration, (v) => { set({ hardwareAcceleration: v }); toast('앱을 다시 시작하면 적용돼요'); })),
+        row('링크 미리보기', previews, '대화에서 미리보기를 누르면 해당 HTTPS 사이트에 주소를 요청합니다. 끄면 임시 미리보기를 지웁니다. 본문에 직접 삽입된 이미지는 별도로 불러옵니다.'),
         row('알림', toggle(S.settings.notifications, (v) => set({ notifications: v })), '앱이 뒤에 있을 때 Bot의 답장을 알림으로 받아요.'),
         row('마이크', micSelect(), '음성 메모와 음성 채팅에 쓸 마이크예요.'),
         row('새 버전 알림', toggle(S.settings.updateCheck, (v) => set({ updateCheck: v })), '앱을 열 때와 하루에 한 번 GitHub에서 새 버전이 나왔는지 확인해요. 자동으로 설치하지는 않아요.'),
@@ -378,6 +383,11 @@ const VIEWS: Record<Tab, () => Child[]> = {
   usage() {
     if (!usage) refreshUsage();
     const u = S.usage;
+    const { spent, limit, percent } = monthlyBudget(S);
+    const input = h('input', { class: 'field', id: 'api-limit', name: 'monthlyLimitUsd', type: 'number', min: 0, step: 0.01, 'aria-label': '월 API 한도 (USD)', value: limit || '', placeholder: '한도 없음' });
+    const save = () => {
+      if (input.reportValidity()) void set({ monthlyLimitUsd: input.value ? input.valueAsNumber : 0 });
+    };
     const meter = (title: string, pct: number | null | undefined, resetsAt: string | number | null | undefined) => {
       const left = resetsAt ? Math.max(0, new Date(resetsAt).getTime() - Date.now()) : 0;
       const when = !resetsAt ? '' : left > 86400000 ? `${Math.ceil(left / 86400000)}일 후 재설정` : `${Math.max(1, Math.round(left / 3600000))}시간 후 재설정`;
@@ -399,6 +409,11 @@ const VIEWS: Record<Tab, () => Child[]> = {
         usage ? 'Claude 구독으로 로그인되어 있지 않아요' : '불러오는 중…'),
       S.settings.chatgpt ? card(icon('openai', 18), 'Codex', usage?.chatgpt?.plan || S.chatgpt?.plan, 'https://chatgpt.com/codex/settings/usage', gpt,
         usage ? 'ChatGPT 사용량을 불러오지 못했어요' : '불러오는 중…') : null,
+      h('div', { class: 'group ucard api-budget' },
+        h('div', { class: 'uhead' }, h('span', { class: 'grow' }, '이번 달 API 추정액'), `$${spent.toFixed(2)}${limit ? ' / $' + limit.toFixed(2) + ' (' + percent + '%)' : ''}`),
+        h('div', { class: 'row' }, h('label', { class: 'grow', for: 'api-limit' }, '월 한도 (USD)'), input, h('button', { class: 'btn soft', onclick: save }, '저장')),
+        h('div', { class: 'muted small' }, '한도를 비우거나 0으로 저장하면 제한을 해제합니다. 80%에서 알리고 100%부터 새 API 작업을 중지합니다. 실행 중인 작업은 한도를 넘을 수 있습니다.'),
+        h('div', { class: 'muted small' }, '이 Mac에서 Claude SDK가 보고한 API 비용만 합산합니다. 구독과 Codex는 토큰만 집계합니다. 한도에 도달하면 Codex API 키를 쓰는 대화와 프로필 생성도 중지합니다.')),
       perBot(u, tokens),
       h('div', { class: 'group-note row' }, h('span', { class: 'grow' }, `이 앱 · Bot 턴 ${u.turns.toLocaleString()} · 토큰 입력 ${tokens(u.inputTokens)} / 출력 ${tokens(u.outputTokens)}`),
         h('button', { class: 'btn ghost', onclick: () => { usage = null; draw(true); } }, icon('update', 14), ' 새로고침')),
