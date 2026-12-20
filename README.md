@@ -163,8 +163,10 @@ The app picks up your Claude Code login on first launch. If it does not, open �
   - **GitHub**: a pull request opened or updated in `owner/name`, polled every 5 minutes through `gh`. The first poll is a baseline.
 
   Events that arrive while the chat is busy, or within 60 seconds of the last run, queue (up to 5) instead of being dropped.
-- **Cards instead of guesses**: `ask_user` shows a choice card and the Bot waits. A draft to an outside app arrives as an editable approval card, and what you edit is what is sent.
-- **Voice, on the device**: voice memos and turn-based voice chat use macOS Speech through a small Swift helper compiled on first use. Nothing leaves the machine for transcription. Voice chat replies are spoken with the system voice. Pick the microphone in 설정 › 일반; an unplugged one falls back to the system default.
+- **Unsent messages.** Each chat keeps its text, attachments and selected skill while you switch chats. Each thread keeps its own reply. 작성 중 appears in the sidebar without revealing the draft. Reloading or closing the window clears these drafts. While a Bot is busy, Enter keeps your text and the stop button cancels the run.
+- **Approval cards.** `ask_user` shows a choice card and the Bot waits. You can edit an external app draft before sending it. Changing Bot 설정 › 초안 affects future requests. Confirming 항상 허용 also grants this Bot access to the same tool across chats, even when the recipient or arguments change.
+- **Mail drafts.** Ask a Bot to open a draft in macOS Mail. Review the address, subject, body and file list, then click **Mail에서 초안 열기**. macOS may ask for permission to control Mail. Mail may sync drafts to your account. If you see **결과 미확인**, check the compose windows and Drafts folder before retrying. A partial draft may already exist. Review the draft and press Send yourself. To change attachments, discard the request and ask for another draft.
+- **Voice, on the device.** Voice memos and voice chat use macOS Speech through a small Swift helper compiled on first use. Choose a microphone in 설정 › 일반. Switching chats stops recording and discards any pending transcription. Each transcription uses its own temporary WAV file. Messages already sent remain in the chat.
 - **Rich answers**: Markdown, Mermaid diagrams, KaTeX math, CSV as tables, HTML files previewed in-app, generated images inline. The library also previews PDFs (Chromium's viewer) and `.xlsx` workbooks, one tab per sheet (values only, read with macOS `unzip`).
 - **Charts.** Ask a Bot to save a `.viz.json` file such as `{"title":"Visits","points":[{"label":"Mon","value":12},{"label":"Tue","value":18}]}`. Use up to 50 points and 32 KiB. Switch between bars, a line and a table in the chat or the library. The chart frame blocks scripts and network access.
 - **Link previews.** Enable 설정 › 일반 › 링크 미리보기 to show buttons for the first three distinct eligible URLs per message. A click sends the URL, including its query, to the site. The site can see your IP. The app sends no cookies or login credentials and follows no redirects. Only HTTPS on port 443 with a public IPv4 DNS result is supported. The preview reads up to 96 KiB of HTML and a same-origin raster thumbnail up to 256 KiB. Turning the setting off cancels requests and clears the in-memory cache. Images embedded directly in Markdown still load independently of this setting.
@@ -196,6 +198,7 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 | `create_bot` / `update_bot` | Creates a Bot with a name, role, instructions and model, or changes them. |
 | `create_team` / `add_to_team` | Creates a team chat with the given Bots, or adds members. |
 | `message_team` | Posts to a team chat and returns the members' replies. |
+| `mail_draft(to, subject, body, attachments?)` | Opens a Mail draft for one recipient. Supply up to five regular files as relative paths in this Bot's workspace (20 MiB total). The app passes the copies prepared for review. Hidden paths, links and duplicate file names are rejected. |
 | `request_meeting_approval` | Asks whether to accept an invitation. With account writes enabled and one Google Calendar connection, the same Bot can send the selected reply once in that chat within five minutes. A different event, calendar, comment or response still goes through normal review. |
 | `search_conversations` | Finds messages in the chats this Bot is in (all words, newest first). |
 | `track_tasks` | Shows this chat's goal and checklist above the composer; each call replaces the list. |
@@ -206,7 +209,7 @@ The tools every Bot gets from the app, on top of the file, shell and web tools o
 - **Rules, deny first**: your rules match on tool name (glob), Bot, and a regular expression over the arguments. `deny` is evaluated before `allow`, then `ask`. A broken pattern never widens access.
 - **Natural-language review rules**: "ask me before anything that sends email" and the like, evaluated per call. Conflicts and failed reviews require confirmation. The app caches up to 500 results using hashed keys and clears them when you edit the rules.
 - **Outside apps ask before writing**: a connected app's tool that is not a read (`list`, `get`, `search`, `read`, ...) asks first by default.
-- **Account writes are blocked** (`blockAccountWrites`, on by default): writes to apps tied to your own accounts (claude.ai connectors and remote OAuth MCP servers, such as Slack or Gmail) are refused outright, whatever the rules say.
+- **Account writes are blocked by default.** `blockAccountWrites` blocks Mail drafts and writes to account-linked apps, including Slack and Gmail. If you enable account writes in 설정 › 컴퓨터, `mail_draft` still requires a separate approval each time. Scheduled and event-driven runs cannot open drafts. Explicit deny rules still apply.
 - **Nobody watching means no**: in a scheduled run, `ask` fails closed.
 - **Codex Bots are fenced in**: an app-private `CODEX_HOME`, with apps, plugins, computer use and the browser switched off. Only the app's own tools are mounted.
 - **Your Claude setup stays out**: Bots run with `settingSources: []`, so your `~/.claude` hooks, `CLAUDE.md` and plugins never reach them.
@@ -392,6 +395,8 @@ Running from source stores data in `~/Library/Application Support/OCTO CREW Dev`
 
 Optional cloud backup on Supabase: see [docs/supabase.md](docs/supabase.md).
 
+The [CodeRabbit configuration](.coderabbit.yaml) adds exactly `develop` to the existing review targets. The default branch keeps its usual reviews.
+
 Rebuild and restart after a change. `npm start` does both. On pull requests and pushes outside `main`, [CI](.github/workflows/ci.yml) runs `npm ci`, `npm audit --audit-level=high` and the five checks above. The Electron test opens the bundled renderer with a temporary profile, edits a Bot, checks routine controls, plan counts, task edits and tool results, then verifies streaming, reload, offline math and diagrams, and saved history.
 
 ## Limitations
@@ -399,7 +404,7 @@ Rebuild and restart after a change. `npm start` does both. On pull requests and 
 - macOS on Apple Silicon only.
 - One person. No sign-in, teams or admin pages.
 - Bots run directly on your Mac in their own folder, not in a VM or container, and have no browser of their own.
-- No email, mobile app or payments.
+- Mail drafts require a configured macOS Mail account. OCTO CREW has no built-in email inbox, mobile app or payment features.
 - Voice recognition is set to Korean (`ko-KR`).
 
 ## Roadmap

@@ -15,7 +15,8 @@ import * as agent from './agent';
 import * as mcp from './mcp';
 import * as tools from './tools';
 import * as gateway from './gateway';
-import { authorize, clearReviewCache, setMeetingReply, useMeetingReply } from './review';
+import * as mail from './mail';
+import { authorize, mailPolicy, clearReviewCache, setMeetingReply, useMeetingReply } from './review';
 import * as routines from './routines';
 import * as triggers from './triggers';
 import * as plugins from './plugins';
@@ -30,7 +31,7 @@ import os from 'node:os';
 import type { ThreadEvent, ThreadItem, Usage as CodexUsage } from '@openai/codex-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { monthlyBudget } from '../shared/budget';
-import { APP_TOOLS } from '../shared/types';
+import { APP_TOOLS, MAIL_DRAFT, MAIL_UNCONFIRMED } from '../shared/types';
 import type {
   ActiveRun, Approval, Attachment, Bot, BotStatus, Broadcast, Conv, Effect, Handoff, Initiator, LoginStatus, McpServer, Message, ModelInfo,
   Chart, Provider, Routine, Rule, RunRecord, Section, Session, Settings, SharedTemplate, Skill, State, Usage,
@@ -103,6 +104,8 @@ const runtime = {
   started: {} as Record<string, number>,
   history: [] as RunRecord[],
 };
+const botRemoval = new WeakMap<Bot, AbortController>();
+let mailAccess = new AbortController();
 const approvals = new Map<string, ApprovalDone>(); // approval id -> resolve
 
 // ---------- persistence & broadcast ----------
@@ -344,6 +347,7 @@ function systemPrompt(bot: Bot, conv: Conv, knowledgeIds: string[]): string {
     parts.push(`당신은 사용자의 메인 Bot입니다. 사용자가 가장 먼저 찾는 창구로서, 다른 Bot의 전문 분야에 맞는 일은 ${APP_TOOLS}message_bot으로 맡기고 받은 결과를 모아 정리해 보고하세요. 서로 의존하지 않는 일은 여러 Bot에게 한 번에(동시에) 맡겨도 됩니다. 간단한 일은 직접 처리하세요.\n팀 Bot:\n${team.map((b) => `- ${b.name}: ${role(b)}`).join('\n')}`);
   }
   if (state.settings.blockAccountWrites !== false) parts.push('사용자 계정과 연동된 앱(Slack, Gmail, 캘린더, Notion 등)은 읽기만 하세요. 메시지·메일 발송, 일정 생성·응답, 페이지 작성 같은 쓰기는 막혀 있으니 시도하지 말고, 보낼 내용은 채팅에 초안으로 보여주세요.');
+  else parts.push('사용자가 Mac의 Mail에서 초안을 열어 달라고 요청하면 mail_draft를 쓰세요. 발송은 사용자가 직접 합니다.');
   parts.push('답에서 다이어그램은 ```mermaid 코드 블록으로, 수식은 $...$ / $$...$$ (KaTeX)로 쓰면 채팅에 그려집니다. 차트는 작업 폴더에 .viz.json 파일로 저장하고 ' + APP_TOOLS + 'show_visualization(path)으로 채팅에 표시하세요. 형식은 {"title":"제목","points":[{"label":"항목","value":1}]}이며 최대 50개 항목입니다.');
   if (conv.tasks) parts.push(`이 대화의 작업 목록 (${APP_TOOLS}track_tasks로 갱신, 사용자가 직접 체크했을 수 있어요):\n목표: ${conv.tasks.goal}\n${conv.tasks.items.map((t) => `- [${t.status}] ${t.text}`).join('\n')}`);
   const docs = bot.knowledge?.filter(d => knowledgeIds.includes(d.id)).map(d => d.name);
@@ -353,8 +357,8 @@ function systemPrompt(bot: Bot, conv: Conv, knowledgeIds: string[]): string {
   return parts.join('\n\n') + memoryPrompt(bot.memories);
 }
 
-function askApproval(conv: Conv, bot: Bot, call: Call, signal: AbortSignal): Promise<{ decision: 'allow' | 'deny' | 'always'; args?: Record<string, unknown> }> {
-  const request: Approval = { id: store.id('appr'), convId: conv.id, botId: bot.id, tool: call.name, args: call.args };
+function askApproval(conv: Conv, bot: Bot, call: Call, signal: AbortSignal, once: boolean): Promise<{ decision: 'allow' | 'deny' | 'always'; args?: Record<string, unknown> }> {
+  const request: Approval = { id: store.id('appr'), once, convId: conv.id, botId: bot.id, tool: call.name, args: call.args };
   runtime.pending.push(request);
   notify(bot, `승인이 필요해요: ${call.name.replace(/^mcp__(claude_ai_)?/, '').replace(/__/g, ' › ')}`);
   sync.refresh();
@@ -537,8 +541,30 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
 
   const permissions = engine === 'codex' ? imagegen.commandPermissions(state.settings, initiator, signal) : null;
   const sender = { bot, conv, initiator, signal: permissions?.signal ?? signal };
+  // The SDK hook and the MCP handler are separate. Bind one grant to the exact
+  // request in this turn. Keep edits and reviewed bytes out of the SDK.
+  const turnEnd = new AbortController();
+  const toolSignal = AbortSignal.any([sender.signal, turnEnd.signal]);
+  let approvedMail: mail.Approved | undefined;
+  let preparingMail = false;
+  const checkMail = (args: mail.Draft) => {
+    if (sender.signal.aborted || runtime.active[conv.id]?.statuses[bot.id] !== activity || !state.bots.includes(bot) || !state.convs.includes(conv)) {
+      throw new Error('종료된 요청이에요');
+    }
+    const policy = mailPolicy({ name: MAIL_DRAFT, args, botId: bot.id, initiator }, state);
+    if (policy.effect === 'deny') throw new Error(policy.reason || '이 메일 초안을 열 수 없어요');
+  };
   const toolCtx: ToolCtx = {
     bot, state, knowledgeIds, workspace: ws,
+    mailDraft: async args => {
+      const draft = approvedMail;
+      if (!draft || draft.signal.aborted || !isDeepStrictEqual(draft.source, args)) throw new Error('메일 초안은 건마다 승인이 필요해요');
+      approvedMail = undefined;
+      const check = () => { checkMail(draft.source); checkMail({ ...draft.source, ...draft.edited }); };
+      check();
+      await mail.open(draft, check);
+      return 'Mail에서 초안을 열었어요. 발송하려면 사용자가 Mail에서 직접 보내야 합니다.';
+    },
     messageBot: (name, message, files) => messageBot(sender, dmRecipient(sender, name), message, files),
     messageBots: (names, message, files) => messageBots(sender, names, message, files),
     createRoutine: (args) => createRoutine(conv, bot, args),
@@ -588,14 +614,40 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
 
   // External-app writes come to the user as an editable draft (unless this bot's
   // drafts are off); what the user sends is what the tool gets.
-  const gate = async (call: Call & { id: string }, toolSignal = signal): Promise<GateResult> => {
+  const gate = async (call: Call & { id: string }): Promise<GateResult> => {
+    if (toolSignal.aborted) return { effect: 'deny' };
+    const draftsOff = bot.drafts === false;
     const before = state.rules.length;
+    const where = { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() };
     const decision = await authorize({ ...call, botId: bot.id, initiator }, {
       state, servers, turnKeys, signal: toolSignal,
-      where: { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() },
+      where,
       judge: (rules) => runChild(toolSignal, (abortController) => agent.judgeRules({ rules, call, ...helperOptions(secrets), abortController })),
-      skipDraft: () => (initiator === 'user' && useMeetingReply(bot.id, conv.id, call, servers)) || bot.drafts === false,
-    }, () => askApproval(conv, bot, call, toolSignal));
+      skipDraft: () => (initiator === 'user' && useMeetingReply(bot.id, conv.id, call, servers)) || (draftsOff && bot.drafts === false),
+    }, async () => {
+      if (call.name !== MAIL_DRAFT) return askApproval(conv, bot, call, toolSignal, gateway.sensitive(call, where));
+      if (approvedMail?.signal.aborted) approvedMail = undefined;
+      if (preparingMail || approvedMail) return { decision: 'deny', reason: '이전 Mail 초안 검토를 먼저 마쳐 주세요' };
+      preparingMail = true;
+      try {
+        const signal = AbortSignal.any([toolSignal, mailAccess.signal]);
+        const prepared = await mail.prepare(ws, call.args);
+        signal.throwIfAborted();
+        checkMail(prepared.source);
+        const answer = await askApproval(conv, bot, { name: MAIL_DRAFT, args: prepared.source }, signal, true);
+        if (signal.aborted || answer.decision !== 'allow') return { decision: 'deny' };
+        const edits = mail.fields.safeParse(answer.args);
+        if (!edits.success) return { decision: 'deny', reason: '메일 주소와 제목, 본문을 확인해 주세요' };
+        checkMail(prepared.source);
+        checkMail({ ...prepared.source, ...edits.data });
+        approvedMail = { ...prepared, edited: edits.data, signal };
+        return { decision: 'allow' };
+      } catch (err) {
+        return { decision: 'deny', reason: (err as Error).message };
+      } finally {
+        preparingMail = false;
+      }
+    });
     if (toolSignal.aborted) return { effect: 'deny' };
     if (state.rules.length !== before) sync.change();
     const { effect, updatedInput } = decision;
@@ -618,6 +670,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     const args = (msg.args || {}) as Record<string, string>;
     const missing = output === undefined;
     if (msg.effect === 'deny') msg.outcome = 'refused';
+    // Either SDK may forward only the text of a failed MCP call.
+    else if (name === MAIL_DRAFT && output?.includes(MAIL_UNCONFIRMED)) msg.outcome = 'unknown';
     else if (missing) msg.outcome = sender.signal.aborted || status === 'interrupted' ? 'interrupted' : 'unknown';
     else msg.outcome = status;
     // The tool returns the excerpt to this model. Shared transcript and audit store no document text.
@@ -798,6 +852,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   } catch (err) {
     failure = err instanceof Error ? err.message : String(err);
   } finally {
+    turnEnd.abort();
+    approvedMail = undefined;
     sender.signal.removeEventListener('abort', finishOpenTools);
     finishOpenTools();
   }
@@ -902,7 +958,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       appTools = await tools.openHttpTurn({
         ...toolCtx,
         review: async (name, args) => {
-          const r = await gate({ id: store.id('call'), name: `${APP_TOOLS}${name}`, args }, permissions.signal);
+          const r = await gate({ id: store.id('call'), name: `${APP_TOOLS}${name}`, args });
           return r.effect === 'allow' ? null : r.reason || '거부됨';
         },
       });
@@ -985,16 +1041,21 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, { req
   const ran = new Set<string>();
   const handoffs: Handoff[] = [];
   let ok = true;
-  const run = async (bot: Bot) => {
+  const run = async (bot: Bot | undefined) => {
+    if (!bot) { ok = false; return; } // Removed while waiting for a team slot.
     ran.add(bot.id);
     const request = incoming?.find(row => row.botId === bot.id);
     if (request) request.state = 'running';
+    // A Bot can be active in several groups. Removing it must leave its peers running.
+    const removal = botRemoval.get(bot) ?? new AbortController();
+    botRemoval.set(bot, removal);
+    const signal = AbortSignal.any([controller.signal, removal.signal]);
     let success = false;
     try {
-      success = await turnWithFallback(conv, bot, initiator, controller.signal, context);
+      success = await turnWithFallback(conv, bot, initiator, signal, context);
       if (!success) ok = false;
     } finally {
-      if (request) request.state = controller.signal.aborted ? 'stopped' : success ? 'done' : 'error';
+      if (request) request.state = signal.aborted ? 'stopped' : success ? 'done' : 'error';
       sync.refresh();
     }
   };
@@ -1035,7 +1096,7 @@ async function respond(conv: Conv, botIds: string[], initiator: Initiator, { req
 
 // Team members asked by another bot (message_team) answer at the same time,
 // a few at once; no @mention handoffs.
-async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal, run: (bot: Bot) => Promise<void>): Promise<void> {
+async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal, run: (bot: Bot | undefined) => Promise<void>): Promise<void> {
   const queue = botIds.filter((id) => findBot(id));
   const working: string[] = [];
   const plans: NonNullable<ActiveRun['plans']> = {};
@@ -1048,7 +1109,7 @@ async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal
     working.push(id);
     show();
     try {
-      await run(getBot(id));
+      await run(findBot(id));
     } finally {
       delete statuses[id];
       working.splice(working.indexOf(id), 1);
@@ -1057,12 +1118,14 @@ async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal
   });
 }
 
-function postUserMessage(conv: Conv, fields: Partial<Message>, request = ''): Promise<boolean> {
+function postUserMessage(conv: Conv, fields: Partial<Message>, request = ''): string {
   const post = (targets: string[]) => {
     checkBudget(targets);
-    conv.messages.push({ content: '', ...fields, id: store.id('msg'), role: 'user', ts: Date.now() });
+    const id = store.id('msg');
+    conv.messages.push({ content: '', ...fields, id, role: 'user', ts: Date.now() });
     touch(conv);
-    return respond(conv, targets, 'user', { ...(fields.threadOf ? { threadOf: fields.threadOf } : {}), request });
+    void respond(conv, targets, 'user', { ...(fields.threadOf ? { threadOf: fields.threadOf } : {}), request });
+    return id;
   };
   if (fields.threadOf) {
     // Threads are where bots talk to each other: any bot can be @named into one;
@@ -1540,11 +1603,14 @@ const actions = {
   },
   send(convId: string, content: string, attachments: Attachment[] = [], skillId: string | null = null, extra: Partial<Message> = {}) {
     const conv = findConv(convId);
-    const skill = skillId && state.skills.find((s) => s.id === skillId && !s.disabled);
+    // The composer can still be showing the previous state while a patch is in flight.
+    if (runtime.running.has(convId)) throw new Error('Bot이 답하는 중이에요. 끝나면 보내 주세요');
+    if (extra.threadOf && !conv.messages.some(m => m.id === extra.threadOf && !m.threadOf)) throw new Error('스레드가 더 이상 없어요');
+    const skill = skillId && state.skills.find(s => s.id === skillId && !s.disabled && conv.botIds.some(id => findBot(id)?.skillIds.includes(s.id)));
     if (skillId && !skill) throw new Error('지금 사용할 수 없는 스킬이에요');
     const skillOnly = skill && content === `/${skill.name}`;
-    postUserMessage(conv, { content, attachments, ...extra, skillId }, skillOnly ? '' : content);
-    return true;
+    const id = postUserMessage(conv, { content, attachments, ...extra, skillId }, skillOnly ? '' : content);
+    return extra.voiceChat ? id : true;
   },
   stop(convId: string) {
     runtime.running.get(convId)?.abort();
@@ -1569,7 +1635,10 @@ const actions = {
     postUserMessage(conv, { content: blocked ? `"${title}" 회의는 ${verb}하기로 했어요. 캘린더 응답은 내가 직접 할게요.` : `"${title}" 회의를 ${verb}할게요. 캘린더에 ${verb}으로 응답해 주세요.` });
   },
   resolveApproval(id: string, decision: 'allow' | 'deny' | 'always', args?: Record<string, unknown>) {
-    approvals.get(id)?.(decision, args);
+    const done = approvals.get(id);
+    if (!done) return false;
+    done(decision, args);
+    return true;
   },
   toggleReaction(convId: string, msgId: string, emoji: string) {
     const msg = editMessage(findConv(convId), msgId);
@@ -1589,13 +1658,16 @@ const actions = {
   },
   // Voice memo (16 kHz WAV data URL) to text, on device.
   async transcribe(wavDataUrl: string): Promise<string> {
-    const dir = path.join(dataDir(), 'voice');
-    fs.mkdirSync(dir, { recursive: true });
-    const wav = path.join(dir, 'memo.wav');
-    fs.writeFileSync(wav, Buffer.from(wavDataUrl.split(',')[1], 'base64'));
-    const text = await runStt(wav).catch((err: Error) => { throw new Error(`음성을 텍스트로 바꾸지 못했어요: ${err.message}`); });
-    if (!text) throw new Error('음성을 알아듣지 못했어요');
-    return text;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-stt-'));
+    try {
+      const wav = path.join(dir, 'memo.wav');
+      fs.writeFileSync(wav, Buffer.from(wavDataUrl.split(',')[1], 'base64'), { mode: 0o600 });
+      const text = await runStt(wav).catch((err: Error) => { throw new Error(`음성을 텍스트로 바꾸지 못했어요: ${err.message}`); });
+      if (!text) throw new Error('음성을 알아듣지 못했어요');
+      return text;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   },
   acceptSkill(convId: string, msgId: string) {
     const card = editMessage(findConv(convId), msgId).card;
@@ -1635,6 +1707,9 @@ const actions = {
   },
   deleteBot(id: string) {
     if (id === mainBot()?.id) throw new Error('메인 Bot은 삭제할 수 없어요. 먼저 다른 Bot을 메인 Bot으로 지정하세요');
+    const bot = findBot(id);
+    if (bot) botRemoval.get(bot)?.abort();
+    for (const c of state.convs) if (c.kind === 'dm' && c.botIds[0] === id) runtime.running.get(c.id)?.abort();
     state.bots = state.bots.filter((b) => b.id !== id);
     state.skills = state.skills.filter(s => s.ownerId !== id);
     state.convs = state.convs.filter((c) => !(c.kind === 'dm' && c.botIds[0] === id));
@@ -1733,6 +1808,10 @@ const actions = {
       if (response !== 0) for (const k of ['blockAccountWrites', 'autoReview', 'computerAccess'] as const) delete clean[k];
     }
     Object.assign(state.settings, clean);
+    if (clean.blockAccountWrites) {
+      mailAccess.abort();
+      mailAccess = new AbortController();
+    }
     if (clean.linkPreviews === false) previews.clear();
     if (clean.pauseRoutinesWhenIdle !== undefined || clean.routineIdleHours !== undefined) routinesPaused();
     if (clean.blockAccountWrites || clean.computerAccess === 'ask' || clean.computerAccess === 'deny') imagegen.revokeNetwork();

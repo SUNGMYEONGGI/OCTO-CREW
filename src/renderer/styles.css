@@ -41,6 +41,7 @@ body {
   font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", sans-serif;
   color: var(--base); background: var(--pane); -webkit-font-smoothing: antialiased;
 }
+body:not(.panel-closed):not(.sidebar-closed) { --side: min(298px, 23vw); --pw: min(432px, 34vw); }
 body.panel-closed { --pw: 0px; }
 body.sidebar-closed { --side: 0px; }
 body.sidebar-closed #sidebar { display: none; }
@@ -100,7 +101,7 @@ pre, code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 1
 .menu .banner { background: var(--info-bg); color: var(--blue); }
 
 /* ---------- chat ---------- */
-#chat { display: flex; flex-direction: column; min-height: 0; position: relative; }
+#chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 .chat-top { position: absolute; top: 0; left: 0; right: 0; height: 62px; display: grid; place-items: center; -webkit-app-region: drag; z-index: 5; pointer-events: none; }
 .chat-top > * { pointer-events: auto; }
 .pill { display: flex; gap: 8px; align-items: center; padding: 6px 16px 6px 8px; border-radius: 999px; background: var(--pane); box-shadow: 0 2px 10px rgba(0, 0, 0, .1); font-weight: 500; -webkit-app-region: no-drag; }
@@ -182,7 +183,7 @@ pre, code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 1
   display: flex; align-items: flex-end; gap: 10px; padding: 7px 7px 7px 8px; min-height: 50px;
   border: 1px solid var(--stroke); border-radius: 26px; box-shadow: var(--shadow); background: var(--pane);
 }
-.composer textarea { flex: 1; border: 0; outline: 0; resize: none; background: none; max-height: 200px; padding: 6px 0; line-height: 1.5; font-size: 15px; }
+.composer textarea { flex: 1; min-width: 0; border: 0; outline: 0; resize: none; background: none; max-height: 200px; padding: 6px 0; line-height: 1.5; font-size: 15px; }
 .composer textarea::placeholder { color: var(--faint); }
 .round { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: none; }
 .round.plain { background: var(--soft); color: var(--muted); }
@@ -193,6 +194,7 @@ pre, code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 1
 .round:disabled { opacity: .35; cursor: default; }
 .pending-attach { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 6px 6px; }
 .pending-attach:empty { display: none; }
+.pending-attach .chip { max-width: 100%; overflow-wrap: anywhere; }
 .suggest { min-width: 260px; max-height: 260px; overflow-y: auto; }
 
 /* ---------- right panel ---------- */

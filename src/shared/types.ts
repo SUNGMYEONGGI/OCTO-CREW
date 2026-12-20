@@ -7,6 +7,8 @@ import type { StatePatch } from './state-patch';
 // called "characterbot" (store.ts rewrites the old prefix in saved state).
 export const APP_SERVER = 'octocrew';
 export const APP_TOOLS = `mcp__${APP_SERVER}__`;
+export const MAIL_DRAFT = APP_TOOLS + 'mail_draft';
+export const MAIL_UNCONFIRMED = 'Mail에 초안이 남아 있을 수 있어요. 다시 시도하기 전에 작성 창과 임시 보관함을 확인해 주세요.';
 export const LEGACY_APP_TOOLS = 'mcp__characterbot__';
 
 // Replacing each Korean syllable with "_" would produce the MCP "__" delimiter.
@@ -349,6 +351,7 @@ export interface State {
 
 export interface Approval {
   id: string;
+  once?: boolean;
   convId: string;
   botId: string;
   tool: string;

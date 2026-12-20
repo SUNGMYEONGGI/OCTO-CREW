@@ -15,6 +15,7 @@ import { APP_SERVER, type Bot, type Chart, type Routine, type State, type Task }
 import type { AgentSdk } from './agent';
 import { readBounded } from './files';
 import { excerpt } from './knowledge';
+import { schema as mailSchema, type Draft } from './mail';
 import { forget, remember } from './memory';
 import { isEvent, nextRun, type ScheduleInput } from './routines';
 
@@ -108,6 +109,7 @@ export interface ToolCtx {
   state: State;
   knowledgeIds: string[];
   workspace: string;
+  mailDraft: (args: Draft) => Promise<string>;
   messageBot: (name: string, message: string, files?: string[]) => Promise<string>;
   messageBots: (names: string[], message: string, files?: string[]) => Promise<string>;
   createRoutine: (args: ScheduleInput & { prompt: string }) => Promise<Routine>;
@@ -155,6 +157,7 @@ function specs(ctx: ToolCtx): Spec[] {
       question: z.string(),
       options: z.array(z.string()).describe('2~5개의 선택지'),
     }, async () => '질문 카드를 보여줬습니다. 턴을 끝내고 사용자의 답을 기다리세요.'),
+    spec('mail_draft', '사용자가 요청한 이메일 초안을 검토한 뒤 macOS Mail 작성 창에서 엽니다. 수신자는 이메일 주소 한 개입니다. 발송은 사용자가 직접 합니다.', mailSchema.shape, args => ctx.mailDraft(args)),
     spec('remember', '사용자에 대해 오래 기억할 사실을 메모리에 저장합니다.', { text: z.string() }, async ({ text: t }) => {
       return `기억함 (${remember(ctx.bot, t)})`;
     }),

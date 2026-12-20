@@ -29,9 +29,12 @@ function setup(t: TestContext, sdk: {
   claude?: (turn: TurnOptions) => void | Promise<void>;
   codex?: (turn: CodexTurn) => Promise<string | null>;
   plan?: string;
+  judgeRules?: typeof import('../src/main/agent').judgeRules;
   generate?: typeof import('../src/main/imagegen').generate;
+  openMail?: typeof import('../src/main/mail').open;
   summarize?: typeof import('../src/main/agent').summarize;
   copy?: (text: string) => void;
+  execFile?: (cmd: string, args: string[], opts: unknown, done: (err: Error | null, out: string, stderr: string) => void) => void;
   powerMonitor?: EventEmitter;
   register?: (routines: Routine[]) => void;
   dialog?: Partial<Pick<Electron.Dialog, 'showOpenDialog' | 'showMessageBox' | 'showSaveDialog'>>;
@@ -46,14 +49,15 @@ function setup(t: TestContext, sdk: {
   };
   const calls: TurnOptions[] = [];
   const mocks: Record<string, unknown> = {
+    './mail': { ...local('./mail'), open: sdk.openMail ?? assert.fail },
     ...(sdk.register && { './triggers': { ...local('./triggers'), sync: sdk.register } }),
     electron: { app, nativeImage: { createFromPath: () => ({ resize: () => ({ toDataURL: () => 'fixture.png' }) }) }, powerMonitor: sdk.powerMonitor, clipboard: { writeText: sdk.copy ?? assert.fail }, ipcMain: { handle() {} }, dialog: { showErrorBox: assert.fail, ...sdk.dialog } },
-    'node:child_process': { execFileSync: () => '', execFile: assert.fail },
+    'node:child_process': { execFileSync: () => '', execFile: sdk.execFile ?? assert.fail },
     './rename': { LEGACY_NAMES: [], moveWorkspaces() {}, recoverSessions() {} },
     './tools': { ...local('./tools'), openHttpTurn: async (ctx: ToolCtx) => ({ ctx, close() {} }) },
     './imagegen': { ...local('./imagegen'), status: async () => ({ loggedIn: true, plan: sdk.plan }), models: () => [], runTurn: sdk.codex ?? assert.fail, generate: sdk.generate ?? assert.fail },
     './agent': {
-      ...local('./agent'), summarize: sdk.summarize ?? assert.fail,
+      ...local('./agent'), judgeRules: sdk.judgeRules ?? assert.fail, summarize: sdk.summarize ?? assert.fail,
       runTurn: async (o: TurnOptions) => { calls.push(o); await sdk.claude?.(o); },
     },
   };
@@ -146,6 +150,7 @@ test('quoted thread text, attachments and skills do not add MCP servers to a res
   const { actions, state, bot, chat, calls } = setup(t);
   state.mcpServers.push(...['Mail', 'Files', 'Notes', 'Base'].map(name => ({ id: name, name, command: 'mock', enabled: true, source: 'user' })));
   state.skills.push({ id: 's', name: 'skill', description: '', disabled: false, source: 'user', body: '@Notes' });
+  bot.skillIds = ['s'];
   bot.serverIds = ['Base'];
   chat.sessions[bot.id] = { id: 'previous', cursor: 1 };
   chat.messages.push({ id: 'root', ts: 1, role: 'assistant', botId: bot.id, content: '@Mail' });
@@ -215,6 +220,98 @@ test('an unconfirmed external action blocks automatic fallback after stream loss
   assert.equal(calls.length, 1);
   assert.equal(state.audit[0]?.outcome, 'unknown');
   assert.equal(chat.messages.at(-1)?.modelDown, undefined);
+});
+
+test('turning off drafts never approves a pending request and a late click cannot override a denial', async t => {
+  const outcomes: string[] = [];
+  const { actions, state, chat, bot, runtime } = setup(t, { claude: async turn => {
+    const name = 'mcp__Mail__send';
+    use(turn, 'approval', name);
+    outcomes.push((await turn.gate({ id: 'approval', name, args: { text: 'draft' } })).effect);
+  } });
+  state.settings.blockAccountWrites = false;
+  actions.send(chat.id, 'first');
+  await setImmediate();
+  const { id } = runtime.pending[0];
+  actions.updateBot(bot.id, { drafts: false });
+  await setImmediate();
+  assert.equal(runtime.pending[0]?.id, id);
+  assert.deepEqual(outcomes, []);
+  assert.equal(actions.resolveApproval(id, 'deny'), true);
+  assert.equal(actions.resolveApproval(id, 'always'), false);
+  await setImmediate();
+  assert.deepEqual(outcomes, ['deny']);
+  assert.deepEqual(state.rules, []);
+  actions.send(chat.id, 'next');
+  await setImmediate();
+  assert.deepEqual(outcomes, ['deny', 'allow']);
+});
+
+test('disabling drafts during a rules check cannot silently approve the current write', async t => {
+  let finish!: (matches: number[]) => void;
+  let outcome: string | undefined;
+  const { actions, state, chat, bot, runtime } = setup(t, {
+    judgeRules: () => new Promise(resolve => { finish = resolve; }),
+    claude: async turn => {
+      outcome = (await turn.gate({ id: 'checking', name: 'mcp__Mail__send', args: { text: 'in review' } })).effect;
+    },
+  });
+  state.settings.blockAccountWrites = false;
+  state.settings.reviewRules = [{ id: 'slow', when: 'review the recipient', effect: 'ask' }];
+  actions.send(chat.id, 'check first');
+  await setImmediate();
+  actions.updateBot(bot.id, { drafts: false });
+  finish([]);
+  await setImmediate();
+  assert.equal(runtime.pending.length, 1);
+  assert.equal(outcome, undefined);
+  actions.resolveApproval(runtime.pending[0].id, 'deny');
+  await setImmediate();
+  assert.equal(outcome, 'deny');
+});
+
+test('a disconnected SDK cannot leave approvals or accept a late persistent grant', async t => {
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  const { actions, state, chat, runtime, calls } = setup(t, { claude: () => done });
+  state.settings.blockAccountWrites = false;
+  actions.send(chat.id, 'start');
+  await setImmediate();
+  const pending = calls[0].gate({ id: 'interrupted', name: 'mcp__Mail__send', args: { text: 'pending' } });
+  await setImmediate();
+  const { id } = runtime.pending[0];
+  finish();
+  await setImmediate();
+  assert.equal(actions.resolveApproval(id, 'always'), false);
+  assert.equal((await pending).effect, 'deny');
+  assert.deepEqual(state.rules, []);
+  assert.equal(runtime.pending.length, 0);
+});
+
+test('deleting a Bot retires its pending Mail draft without stopping the other Bot', async t => {
+  const outcomes: string[] = [];
+  const { actions, state, chat, runtime, bot } = setup(t, { claude: async turn => {
+    const result = await turn.gate({ id: 'draft', name: 'mcp__octocrew__mail_draft', args: { to: 'a@example.org', subject: 'review', body: 'body' } });
+    outcomes.push(result.effect);
+  } });
+  const dm = actions.createBot('Other');
+  const other = state.bots.at(-1)!;
+  const group = actions.createGroup('Pair', [other.id, bot.id]);
+  state.settings.blockAccountWrites = false;
+  actions.send(chat.id, 'keep');
+  actions.send(dm, 'remove');
+  actions.send(group, '@Other remove');
+  await setImmediate();
+  assert.equal(runtime.pending.length, 3);
+  await actions.deleteBot(other.id);
+  await setImmediate();
+  assert.deepEqual(runtime.pending.map(p => p.botId), [bot.id]);
+  assert.equal(runtime.active[dm], undefined);
+  assert.equal(runtime.active[group], undefined);
+  assert.ok(runtime.active[chat.id]);
+  assert.deepEqual(outcomes, ['deny', 'deny']);
+  actions.stop(chat.id);
+  await setImmediate();
 });
 
 test('a refusal and a stop during approval have different outcomes even without tool results', async (t) => {
@@ -492,6 +589,7 @@ test('app mentions require a name boundary and a user request, including skill-o
   const { actions, chat, state, calls } = setup(t);
   state.mcpServers.push({ id: 'mail', name: 'Gmail', command: 'mock', enabled: true, source: 'user' });
   state.skills.push({ id: 'skill', name: 'Summarize @Gmail', body: '@Gmail', source: 'user', disabled: false, description: '' });
+  state.bots[0].skillIds = ['skill'];
   for (const text of ['person@gmail.com', '@GmailPro', 'email @gmail.com', '/Summarize @Gmail', 'read @Gmail, please']) {
     actions.send(chat.id, text, [], text.startsWith('/') ? 'skill' : null);
     await setImmediate();
@@ -962,6 +1060,36 @@ test('the main Bot sees shared teammate names and short labels, never their priv
   assert.equal(state.bots.length, 4);
 });
 
+test('removing a queued teammate keeps completed replies from the other Bots', async t => {
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const started: string[] = [];
+  let result: string | undefined;
+  const { actions, state, runtime, bot, chat } = await codexSetup(t, async turn => {
+    const { ctx } = turn.appTools as AppTools & { ctx: ToolCtx };
+    if (ctx.bot === bot) result = await ctx.messageTeam('reviewers', 'check');
+    else {
+      started.push(ctx.bot.name);
+      await wait;
+      turn.on({ type: 'item.completed', item: { id: 'reply', type: 'agent_message', text: ctx.bot.name } });
+    }
+    return 'thread-' + ctx.bot.id;
+  });
+  for (const name of ['Drop', 'Gem', 'Fold', 'Scout', 'Last']) actions.createBot(name, { model: bot.model });
+  actions.createGroup('reviewers', state.bots.map(b => b.id));
+  actions.send(chat.id, 'delegate');
+  await setImmediate();
+  const rows = runtime.active[chat.id].handoffs!;
+  assert.equal(rows[3].state, 'waiting');
+  await actions.deleteBot(rows[3].botId);
+  release();
+  await setImmediate();
+  assert.deepEqual(started, ['Drop', 'Gem', 'Fold', 'Last']);
+  assert.match(result ?? '', /\[Last\] Last/);
+  assert.deepEqual(rows.map(r => r.state), ['done', 'done', 'done', 'error', 'done']);
+  assert.deepEqual(runtime.active, {});
+});
+
 test('stopping the recipient team marks even the queued fourth handoff as stopped', async t => {
   const started: string[] = [];
   const { actions, state, runtime, bot, chat } = await codexSetup(t, async turn => {
@@ -1203,6 +1331,136 @@ async function appClient(t: TestContext, turn: TurnOptions) {
   return client;
 }
 
+test('Claude hands off one edited Mail draft only for the exact reviewed request and never marks it as sent', async t => {
+  const opened: unknown[] = [];
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  const { actions, chat, bot, state, runtime, calls } = setup(t, {
+    claude: () => done,
+    openMail: async ({ edited }, check) => { check(); opened.push(edited); },
+  });
+  bot.drafts = false;
+  state.settings.blockAccountWrites = false;
+  state.settings.autoReview = false;
+  actions.send(chat.id, 'prepare');
+  await setImmediate();
+  const turn = calls[0];
+  const client = await appClient(t, turn);
+  const name = 'mcp__octocrew__mail_draft';
+  const args = { to: 'info@example.org', subject: 'Hello', body: 'draft' };
+  const invoke = (input = args) => client.callTool({ name: 'mail_draft', arguments: input });
+  assert.ok((await client.listTools()).tools.some(tool => tool.name === 'mail_draft'));
+  assert.ok((await invoke()).isError);
+  use(turn, 'mail', name);
+  const pending = turn.gate({ id: 'mail', name, args });
+  await setImmediate();
+  assert.equal(runtime.pending[0]?.once, true);
+  const edit = { ...args, to: 'reviewed@example.org', body: 'reviewed' };
+  actions.resolveApproval(runtime.pending[0].id, 'allow', edit);
+  const decision = await pending;
+  assert.equal(decision.effect, 'allow');
+  assert.equal(decision.updatedInput, undefined);
+  assert.equal((await turn.gate({ id: 'duplicate', name, args })).effect, 'deny');
+  assert.ok((await invoke({ ...args, body: 'different' })).isError);
+  const response = await invoke();
+  assert.ok(!response.isError);
+  assert.match(JSON.stringify(response.content), /직접/);
+  result(turn, 'mail', 'Mail draft');
+  assert.ok((await invoke()).isError);
+  assert.deepEqual(opened, [edit]);
+  assert.ok(!chat.messages.some(m => m.sent));
+  assert.ok(!JSON.stringify(state.audit).includes(edit.to));
+  const late = turn.gate({ id: 'late', name, args });
+  await setImmediate();
+  assert.equal(runtime.pending.length, 1);
+  finish();
+  await setImmediate();
+  assert.equal(runtime.pending.length, 0);
+  assert.equal((await late).effect, 'deny');
+});
+
+test('Mail automation failure stays unconfirmed for both engines while an explicit refusal stays refused', async t => {
+  const { open } = await import('../src/main/mail');
+  const name = 'mcp__octocrew__mail_draft';
+  const args = { to: 'a@example.org', subject: 'test', body: 'body' };
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  const { actions, chat, calls, state, runtime } = setup(t, {
+    claude: () => done,
+    openMail: (draft, check) => open(draft, check, async () => { throw new Error('timeout'); }),
+  });
+  state.settings.blockAccountWrites = false;
+  actions.send(chat.id, 'prepare');
+  await setImmediate();
+  const turn = calls[0];
+  const client = await appClient(t, turn);
+  use(turn, 'handoff', name);
+  const pending = turn.gate({ id: 'handoff', name, args });
+  await setImmediate();
+  actions.resolveApproval(runtime.pending[0].id, 'allow', args);
+  assert.equal((await pending).effect, 'allow');
+  const response = await client.callTool({ name: 'mail_draft', arguments: args });
+  assert.ok(response.isError);
+  const text = (response.content as { text: string }[])[0].text;
+  result(turn, 'handoff', text, true);
+  finish();
+  await setImmediate();
+  assert.equal(state.audit[0].outcome, 'unknown');
+  assert.equal(chat.messages.find(m => m.toolCallId === 'handoff')?.outcome, 'unknown');
+  assert.equal(runtime.history[0].ok, false);
+
+  const codex = await codexSetup(t, async ({ on }) => {
+    const item = { type: 'mcp_tool_call' as const, server: 'octocrew', tool: 'mail_draft', arguments: args };
+    on({ type: 'item.completed', item: { ...item, id: 'uncertain', status: 'failed', error: { message: text } } });
+    on({ type: 'item.completed', item: { ...item, id: 'deny', status: 'failed', error: { message: 'OCTO CREW에서 실행을 거부했어요.' } } });
+    on({ type: 'item.completed', item: { ...item, id: 'before', status: 'failed', error: { message: 'invalid attachment' } } });
+    return 'mail';
+  });
+  codex.actions.send(codex.chat.id, 'prepare');
+  await setImmediate();
+  assert.deepEqual(codex.state.audit.map(a => a.outcome), ['unknown', 'refused', 'error']);
+});
+
+test('Codex cannot reuse approval after revocation, a stop, forged attachments or an explicit refusal', async t => {
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  let ctx!: ToolCtx & { review: (name: string, input: Record<string, unknown>) => Promise<string | null> };
+  const { actions, chat, runtime, state } = await codexSetup(t, async turn => {
+    ctx = (turn.appTools as AppTools & { ctx: typeof ctx }).ctx;
+    await done;
+    return 'thread';
+  });
+  const args = { to: 'a@example.org', subject: 'Title', body: 'test' };
+  state.settings.blockAccountWrites = false;
+  actions.send(chat.id, 'mail');
+  await setImmediate();
+  for (const mode of ['deny', 'edited', 'file', 'block', 'rule', 'after', 'stop']) {
+    const pending = ctx.review('mail_draft', args);
+    await setImmediate();
+    const { id } = runtime.pending[0];
+    if (mode === 'block') {
+      await actions.updateSettings({ blockAccountWrites: true });
+      assert.equal(runtime.pending.length, 0);
+    }
+    if (mode === 'rule') state.rules.push({ id: 'deny-edited', effect: 'deny', tool: '*', match: 'new@example' });
+    if (mode === 'stop') actions.stop(chat.id);
+    else actions.resolveApproval(id, mode === 'deny' ? 'deny' : 'allow', {
+      ...args, to: mode === 'edited' ? 'not an address' : 'new@example.org', ...(mode === 'file' && { attachments: ['other'] }),
+    });
+    const reason = await pending;
+    if (mode === 'after') {
+      assert.equal(reason, null);
+      state.settings.blockAccountWrites = true;
+      await assert.rejects(ctx.mailDraft(args), /차단|막혀/);
+    } else assert.ok(reason, mode);
+    assert.equal(runtime.pending.length, 0);
+    state.settings.blockAccountWrites = false;
+    state.rules = [];
+  }
+  finish();
+  await setImmediate();
+});
+
 test('knowledge requires the picker, stays with its Bot and revokes old sessions even on same-name replacement', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-choice-'));
   const selected = path.join(dir, 'Notes.md');
@@ -1408,4 +1666,42 @@ test('a final API estimate after Stop counts once without restoring messages or 
   await setImmediate();
   assert.equal(state.apiSpend[key], 11);
   assert.equal(state.usage.costUsd, 3);
+});
+
+test('a send arriving after a new run, lost skill or closed thread preserves the unsent draft', async t => {
+  const { actions, state, chat, bot, calls } = setup(t);
+  const id = actions.saveSkill({ name: 'review it', description: '', body: 'review' });
+  actions.send(chat.id, 'running');
+  assert.throws(() => actions.send(chat.id, 'too late'), /답하는 중/);
+  await setImmediate();
+  bot.skillIds = [];
+  assert.ok(state.skills.some(s => s.id === id));
+  assert.throws(() => actions.send(chat.id, 'no access', [], id), /스킬/);
+  assert.throws(() => actions.send(chat.id, 'orphan', [], null, { threadOf: 'removed' }), /스레드/);
+  assert.deepEqual(chat.messages.filter(m => m.role === 'user').map(m => m.content), ['running']);
+  assert.equal(calls.length, 1);
+});
+
+test('overlapping voice transcriptions read only their own recording and remove it even on failure', async t => {
+  const recordings: string[] = [];
+  const { actions } = setup(t, { execFile: (cmd, args, _opts, done) => {
+    if (cmd === 'swiftc') return done(null, '', '');
+    assert.equal(path.basename(cmd), 'stt');
+    recordings.push(args[0]);
+    const text = fs.readFileSync(args[0], 'utf8');
+    if (text === 'failed') return done(new Error('unsupported'), '', '');
+    done(null, text, '');
+  } });
+  const transcribe = (s: string) => actions.transcribe('data:audio/wav;base64,' + Buffer.from(s).toString('base64'));
+  assert.deepEqual(await Promise.all([transcribe('first'), transcribe('next')]), ['first', 'next']);
+  await assert.rejects(transcribe('failed'), /unsupported/);
+  assert.equal(new Set(recordings).size, 3);
+  for (const wav of recordings) assert.equal(fs.existsSync(wav), false);
+});
+
+test('voice chat returns the saved message id even for an instant turn', async (t) => {
+  const { actions, chat } = setup(t);
+  const id = actions.send(chat.id, 'spoken', [], null, { voiceChat: true });
+  await setImmediate();
+  assert.equal(id, chat.messages.find(m => m.voiceChat)?.id);
 });

@@ -1,7 +1,7 @@
 import type { FileEntry } from '../main/tools';
 import { ASSISTANT_RULES, CATEGORIES, TEMPLATES, type BotTemplate } from './templates';
-import { APP_SERVER, APP_TOOLS, mcpSlug } from '../shared/types';
-import type { ActiveRun, Approval, AuditEntry, Bot, Broadcast, Conv, Handoff, LinkPreview, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
+import { APP_SERVER, APP_TOOLS, MAIL_DRAFT, MAIL_UNCONFIRMED, mcpSlug } from '../shared/types';
+import type { ActiveRun, Approval, Attachment, AuditEntry, Bot, Broadcast, Conv, Handoff, LinkPreview, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
 import { openSettings, renderSettings, planUsage, refreshUsage, confirmLogout, SETTINGS_TABS } from './settings';
 import { openApps, renderApps, serverTile } from './apps';
 import { knowledgeSection, memorySection, openMemoryImport } from './memory';
@@ -24,8 +24,6 @@ let S: Broadcast; // latest state snapshot from the main process
 const ui: {
   convId: string | null;
   tab: string;
-  attachments: { name: string; dataUrl?: string; text?: string }[];
-  skillId: string | null;
   panelOpen: boolean;
   history: { list: string[]; index: number };
   threadId: string | null;
@@ -38,7 +36,7 @@ const ui: {
   tasksOpen?: boolean;
   flashId?: string | null; // a ⌘K result, highlighted for a moment
   tasksBody?: HTMLElement | null;
-} = { convId: null, tab: 'details', attachments: [], skillId: null, panelOpen: true, history: { list: [], index: -1 }, threadId: null, bundles: new Set() };
+} = { convId: null, tab: 'details', panelOpen: true, history: { list: [], index: -1 }, threadId: null, bundles: new Set() };
 
 type Suggestion = { label: string; apply: () => void; icon?: string; hint?: string; bot?: Bot; tile?: HTMLElement; status?: string; kind?: string };
 
@@ -65,6 +63,8 @@ function convAvatar(c: Conv, size: number): HTMLElement {
 }
 
 function preview(c: Conv): string {
+  const pending = drafts.get(c.id);
+  if (c.id !== ui.convId && pending && (pending.text.trim() || pending.attachments.length || pending.skillId)) return '작성 중';
   const last = c.messages.findLast((m) => (m.role === 'user' || m.role === 'assistant') && m.content && !m.threadOf);
   if (!last) return '새 대화';
   const who = last.role === 'assistant' && c.kind === 'group' ? `[${botById(last.botId)?.name?.split(' ')[0] || ''}] ` : '';
@@ -238,47 +238,62 @@ function approvalCard(p: Approval): HTMLElement {
   const cached = approvalEls.get(p.id);
   if (cached) return cached;
   const parts = appOf(p.tool);
+  const mail = p.tool === MAIL_DRAFT;
   let card: HTMLElement;
-  if (!parts || parts[1] === APP_SERVER) {
+  const decide = async (decision: 'allow' | 'always' | 'deny', args?: Record<string, unknown>) => {
+    if (!card.isConnected || card.inert || p.convId !== ui.convId || !S.runtime.pending.some(r => r.id === p.id)) return;
+    card.inert = true;
+    if (!await act('resolveApproval', p.id, decision, args)) card.inert = false;
+  };
+  const always = (args?: Record<string, unknown>) => confirmThen('항상 허용할까요?',
+    `이번 요청을 실행하고 ${botById(p.botId)?.name || '이 Bot'}에게 ${p.tool} 도구를 계속 허용해요. 다른 대화에서 대상이나 내용이 바뀌어도 다시 묻지 않을 수 있어요.`,
+    () => decide('always', args), args ? '보내고 항상 허용' : '실행하고 항상 허용');
+  if (!parts || (parts[1] === APP_SERVER && !mail)) {
     card = h('div', { class: 'card' },
       requester(p.botId, '작업 승인'),
       h('h4', {}, '이 작업을 허용할까요?'),
       h('div', { class: 'muted small', style: 'margin:-4px 2px 10px' }, shortTool(p.tool)),
       h('pre', {}, typeof p.args.command === 'string' ? p.args.command : JSON.stringify(p.args, null, 2)),
       h('div', { class: 'btns' },
-        h('button', { class: 'btn primary', onclick: () => act('resolveApproval', p.id, 'allow') }, '한 번만 허용'),
-        h('button', { class: 'btn', onclick: () => act('resolveApproval', p.id, 'always') }, '항상 허용'),
-        h('button', { class: 'btn ghost danger', onclick: () => act('resolveApproval', p.id, 'deny') }, '거부')));
+        h('button', { class: 'btn primary', onclick: () => decide('allow') }, '한 번만 허용'),
+        p.once ? null : h('button', { class: 'btn', onclick: () => always() }, '항상 허용'),
+        h('button', { class: 'btn ghost danger', onclick: () => decide('deny') }, '거부')));
   } else {
+    const labels: Record<string, string> = { to: '받는 사람', subject: '제목', body: '본문' };
     const fields = Object.entries(p.args).map(([key, v]) => {
+      if (mail && key === 'attachments') return Array.isArray(v) && v.length ? h('div', { class: 'draft-field' },
+        h('span', { class: 'muted small' }, '첨부 파일'), v.map(name => h('div', { class: 'row', style: 'overflow-wrap:anywhere' }, icon('file', 14), name))) : null;
       const plain = typeof v === 'string';
       const value = plain ? v : JSON.stringify(v, null, 2);
       const long = !plain || value.length > 60 || value.includes('\n') || /text|body|message|content|description|markdown/i.test(key);
-      const input = long ? h('textarea', { class: 'field', rows: Math.min(10, value.split('\n').length + 1), value }) : h('input', { class: 'field', value });
+      const input = mail && key !== 'body'
+        ? h('input', { class: 'field', type: key === 'to' ? 'email' : 'text', required: true, maxlength: key === 'to' ? 254 : 512, value })
+        : long ? h('textarea', { class: 'field', rows: Math.min(10, value.split('\n').length + 1), value }) : h('input', { class: 'field', value });
       input.dataset.key = key;
       if (!plain) input.dataset.json = '1';
-      return h('label', { class: 'draft-field' }, h('span', { class: 'muted small' }, key), input);
+      return h('label', { class: 'draft-field' }, h('span', { class: 'muted small' }, mail ? labels[key] : key), input);
     });
     const send = (decision: 'allow' | 'always') => {
       const args: Record<string, unknown> = {};
       try {
-        for (const el of card.querySelectorAll<HTMLInputElement>('[data-key]')) args[el.dataset.key || ''] = el.dataset.json ? JSON.parse(el.value) : el.value;
+        for (const el of card.querySelectorAll<HTMLInputElement>('[data-key]')) {
+          if (!el.reportValidity()) return;
+          args[el.dataset.key || ''] = el.dataset.json ? JSON.parse(el.value) : el.value;
+        }
       } catch {
         return toast('JSON 형식이 올바르지 않아요');
       }
-      act('resolveApproval', p.id, decision, args);
+      if (decision === 'always') always(args);
+      else decide('allow', args);
     };
     card = h('div', { class: 'card draft' },
-      h('div', { class: 'draft-head row' }, requester(p.botId, '전송 승인'),
-        h('span', { class: 'grow muted ellipsis' }, `초안 · ${appLabel(parts[1])} · ${parts[2]}`),
-        h('button', { class: 'circle-btn small', title: '초안 메뉴', onclick: (e) => popover(e.currentTarget as Element, [
-          { icon: 'close', label: '이 Bot의 초안 끄기', onclick: () => { act('updateBot', p.botId, { drafts: false }); send('allow'); } },
-        ]) }, icon('more', 16))),
+      h('div', { class: 'draft-head row' }, requester(p.botId, mail ? 'Mail 초안' : '전송 승인'),
+        h('span', { class: 'grow muted ellipsis' }, mail ? '발송은 Mail에서 직접 해 주세요.' : `초안 · ${appLabel(parts[1])} · ${parts[2]}`)),
       fields,
       h('div', { class: 'btns' },
-        h('button', { class: 'btn primary', onclick: () => send('allow') }, '보내기'),
-        h('button', { class: 'btn', onclick: () => send('always') }, '항상 허용'),
-        h('button', { class: 'btn ghost danger', onclick: () => act('resolveApproval', p.id, 'deny') }, '버리기')));
+        h('button', { class: 'btn primary', onclick: () => send('allow') }, mail ? 'Mail에서 초안 열기' : '보내기'),
+        mail || p.once ? null : h('button', { class: 'btn', onclick: () => send('always') }, '항상 허용'),
+        h('button', { class: 'btn ghost danger', onclick: () => decide('deny') }, '버리기')));
   }
   approvalEls.set(p.id, card);
   return card;
@@ -314,7 +329,9 @@ function sentLine(m: Message): HTMLElement {
 }
 
 function toolItem(c: Conv, m: Message): HTMLElement | null {
+  if (m.name === MAIL_DRAFT && m.outcome === 'refused') return h('div', { class: 'sent-line' }, 'Mail 초안 · 거부됨');
   if (m.outcome === 'interrupted' || m.outcome === 'unknown') {
+    if (m.name === MAIL_DRAFT) return h('div', { class: 'sent-line unconfirmed' }, `${outcomeLabel[m.outcome]} · ${MAIL_UNCONFIRMED}`);
     const server = m.sent && appOf(m.name || '')?.[1];
     const label = server ? appLabel(server) : shortTool(m.name || '');
     return h('div', { class: 'sent-line unconfirmed' }, `${label} · ${outcomeLabel[m.outcome]}`);
@@ -676,12 +693,15 @@ function activityRow(c: Conv, threadOf?: string): HTMLElement | null {
 function renderThread() {
   const c = currentConv();
   const thread = $('#chat .thread');
+  const ids = new Set(S.runtime.pending.map(p => p.id));
+  for (const [id, card] of approvalEls) if (!ids.has(id)) {
+    card.remove();
+    approvalEls.delete(id);
+  }
   if (editing(thread)) return; // a draft is being edited
   const stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
   const main = c.messages.filter((m) => !m.threadOf);
   const running = isRunning(c.id);
-  const ids = new Set(S.runtime.pending.map((p) => p.id));
-  for (const id of approvalEls.keys()) if (!ids.has(id)) approvalEls.delete(id);
   const pending = S.runtime.pending.filter((p) => p.convId === c.id).map(approvalCard);
   const last = main.at(-1);
   const typing = running && !S.runtime.active?.[c.id]?.threadOf && !pending.length && !(last?.role === 'assistant' && last.content);
@@ -715,19 +735,17 @@ function threadView(c: Conv): HTMLElement | null {
   if (!root) { ui.threadId = null; return null; }
   let els = ui.threadEls;
   if (els?.rootId !== root.id) {
-    const ta: HTMLTextAreaElement = h('textarea', { rows: 1, placeholder: '스레드에 답장… (@이름으로 다른 Bot 부르기)',
-      oninput: () => { ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight}px`; sendBtn.classList.toggle('idle', !ta.value.trim()); renderSuggest(ta, ta.parentElement || undefined, true); },
+    const replyDraft = draftFor(c.id + '/' + root.id);
+    const ta: HTMLTextAreaElement = h('textarea', { rows: 1, value: replyDraft.text, placeholder: '스레드에 답장… (@이름으로 다른 Bot 부르기)',
+      oninput: () => { replyDraft.text = ta.value; replyDraft.textVersion++; resize(ta); sendBtn.classList.toggle('idle', !ta.value.trim()); renderSuggest(ta, ta.parentElement || undefined, true); },
       onkeydown: (e) => { if (suggestKeys(e)) return; if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); reply(); } },
       onblur: hideSuggest });
     const reply = async () => {
       const text = ta.value.trim();
       if (!text || isRunning(c.id)) return text && toast('Bot이 답하는 중이에요. 끝나면 보내 주세요');
-      if (!await act('send', c.id, text, [], null, { threadOf: root.id })) return;
-      ta.value = '';
-      ta.style.height = 'auto';
-      sendBtn.classList.add('idle');
+      await sendDraft(replyDraft, c.id, root.id);
     };
-    const sendBtn: HTMLElement = h('button', { class: 'round action send idle', title: '보내기', onclick: () => reply() }, icon('send', 18));
+    const sendBtn: HTMLElement = h('button', { class: 'round action send' + (replyDraft.text.trim() ? '' : ' idle'), title: '보내기', onclick: () => reply() }, icon('send', 18));
     els = ui.threadEls = { rootId: root.id, ta, list: h('div', { class: 'thread-list' }) };
     els.view = h('div', { class: 'thread-view' },
       h('div', { class: 'panel-top' },
@@ -754,7 +772,7 @@ function renderChat() {
   document.documentElement.style.setProperty('--accent', accent || '#1f7aec');
   fill($('#chat .chat-top'),
     h('button', { class: 'pill', title: ui.panelOpen ? '세부 정보 닫기' : '세부 정보 열기', onclick: () => { ui.panelOpen = !ui.panelOpen; render(true); } }, convAvatar(c, 24), convTitle(c)));
-  const ta = $<HTMLTextAreaElement>('#chat textarea');
+  const ta = input();
   ta.placeholder = c.kind === 'group' ? `${c.name}에게 메시지 보내기` : '답변을 입력하거나 다른 이야기를 하세요';
   ta.spellcheck = S.settings.spellcheck;
   renderThread();
@@ -795,20 +813,43 @@ function renderGoal(c: Conv) {
 
 // ---------- composer ----------
 
-const input = () => $<HTMLTextAreaElement>('#chat textarea');
+const input = () => $<HTMLTextAreaElement>('#chat .composer textarea');
+
+interface Draft {
+  text: string;
+  attachments: Attachment[];
+  skillId: string | null;
+  textVersion: number;
+  skillVersion: number;
+  sending?: boolean;
+}
+
+const emptyDraft = (): Draft => ({ text: '', attachments: [], skillId: null, textVersion: 0, skillVersion: 0 });
+const drafts = new Map<string, Draft>();
+let draft = emptyDraft();
+
+function draftFor(id: string): Draft {
+  if (!drafts.has(id)) drafts.set(id, emptyDraft());
+  return drafts.get(id)!;
+}
+
+function resize(el: HTMLTextAreaElement) {
+  el.style.height = 'auto';
+  if (el.value) el.style.height = `${el.scrollHeight}px`;
+}
 
 function renderComposerState() {
-  if (ui.skillId && !S.skills.some((s) => s.id === ui.skillId && !s.disabled)) ui.skillId = null;
+  const skill = S.skills.find(s => s.id === draft.skillId && !s.disabled && conv()?.botIds.some(id => botById(id)?.skillIds.includes(s.id)));
+  if (!skill) draft.skillId = null;
   const running = isRunning(ui.convId);
   const btn = $('#chat .composer .action');
-  const idle = !input().value.trim() && !ui.attachments.length && !ui.skillId;
+  const idle = !input().value.trim() && !draft.attachments.length && !draft.skillId;
   btn.className = `round action ${running ? 'stop' : `send${idle && !rec ? ' idle' : ''}`}`;
   btn.title = running ? '중지' : rec ? '음성 메모 보내기' : '보내기';
   fill(btn, icon(running ? 'stop' : 'send', running ? 16 : 18));
   $('#chat .composer .mic').classList.toggle('on', Boolean(rec));
   $<HTMLButtonElement>('#chat .composer .mic').disabled = Boolean(rec) || Boolean(ui.voiceBusy);
   $('#chat .composer').classList.toggle('recording', Boolean(rec || ui.voiceBusy));
-  const skill = S.skills.find((s) => s.id === ui.skillId);
   if (rec || ui.voiceBusy) {
     const r = rec;
     return fill($('#chat .pending-attach'), h('span', { class: 'chip voice-chip' },
@@ -816,8 +857,8 @@ function renderComposerState() {
         : [h('span', { class: 'rec-dot' }), `음성 메모 녹음 중 · ${clock((Date.now() - (r?.start ?? Date.now())) / 1000)}`, h('button', { class: 'x', title: '녹음 버리기', onclick: discardVoice }, '버리기')]));
   }
   fill($('#chat .pending-attach'),
-    skill ? h('span', { class: 'chip' }, icon('sparkle', 13), skill.name, h('button', { class: 'x', onclick: () => { ui.skillId = null; renderComposerState(); } }, '×')) : null,
-    ...ui.attachments.map((a, i) => h('span', { class: 'chip' }, icon('file', 13), a.name, h('button', { class: 'x', onclick: () => { ui.attachments.splice(i, 1); renderComposerState(); } }, '×'))));
+    skill ? h('span', { class: 'chip' }, icon('sparkle', 13), skill.name, h('button', { class: 'x', onclick: () => { draft.skillId = null; renderComposerState(); } }, '×')) : null,
+    ...draft.attachments.map((a, i) => h('span', { class: 'chip' }, icon('file', 13), a.name, h('button', { class: 'x', onclick: () => { draft.attachments.splice(i, 1); renderComposerState(); } }, '×'))));
 }
 
 // "/" at the start suggests skills; "@" suggests everyone and members (in a group)
@@ -826,12 +867,13 @@ function renderComposerState() {
 const APP_STATUS: Record<string, string> = { connected: '연결됨', auth: '인증 필요', error: '오류', connecting: '연결 중' };
 function suggestions(el: HTMLTextAreaElement = input(), thread = false): Suggestion[] {
   const before = el.value.slice(0, el.selectionStart);
-  const c = currentConv();
+  const c = conv();
+  if (!c) return [];
   const slash = before.match(/^\/([^\s]*)$/);
   if (slash && !thread) {
     const ids = new Set(c.botIds.flatMap((id) => botById(id)?.skillIds || []));
     return S.skills.filter((s) => ids.has(s.id) && !s.disabled && s.name.toLowerCase().startsWith(slash[1].toLowerCase()))
-      .map((s) => ({ label: s.name, icon: 'sparkle', hint: s.description, apply: () => { ui.skillId = s.id; el.value = el.value.slice(before.length); } }));
+      .map((s) => ({ label: s.name, icon: 'sparkle', hint: s.description, apply: () => { draft.skillId = s.id; draft.skillVersion++; el.value = el.value.slice(before.length); } }));
   }
   const at = before.match(/@([^@\n]*)$/);
   if (at) {
@@ -874,8 +916,7 @@ function pick(i: number): void {
   document.querySelector('.suggest')?.remove();
   ui.suggest = null;
   el.focus();
-  if (el === input()) renderComposerState();
-  else el.parentElement?.querySelector('.action')?.classList.remove('idle');
+  el.dispatchEvent(new Event('input'));
 }
 
 // Arrow keys / Enter / Tab / Esc while the suggestion menu is open. True if handled.
@@ -899,62 +940,96 @@ const hideSuggest = () => setTimeout(() => { document.querySelector('.suggest')?
 
 // The microphone chosen in 설정 › 일반, falling back to the system default
 // when it has been unplugged.
-async function openMic(extra: MediaTrackConstraints = {}): Promise<MediaStream> {
-  const id = S.settings.micId;
-  if (id) {
-    try {
-      return await navigator.mediaDevices.getUserMedia({ audio: { ...extra, deviceId: { exact: id } } });
-    } catch {}
-  }
-  return navigator.mediaDevices.getUserMedia({ audio: Object.keys(extra).length ? extra : true });
-}
-
+let mic: { convId: string } | null = null;
 let rec: { media: MediaRecorder; chunks: Blob[]; start: number; stream: MediaStream; timer: ReturnType<typeof setInterval> } | null = null;
-async function startVoice() {
-  if (rec || ui.voiceBusy || vc) return;
-  if (!(await act('micAccess'))) return toast('마이크 권한이 필요해요. 시스템 설정 › 개인정보 보호 및 보안 › 마이크에서 허용해 주세요');
-  let stream;
-  try {
-    stream = await openMic();
-  } catch {
-    return toast('마이크를 시작할 수 없어요');
-  }
+const releaseMic = (stream: MediaStream) => stream.getTracks().forEach(t => t.stop());
+
+function recordAudio(stream: MediaStream, chunks: Blob[]) {
   const media = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
-  rec = { media, chunks: [], start: Date.now(), stream, timer: setInterval(renderComposerState, 500) };
-  media.ondataavailable = (e) => rec?.chunks.push(e.data);
+  media.ondataavailable = e => chunks.push(e.data);
+  // Normal sends install their own stop handler. An unplugged device can stop itself.
+  media.onstop = () => {
+    if (rec?.media !== media && vc?.media !== media) return;
+    discardVoice();
+    toast('마이크 연결이 끊겨 녹음을 종료했어요');
+  };
   media.start(250);
-  renderComposerState();
+  return media;
 }
 
-function stopVoice(): Promise<{ blob: Blob; duration: number }> {
-  const r = rec;
+async function startVoice(chat: boolean) {
+  if (mic || !ui.convId) return;
+  // A → B → A is still a different request, even when the conversation ID matches.
+  const owner = mic = { convId: ui.convId };
+  const audio = chat ? { echoCancellation: true, noiseSuppression: true } : {};
+  const id = S.settings.micId;
+  let stream: MediaStream | undefined;
+  try {
+    const allowed = await act('micAccess');
+    if (mic !== owner) return;
+    if (!allowed) {
+      mic = null;
+      return toast('마이크 권한이 필요해요. 시스템 설정 › 개인정보 보호 및 보안 › 마이크에서 허용해 주세요');
+    }
+    if (id) {
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: { ...audio, deviceId: { exact: id } } }); }
+      catch { if (mic !== owner) return; }
+    }
+    stream ??= await navigator.mediaDevices.getUserMedia({ audio: chat ? audio : true });
+    if (mic !== owner) return releaseMic(stream);
+    if (chat) return startVoiceChat(owner.convId, stream);
+    const chunks: Blob[] = [];
+    const media = recordAudio(stream, chunks);
+    rec = { media, chunks, start: Date.now(), stream, timer: setInterval(renderComposerState, 500) };
+    renderComposerState();
+  } catch {
+    if (mic !== owner) return;
+    if (stream && !vc && !rec) releaseMic(stream);
+    discardVoice();
+    toast('마이크를 시작할 수 없어요');
+  }
+}
+
+function stopVoice(r: NonNullable<typeof rec>) {
   rec = null;
-  if (!r) return Promise.resolve({ blob: new Blob(), duration: 0 });
   clearInterval(r.timer);
-  return new Promise((resolve) => {
-    r.media.onstop = () => { r.stream.getTracks().forEach((t) => t.stop()); resolve({ blob: new Blob(r.chunks, { type: 'audio/webm' }), duration: (Date.now() - r.start) / 1000 }); };
+  const stopped = new Promise<Blob>(resolve => {
+    if (r.media.state === 'inactive') return resolve(new Blob());
+    r.media.onstop = () => resolve(new Blob(r.chunks, { type: 'audio/webm' }));
     r.media.stop();
   });
+  releaseMic(r.stream);
+  return stopped;
 }
 
-async function discardVoice() {
-  if (rec) await stopVoice();
+function discardVoice() {
+  mic = null;
+  ui.voiceBusy = false;
+  if (rec) void stopVoice(rec);
+  if (vc) stopVoiceChat();
   renderComposerState();
 }
 
 async function sendVoice() {
-  const convId = ui.convId;
-  const { blob, duration } = await stopVoice();
-  if (!convId) return;
-  if (duration < 0.6) return renderComposerState();
+  const owner = mic;
+  if (!owner || !rec) return;
+  const duration = (Date.now() - rec.start) / 1000;
   ui.voiceBusy = true;
-  renderComposerState();
   try {
-    const text = await act('transcribe', await toWav16k(blob));
-    if (text) await act('send', convId, text, [], null, { voice: { dataUrl: await blobToDataUrl(blob), duration } });
-  } finally {
-    ui.voiceBusy = false;
+    const stopped = stopVoice(rec);
     renderComposerState();
+    const blob = await stopped;
+    if (mic !== owner || duration < 0.6) return;
+    const wav = await toWav16k(blob);
+    if (mic !== owner) return;
+    const text = await act('transcribe', wav);
+    if (mic !== owner || !text?.trim()) return;
+    const dataUrl = await blobToDataUrl(blob);
+    if (mic === owner) await act('send', owner.convId, text, [], null, { voice: { dataUrl, duration } });
+  } catch {
+    if (mic === owner) toast('녹음 파일을 읽을 수 없어요');
+  } finally {
+    if (mic === owner) discardVoice();
   }
 }
 
@@ -976,59 +1051,64 @@ type VoiceChat = {
   silentSince: number;
   start: number;
   raf: number;
-  after: number;
-  sawRunning: boolean;
+  messageId?: string;
 };
 let vc: VoiceChat | null = null;
 const VC_LABEL = { listening: '듣는 중', transcribing: '받아 적는 중', thinking: '생각 중', speaking: '말하는 중' };
 
-async function startVoiceChat() {
-  if (vc || rec || !ui.convId) return;
-  const convId = ui.convId;
-  if (!(await act('micAccess'))) return toast('마이크 권한이 필요해요. 시스템 설정 › 개인정보 보호 및 보안 › 마이크에서 허용해 주세요');
-  let stream;
-  try {
-    stream = await openMic({ echoCancellation: true, noiseSuppression: true });
-  } catch {
-    return toast('마이크를 시작할 수 없어요');
-  }
+function startVoiceChat(convId: string, stream: MediaStream) {
   const ctx = new AudioContext();
-  const analyser = ctx.createAnalyser();
-  analyser.fftSize = 1024;
-  ctx.createMediaStreamSource(stream).connect(analyser);
-  vc = { convId, stream, ctx, analyser, buf: new Float32Array(1024), level: 0, state: 'listening', media: null, chunks: [], voiced: 0, silentSince: 0, start: Date.now(), raf: 0, after: 0, sawRunning: false };
+  let analyser: AnalyserNode;
+  try {
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+  } catch (err) {
+    void ctx.close();
+    throw err;
+  }
+  vc = { convId, stream, ctx, analyser, buf: new Float32Array(1024), level: 0, state: 'listening', media: null, chunks: [], voiced: 0, silentSince: 0, start: Date.now(), raf: 0 };
   vcListen();
 }
 
 function stopVoiceChat() {
   if (!vc) return;
-  speechSynthesis.cancel();
-  cancelAnimationFrame(vc.raf);
-  if (vc.media?.state === 'recording') vc.media.stop();
-  vc.stream.getTracks().forEach((t) => t.stop());
-  vc.ctx.close();
+  const v = vc;
   vc = null;
+  mic = null;
+  speechSynthesis.cancel();
+  cancelAnimationFrame(v.raf);
+  if (v.media?.state === 'recording') v.media.stop();
+  releaseMic(v.stream);
+  void v.ctx.close();
   renderVoiceChat();
 }
 
 function vcListen() {
   const v = vc;
-  if (!v) return;
+  if (!v || v.media?.state === 'recording') return;
   Object.assign(v, { state: 'listening', chunks: [], voiced: 0, silentSince: 0, start: Date.now() });
-  const media = new MediaRecorder(v.stream, { mimeType: 'audio/webm;codecs=opus' });
-  v.media = media;
-  media.ondataavailable = (e) => v.chunks.push(e.data);
-  media.start(250);
+  let media: MediaRecorder;
+  try {
+    media = v.media = recordAudio(v.stream, v.chunks);
+  } catch {
+    toast('마이크를 시작할 수 없어요');
+    return stopVoiceChat();
+  }
   renderVoiceChat();
   const tick = () => {
-    if (vc !== v || v.state !== 'listening') return;
+    if (vc !== v || v.state !== 'listening' || media.state === 'inactive') return;
     v.analyser.getFloatTimeDomainData(v.buf);
     const rms = Math.sqrt(v.buf.reduce((a, x) => a + x * x, 0) / v.buf.length);
     v.level = Math.min(1, rms * 12);
     const now = Date.now();
     if (rms > 0.02) { v.voiced += 1; v.silentSince = 0; } else if (v.voiced > 8) {
       v.silentSince ||= now;
-      if (now - v.silentSince > 1200) return vcFinish(v, media);
+      if (now - v.silentSince > 1200) return vcFinish(v, media).catch(() => {
+        if (vc !== v) return;
+        toast('녹음 파일을 읽을 수 없어요');
+        stopVoiceChat();
+      });
     }
     const bar = document.querySelector<HTMLElement>('.voice-chat .level');
     if (bar) bar.style.transform = `scaleX(${0.08 + v.level})`;
@@ -1043,29 +1123,38 @@ async function vcFinish(v: VoiceChat, media: MediaRecorder) {
   const duration = (Date.now() - v.start) / 1000;
   const blob = await new Promise<Blob>((resolve) => { media.onstop = () => resolve(new Blob(v.chunks, { type: 'audio/webm' })); media.stop(); });
   if (vc !== v) return;
-  const text = await act('transcribe', await toWav16k(blob)).catch(() => '');
+  const wav = await toWav16k(blob);
+  if (vc !== v) return;
+  const text = await act('transcribe', wav);
   if (vc !== v) return;
   if (!text?.trim() || isRunning(v.convId)) return vcListen();
-  Object.assign(v, { state: 'thinking', after: S.convs.find((c) => c.id === v.convId)?.messages.length || 0, sawRunning: false });
+  const dataUrl = await blobToDataUrl(blob);
+  if (vc !== v) return;
+  const sent = await act('send', v.convId, text, [], null, { voice: { dataUrl, duration }, voiceChat: true });
+  if (vc !== v) return;
+  if (typeof sent !== 'string') return stopVoiceChat();
+  v.messageId = sent;
+  v.state = 'thinking';
   renderVoiceChat();
-  const sent = await act('send', v.convId, text, [], null, { voice: { dataUrl: await blobToDataUrl(blob), duration }, voiceChat: true });
-  if (!sent && vc === v) stopVoiceChat();
 }
 
 // Called on every state update: once the reply is in, read it out.
 function renderVoiceChat() {
   const el = $('#chat .voice-chat');
   const v = vc;
-  if (v?.state === 'thinking') {
-    if (isRunning(v.convId)) v.sawRunning = true;
-    else if (v.sawRunning) {
-      const c = S.convs.find((x) => x.id === v.convId);
-      const reply = (c?.messages.slice(v.after) || []).filter((m) => m.role === 'assistant' && !m.threadOf && (m.content || m.error)).map((m) => m.content || '오류가 났어요').join(' ');
+  if (v?.state === 'thinking' && !isRunning(v.convId)) {
+    // A fast turn may share a single state update with the next typed message.
+    const messages = conv()?.messages || [];
+    const at = messages.findLastIndex(m => m.id === v.messageId && m.voiceChat);
+    if (at >= 0) {
+      let end = at + 1;
+      while (end < messages.length && messages[end].role !== 'user') end++;
+      const reply = messages.slice(at + 1, end).filter((m) => m.role === 'assistant' && !m.threadOf && (m.content || m.error)).map((m) => m.content || '오류가 났어요').join(' ');
       v.state = 'speaking';
       const u = new SpeechSynthesisUtterance(reply.replace(/```[\s\S]*?```/g, ' 코드 생략 ').replace(/[#*`>_|]/g, ' ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') || '답이 없어요');
       u.lang = 'ko-KR';
       u.voice = speechSynthesis.getVoices().find((x) => x.lang.startsWith('ko')) || null;
-      u.onend = () => { if (vc?.state === 'speaking') vcListen(); };
+      u.onend = () => { if (vc === v && v.state === 'speaking') vcListen(); };
       speechSynthesis.speak(u);
     }
   }
@@ -1074,7 +1163,7 @@ function renderVoiceChat() {
   if (!v) return fill(el);
   const bot = botById(S.convs.find((c) => c.id === v.convId)?.botIds[0]);
   fill(el, bot ? avatar(bot, 22) : null,
-    h('span', { class: 'grow' }, `음성 채팅 · ${VC_LABEL[v.state]}`, v.convId !== ui.convId ? h('span', { class: 'muted' }, ` (${bot?.name || ''})`) : null),
+    h('span', { class: 'grow' }, `음성 채팅 · ${VC_LABEL[v.state]}`),
     v.state === 'listening' ? h('span', { class: 'meter-wrap' }, h('span', { class: 'level' })) : null,
     v.state === 'speaking' ? h('button', { class: 'btn ghost', onclick: () => { speechSynthesis.cancel(); vcListen(); } }, '건너뛰기') : null,
     h('button', { class: 'btn ghost danger', onclick: stopVoiceChat }, '끝내기'));
@@ -1083,28 +1172,49 @@ function renderVoiceChat() {
 async function submit() {
   const convId = ui.convId;
   if (!convId) return;
-  if (isRunning(convId)) return act('stop', convId);
+  if (isRunning(convId)) return toast('Bot이 답하는 중이에요. 끝나면 보내 주세요');
+  if (ui.voiceBusy) return;
   if (rec) return sendVoice();
-  const text = input().value.trim();
-  if (!text && !ui.attachments.length && !ui.skillId) return;
-  const skill = S.skills.find((s) => s.id === ui.skillId);
-  const sent = await act('send', convId, text || (skill ? `/${skill.name}` : '첨부 파일을 확인해 주세요'), ui.attachments, ui.skillId);
-  if (!sent || ui.convId !== convId) return;
-  input().value = '';
-  input().style.height = 'auto';
-  ui.attachments = [];
-  ui.skillId = null;
-  renderComposerState();
+  await sendDraft(draft, convId);
+}
+
+async function sendDraft(owner: Draft, convId: string, threadOf?: string) {
+  const { text, skillId, textVersion, skillVersion } = owner;
+  const files = owner.attachments.slice();
+  if (owner.sending || (!text.trim() && !files.length && !skillId)) return;
+  const skill = S.skills.find(s => s.id === skillId);
+  const content = text.trim() || (skill ? `/${skill.name}` : '첨부 파일을 확인해 주세요');
+  owner.sending = true;
+  const ok = threadOf ? await act('send', convId, content, [], null, { threadOf })
+    : await act('send', convId, content, files, skillId);
+  owner.sending = false;
+  if (!ok) return;
+  // The user may have switched chats or started the next message before the reply.
+  if (owner.textVersion === textVersion) owner.text = '';
+  owner.attachments = owner.attachments.filter(a => !files.includes(a));
+  if (owner.skillVersion === skillVersion) owner.skillId = null;
+  if (convId !== ui.convId) return renderConvList();
+  const el = threadOf ? (ui.threadId === threadOf && ui.threadEls?.ta) : owner === draft && input();
+  if (!el) return;
+  if (!owner.text) { el.value = ''; resize(el); }
+  if (threadOf) el.parentElement?.querySelector('.action')?.classList.toggle('idle', !owner.text.trim());
+  else renderComposerState();
 }
 
 function buildComposer() {
   const plus: HTMLElement = h('button', { class: 'round plain', title: '추가', onclick: () => popover(plus, [
-    { icon: 'clip', label: '파일 첨부', onclick: async () => { ui.attachments.push(...(await act('pickAttachments') || [])); renderComposerState(); } },
-    { icon: 'sparkle', label: '스킬 사용', onclick: () => { input().value = '/'; input().focus(); renderSuggest(); } },
+    { icon: 'clip', label: '파일 첨부', onclick: async () => {
+      const owner = draft;
+      const files = await act('pickAttachments');
+      if (files?.length) owner.attachments.push(...files);
+      if (owner === draft) renderComposerState();
+      else if (files?.length) renderConvList();
+    } },
+    { icon: 'sparkle', label: '스킬 사용', onclick: () => { input().value = '/' + input().value; input().setSelectionRange(1, 1); input().focus(); input().dispatchEvent(new Event('input')); } },
   ], { place: 'above' }) }, icon('plus', 18));
-  const textarea = h('textarea', {
+  const textarea: HTMLTextAreaElement = h('textarea', {
     rows: 1,
-    oninput: (e) => { const el = e.target as unknown as HTMLTextAreaElement; el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px`; renderSuggest(); renderComposerState(); },
+    oninput: () => { draft.text = textarea.value; draft.textVersion++; resize(textarea); renderSuggest(); renderComposerState(); },
     onkeydown: (e) => {
       if (suggestKeys(e)) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
@@ -1121,9 +1231,9 @@ function buildComposer() {
       h('div', { class: 'voice-chat' }),
       h('div', { class: 'pending-attach' }),
       h('div', { class: 'composer' }, plus, textarea,
-        h('button', { class: 'round plain', title: '음성 채팅', onclick: startVoiceChat }, icon('wave', 18)),
-        h('button', { class: 'round plain mic', title: '음성 메모 녹음', onclick: startVoice }, icon('mic', 18)),
-        h('button', { class: 'round action send', onclick: submit }))));
+        h('button', { class: 'round plain', title: '음성 채팅', onclick: () => startVoice(true) }, icon('wave', 18)),
+        h('button', { class: 'round plain mic', title: '음성 메모 녹음', onclick: () => startVoice(false) }, icon('mic', 18)),
+        h('button', { class: 'round action send', onclick: () => ui.convId && isRunning(ui.convId) ? act('stop', ui.convId) : submit() }))));
 }
 
 // ---------- right panel ----------
@@ -1261,7 +1371,10 @@ async function renderPanel(force = false) {
   }
   const thread = ui.threadId && threadView(c);
   if (thread) {
-    if (el.firstChild !== thread) fill(el, thread);
+    if (el.firstChild !== thread) {
+      fill(el, thread);
+      if (ui.threadEls) resize(ui.threadEls.ta);
+    }
     return;
   }
   if (!force && editing(el)) return;
@@ -1562,7 +1675,7 @@ function openConfigure(bot: Bot) {
     h('div', { class: 'label' }, '역할'), h('div', { class: 'muted small' }, '이 Bot이 무엇을 하는지, 어떻게 일해야 하는지 적어주세요.'), prompt,
     h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, '모델'), model),
     h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, '대체 모델', h('div', { class: 'muted small' }, '사용 한도나 요청 제한으로 모델을 쓸 수 없을 때 한 번 대신 써요')), fallback),
-    h('label', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, '초안', h('div', { class: 'muted small' }, '메일·메시지처럼 외부 앱에 쓰기 전에 고칠 수 있는 초안을 보여줘요')), toggle(drafts, (v) => { drafts = v; })),
+    h('label', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, '초안', h('div', { class: 'muted small' }, '외부 앱에 보내기 전에 내용을 확인하고 고칠 수 있어요. 끄면 다음 요청부터 초안 확인을 건너뛸 수 있어요.')), toggle(drafts, (v) => { drafts = v; })),
     h('h3', {}, '스킬'), skills.length ? skills.map((s) => switchRow(s.name, skillIds, s.id, icon('sparkle', 15))) : h('div', { class: 'muted small' }, '스킬이 없어요. 설정 › 스킬에서 추가하세요.'),
     h('h3', {}, '앱'), S.mcpServers.length ? S.mcpServers.map((s) => switchRow(s.name, serverIds, s.id, h('span', { class: `status ${S.mcpStatus[s.id]?.status || ''}` }))) : h('div', { class: 'muted small' }, h('button', { class: 'btn ghost', onclick: () => { closeModal(); openApps(); } }, '앱 연결하기')),
     h('div', { class: 'btns', style: 'margin-top:20px' },
@@ -1583,15 +1696,29 @@ function select(id: string | null | undefined, remember = true): void {
     ui.history.list = [...ui.history.list.slice(0, ui.history.index + 1), id];
     ui.history.index = ui.history.list.length - 1;
   }
-  if (id !== ui.convId) { ui.threadId = null; ui.threadEls = null; ui.keepUnread = null; ui.exchange = null; }
-  ui.convId = id;
-  ui.attachments = [];
-  ui.skillId = null;
+  changeChat(id);
   if (S.convs.some((c) => c.id === id)) render(true); // a just-created chat renders with the next state
 }
 
+function changeChat(id: string | null) {
+  if (id === ui.convId) return;
+  if (mic) discardVoice();
+  ui.threadId = null;
+  ui.threadEls = null;
+  ui.keepUnread = null;
+  ui.exchange = null;
+  ui.suggest = null;
+  document.querySelector('.suggest')?.remove();
+  $('#chat .thread').replaceChildren();
+  ui.convId = id;
+  draft = id ? draftFor(id) : emptyDraft();
+  input().value = draft.text;
+  resize(input());
+  renderComposerState();
+}
+
 function render(force = false) {
-  if (!S.convs.some((c) => c.id === ui.convId)) ui.convId = [...S.convs].sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
+  if (!conv()) changeChat([...S.convs].sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null);
   // Reading the open chat (window focused) marks it read, unless the user just marked it unread.
   const open = S.convs.find((c) => c.id === ui.convId);
   if (open?.unread && ui.keepUnread !== open.id && document.hasFocus()) act('updateConv', open.id, { unread: false });
@@ -1677,6 +1804,14 @@ function receive(state: Broadcast) {
     document.querySelectorAll('.link-previews').forEach(el => el.remove());
   }
   const first = !S;
+  if (S?.convs !== state.convs && drafts.size) {
+    const chats = new Map(state.convs.map(c => [c.id, c]));
+    for (const key of drafts.keys()) {
+      const [id, root] = key.split('/');
+      const c = chats.get(id);
+      if (!c || (root && !c.messages.some(m => m.id === root))) drafts.delete(key);
+    }
+  }
   for (const convId of S?.runtime.running || []) {
     const botId = S.runtime.active?.[convId]?.botId;
     if (botId && !state.runtime.running.includes(convId)) {
@@ -1733,10 +1868,12 @@ function step(dir: number) {
 }
 
 function travel(dir: number) {
-  const i = ui.history.index + dir;
-  if (i < 0 || i >= ui.history.list.length) return;
-  ui.history.index = i;
-  select(ui.history.list[i], false);
+  const { list, index } = ui.history;
+  for (let i = index + dir; i >= 0 && i < list.length; i += dir) {
+    if (list[i] === ui.convId || !S.convs.some(c => c.id === list[i])) continue;
+    ui.history.index = i;
+    return select(list[i], false);
+  }
 }
 
 // Opens the chat (and thread) holding a message and flashes it: ⌘K results.

@@ -367,7 +367,7 @@ const VIEWS: Record<Tab, () => Child[]> = {
         row('이 컴퓨터에서 실행', select(S.settings.computerAccess, [['allow', '항상 허용'], ['ask', '먼저 묻기'], ['deny', '허용 안 함']], (v) => set({ computerAccess: v })),
           'Claude는 명령 실행 전에 승인을 요청할 수 있어요. ChatGPT는 ‘먼저 묻기’에서 네트워크 없이 작업 폴더에만 쓰고, ‘허용 안 함’에서는 읽기만 해요.'),
         row('내 계정 앱에 쓰기 차단', toggle(S.settings.blockAccountWrites !== false, (v) => set({ blockAccountWrites: v })),
-          '연결된 앱의 쓰기 작업과 Git 푸시를 차단해요. ChatGPT의 네트워크 사용 명령도 막고, 네트워크가 허용된 ChatGPT 작업은 중단해요. Claude가 실행하는 별도 스크립트는 모두 걸러낼 수 없어요.')),
+          'Mail 초안 열기, 연결된 앱의 쓰기 작업과 Git 푸시를 차단해요. ChatGPT의 네트워크 사용 명령도 막고, 네트워크가 허용된 ChatGPT 작업은 중단해요. Claude가 실행하는 별도 스크립트는 모두 걸러낼 수 없어요.')),
       ...secretsSection(),
       h('h3', {}, '기기 관리'),
       h('div', { class: 'group' }, h('div', { class: 'srow' }, icon('monitor', 18),

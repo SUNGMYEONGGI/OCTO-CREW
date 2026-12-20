@@ -8,6 +8,7 @@ import { StateSync } from '../src/main/state-sync';
 import * as store from '../src/main/store';
 import type { Message } from '../src/shared/types';
 import { snapshot } from './snapshot';
+import { composerSmoke } from './composer';
 import { describe, nextRun } from '../src/shared/schedule';
 
 async function smoke() {
@@ -26,7 +27,7 @@ async function smoke() {
   store.save(file, initial);
 
   const win = new BrowserWindow({
-    show: false, width: 1440, height: 960,
+    show: false, width: 960, height: 600,
     webPreferences: { preload: path.join(out, 'preload.cjs'), contextIsolation: true, sandbox: true },
   });
   const page = win.webContents;
@@ -37,6 +38,9 @@ async function smoke() {
     if (cancel) errors.push(`Blocked external request: ${url}`);
     done({ cancel });
   });
+
+  await composerSmoke(page, path.join(out, 'renderer/index.html'));
+  win.setSize(1440, 960);
 
   // The production main process probes local provider accounts on launch.
   const state = store.load(file);
@@ -575,6 +579,14 @@ async function smoke() {
     const lines = [...document.querySelectorAll('#chat .sent-line')];
     return lines.length === 2 && lines[0].innerText === 'Mail · 결과 미확인' && lines[1].innerText.includes('보냄');
   })()`, 'Expected distinct statuses for unconfirmed and successful empty replies');
+  const mail: Message = { id: 'uncertain', role: 'tool', name: 'mcp__octocrew__mail_draft', ts: Date.now(), content: '', outcome: 'unknown' };
+  chat.messages.push(mail, { ...mail, id: 'cancel', outcome: 'interrupted' }, { ...mail, id: 'no', effect: 'deny', outcome: 'refused' });
+  sync.change();
+  await expectPage(`(() => {
+    const lines = [...document.querySelectorAll('#chat .sent-line')].slice(2).map(el => el.innerText);
+    return lines.length === 3 && lines.slice(0, 2).every(s => s.includes('결과 미확인') && s.includes('임시 보관함')) &&
+      lines[2].includes('거부됨') && !lines[2].includes('미확인');
+  })()`, 'Mail handoffs need a check-before-retry warning separate from a refusal');
   await page.executeJavaScript(`[...document.querySelectorAll('#panel .tab')].find(b => b.innerText === '컴퓨터').click()`);
   await expectPage(`document.querySelector('#panel .badge.interrupted')?.innerText.includes('중단')`, 'Expected interrupted audit entry');
   assert.deepEqual(errors, []);
