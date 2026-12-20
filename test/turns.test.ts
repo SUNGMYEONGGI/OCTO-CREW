@@ -1379,6 +1379,48 @@ test('Claude hands off one edited Mail draft only for the exact reviewed request
   assert.equal((await late).effect, 'deny');
 });
 
+test('Mail automation failure stays unconfirmed for both engines while an explicit refusal stays refused', async t => {
+  const { open } = await import('../src/main/mail');
+  const name = 'mcp__octocrew__mail_draft';
+  const args = { to: 'a@example.org', subject: 'test', body: 'body' };
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  const { actions, chat, calls, state, runtime } = setup(t, {
+    claude: () => done,
+    openMail: (draft, check) => open(draft, check, async () => { throw new Error('timeout'); }),
+  });
+  state.settings.blockAccountWrites = false;
+  actions.send(chat.id, 'prepare');
+  await setImmediate();
+  const turn = calls[0];
+  const client = await appClient(t, turn);
+  use(turn, 'handoff', name);
+  const pending = turn.gate({ id: 'handoff', name, args });
+  await setImmediate();
+  actions.resolveApproval(runtime.pending[0].id, 'allow', args);
+  assert.equal((await pending).effect, 'allow');
+  const response = await client.callTool({ name: 'mail_draft', arguments: args });
+  assert.ok(response.isError);
+  const text = (response.content as { text: string }[])[0].text;
+  result(turn, 'handoff', text, true);
+  finish();
+  await setImmediate();
+  assert.equal(state.audit[0].outcome, 'unknown');
+  assert.equal(chat.messages.find(m => m.toolCallId === 'handoff')?.outcome, 'unknown');
+  assert.equal(runtime.history[0].ok, false);
+
+  const codex = await codexSetup(t, async ({ on }) => {
+    const item = { type: 'mcp_tool_call' as const, server: 'octocrew', tool: 'mail_draft', arguments: args };
+    on({ type: 'item.completed', item: { ...item, id: 'uncertain', status: 'failed', error: { message: text } } });
+    on({ type: 'item.completed', item: { ...item, id: 'deny', status: 'failed', error: { message: 'OCTO CREW에서 실행을 거부했어요.' } } });
+    on({ type: 'item.completed', item: { ...item, id: 'before', status: 'failed', error: { message: 'invalid attachment' } } });
+    return 'mail';
+  });
+  codex.actions.send(codex.chat.id, 'prepare');
+  await setImmediate();
+  assert.deepEqual(codex.state.audit.map(a => a.outcome), ['unknown', 'refused', 'error']);
+});
+
 test('Codex cannot reuse approval after revocation, a stop, forged attachments or an explicit refusal', async t => {
   let finish!: () => void;
   const done = new Promise<void>(resolve => { finish = resolve; });

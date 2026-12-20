@@ -31,7 +31,7 @@ import os from 'node:os';
 import type { ThreadEvent, ThreadItem, Usage as CodexUsage } from '@openai/codex-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { monthlyBudget } from '../shared/budget';
-import { APP_TOOLS, MAIL_DRAFT } from '../shared/types';
+import { APP_TOOLS, MAIL_DRAFT, MAIL_UNCONFIRMED } from '../shared/types';
 import type {
   ActiveRun, Approval, Attachment, Bot, BotStatus, Broadcast, Conv, Effect, Handoff, Initiator, LoginStatus, McpServer, Message, ModelInfo,
   Chart, Provider, Routine, Rule, RunRecord, Section, Session, Settings, SharedTemplate, Skill, State, Usage,
@@ -670,6 +670,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     const args = (msg.args || {}) as Record<string, string>;
     const missing = output === undefined;
     if (msg.effect === 'deny') msg.outcome = 'refused';
+    // Either SDK may forward only the text of a failed MCP call.
+    else if (name === MAIL_DRAFT && output?.includes(MAIL_UNCONFIRMED)) msg.outcome = 'unknown';
     else if (missing) msg.outcome = sender.signal.aborted || status === 'interrupted' ? 'interrupted' : 'unknown';
     else msg.outcome = status;
     // The tool returns the excerpt to this model. Shared transcript and audit store no document text.

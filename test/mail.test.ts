@@ -111,10 +111,14 @@ test('Mail receives only reviewed bytes and literal input. Staging is private an
   assert.equal(message.subject, draft.subject);
   assert.equal(message.content, draft.body);
   assert.ok(!fs.existsSync(path.dirname(staged)));
-  await assert.rejects(open(approved, check, async input => {
+  const controller = new AbortController();
+  const revocable = { ...approved, signal: controller.signal };
+  await assert.rejects(open(revocable, check, async (input, signal) => {
     staged = JSON.parse(input).attachments[0];
-    throw new Error('failure');
-  }));
+    controller.abort();
+    signal.throwIfAborted();
+  }), /다시 시도하기 전에.*임시 보관함/);
   assert.ok(!fs.existsSync(path.dirname(staged)));
+  await assert.rejects(open(revocable, check, assert.fail), { name: 'AbortError' });
   await assert.rejects(open(approved, () => { throw new Error('revoked'); }, assert.fail), /revoked/);
 });

@@ -1,6 +1,6 @@
 import type { FileEntry } from '../main/tools';
 import { ASSISTANT_RULES, CATEGORIES, TEMPLATES, type BotTemplate } from './templates';
-import { APP_SERVER, APP_TOOLS, MAIL_DRAFT, mcpSlug } from '../shared/types';
+import { APP_SERVER, APP_TOOLS, MAIL_DRAFT, MAIL_UNCONFIRMED, mcpSlug } from '../shared/types';
 import type { ActiveRun, Approval, Attachment, AuditEntry, Bot, Broadcast, Conv, Handoff, LinkPreview, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
 import { openSettings, renderSettings, planUsage, refreshUsage, confirmLogout, SETTINGS_TABS } from './settings';
 import { openApps, renderApps, serverTile } from './apps';
@@ -329,7 +329,9 @@ function sentLine(m: Message): HTMLElement {
 }
 
 function toolItem(c: Conv, m: Message): HTMLElement | null {
+  if (m.name === MAIL_DRAFT && m.outcome === 'refused') return h('div', { class: 'sent-line' }, 'Mail 초안 · 거부됨');
   if (m.outcome === 'interrupted' || m.outcome === 'unknown') {
+    if (m.name === MAIL_DRAFT) return h('div', { class: 'sent-line unconfirmed' }, `${outcomeLabel[m.outcome]} · ${MAIL_UNCONFIRMED}`);
     const server = m.sent && appOf(m.name || '')?.[1];
     const label = server ? appLabel(server) : shortTool(m.name || '');
     return h('div', { class: 'sent-line unconfirmed' }, `${label} · ${outcomeLabel[m.outcome]}`);

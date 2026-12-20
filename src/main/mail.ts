@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { MAIL_UNCONFIRMED } from '../shared/types';
 import { readBounded } from './files';
 
 const header = z.string().min(1).max(512).regex(/^[^\p{Cc}\p{Cf}\u2028\u2029]+$/u);
@@ -58,9 +59,8 @@ mail.activate();`;
 
 function compose(input: string, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const fail = () => reject(new Error('Mail 작성 창을 확인해 주세요. 창이 열리지 않으면 시스템 설정에서 Mail 자동화 권한을 확인해 주세요'));
-    const child = execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], { timeout: 60_000, signal }, err => err ? fail() : resolve());
-    child.stdin!.on('error', fail).end(input);
+    const child = execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], { timeout: 60_000, signal }, err => err ? reject(err) : resolve());
+    child.stdin!.on('error', reject).end(input);
   });
 }
 
@@ -76,7 +76,12 @@ export async function open({ files, edited, signal }: Approved, check: () => voi
     }
     check();
     signal.throwIfAborted();
-    await run(JSON.stringify({ ...edited, attachments }), signal);
+    // Mail may create the draft before adding attachments or returning control.
+    try {
+      await run(JSON.stringify({ ...edited, attachments }), signal);
+    } catch {
+      throw new Error(MAIL_UNCONFIRMED + ' 창이 열리지 않으면 시스템 설정에서 Mail 자동화 권한을 확인해 주세요.');
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
