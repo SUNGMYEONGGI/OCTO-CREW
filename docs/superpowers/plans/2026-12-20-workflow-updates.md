@@ -48,9 +48,9 @@
 
 ### Task 5: develop PR 코드 리뷰
 
-- [ ] 기존 PR의 검토 생략 사유와 설정 부재를 확인한다. 기본 브랜치 외에는 정확한 `develop`만 일치해야 한다.
-- [ ] `.coderabbit.yaml`의 `reviews.auto_review.base_branches`에 `^develop$`를 추가한다. 공식 스키마와 브랜치 예시로 확인한다. `README.md`와 `TODO.md`에 사용법과 검증 범위를 기록한다.
-- [ ] 공통 검사를 통과하면 #114와 변경 기록을 커밋한다.
+- [x] 기존 PR의 검토 생략 사유와 설정 부재를 확인한다. 기본 브랜치 외에는 정확한 `develop`만 일치해야 한다.
+- [x] `.coderabbit.yaml`의 `reviews.auto_review.base_branches`에 `^develop$`를 추가한다. 공식 스키마와 브랜치 예시로 확인한다. `README.md`와 `TODO.md`에 사용법과 검증 범위를 기록한다.
+- [x] 공통 검사를 통과하면 #114와 변경 기록을 커밋한다.
 
 ## 병합 전후 확인
 
