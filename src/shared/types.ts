@@ -126,6 +126,7 @@ export interface Session {
   id: string | null;
   cursor: number;
   skillIds?: string[];
+  claudeCostUsd?: number; // last cumulative estimate for this session
   engine?: 'claude' | 'codex';
   codexUsage?: Pick<Usage, 'inputTokens' | 'outputTokens'>; // last totals for this thread
 }
@@ -282,6 +283,7 @@ export interface Settings {
   accent: string;
   spellcheck: boolean;
   notifications: boolean;
+  monthlyLimitUsd: number;
   pauseRoutinesWhenIdle: boolean;
   routineIdleHours: number;
   timezone: string;
@@ -318,6 +320,7 @@ export interface State {
   rules: Rule[];
   audit: AuditEntry[];
   usage: Usage;
+  apiSpend: Record<string, number>; // local YYYY-MM, API estimates only
 }
 
 // ----- what the main process broadcasts -----

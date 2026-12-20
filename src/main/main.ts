@@ -27,6 +27,7 @@ import { pendingPrompt, mentionedBots, mentionedApps } from './transcript';
 import os from 'node:os';
 import type { ThreadEvent, ThreadItem, Usage as CodexUsage } from '@openai/codex-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { monthlyBudget } from '../shared/budget';
 import { APP_TOOLS } from '../shared/types';
 import type {
   ActiveRun, Approval, Attachment, Bot, BotStatus, Broadcast, Conv, Effect, Handoff, Initiator, LoginStatus, McpServer, Message, ModelInfo,
@@ -396,6 +397,26 @@ function agentEnv(secrets: SecretStore): NodeJS.ProcessEnv {
   return providers.env(process.env, provider, providerKey(secrets, provider?.id), Object.keys(userSecretsFrom(secrets)));
 }
 
+const LIMIT = '월 API 사용 한도에 도달했어요. 설정 › 사용량 및 청구에서 한도를 변경해 주세요.';
+const usesApi = (model: string) => model.startsWith('openai:') ? chatgptStatus?.plan === 'API' : (activeProvider()?.kind ?? 'claude') !== 'claude';
+const overBudget = (model: string) => usesApi(model) && monthlyBudget(state).blocked;
+const pausedBot = (id: string) => overBudget(findBot(id)?.model || state.settings.model);
+function checkBudget(ids: string[]) {
+  if (ids.length && ids.every(pausedBot)) throw new Error(LIMIT);
+}
+
+function recordCost(usd: number) {
+  if (!Number.isFinite(usd) || usd <= 0) return;
+  const { month, spent } = monthlyBudget(state);
+  state.apiSpend[month] = Number((spent + usd).toFixed(10));
+  sync.change();
+}
+
+function helperOptions(secrets: SecretStore) {
+  if (overBudget('')) throw new Error(LIMIT);
+  return { env: agentEnv(secrets), onCost: usesApi('') ? recordCost : undefined };
+}
+
 // A conversation summary is shared by all members. Never embed a Bot's private skill body in it.
 const promptOpts = (bot?: Bot) => ({
   bots: state.bots, userName: state.settings.userName,
@@ -418,7 +439,7 @@ async function replayPrompt(conv: Conv, signal: AbortSignal, bot: Bot): Promise<
     const older = pendingPrompt({ kind: 'group', messages: conv.messages.slice(from, cut) }, null, promptOpts()).text;
     try {
       const text = await runChild(signal, (abortController) => agent.summarize({
-        previous: conv.summary?.text, text: older.slice(-200_000), env: agentEnv(readSecrets()), abortController,
+        previous: conv.summary?.text, text: older.slice(-200_000), ...helperOptions(readSecrets()), abortController,
       }));
       if (signal.aborted) return full;
       conv.summary = { upto: cut, text, ts: Date.now(), excludesSkills: true };
@@ -457,6 +478,10 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   // ChatGPT models run on Codex; switching engines starts a new session that
   // gets the whole chat so far.
   const model = modelOverride || bot.model || state.settings.model;
+  if (overBudget(model)) {
+    conv.messages.push({ id: store.id('msg'), role: 'assistant', botId: bot.id, content: '', error: LIMIT, ts: Date.now(), ...tag });
+    return false;
+  }
   const engine: 'codex' | 'claude' = model.startsWith('openai:') ? 'codex' : 'claude';
   const activity: BotStatus = { phase: 'thinking' };
   runtime.active[conv.id].statuses[bot.id] = activity;
@@ -467,7 +492,10 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     ? existing.skillIds.some(id => !skillIds.includes(id))
     : conv.messages.some(m => (m.skillId && !skillIds.includes(m.skillId)) ||
         (m.role === 'tool' && m.botId === bot.id && m.name === APP_TOOLS + 'use_skill')));
-  const session: Session = existing && !revoked && (existing.engine || 'claude') === engine ? existing : { id: null, cursor: 0, engine };
+  // A legacy session has no cost baseline. Replaying it avoids billing its entire history.
+  const unpriced = existing?.id && engine === 'claude' && usesApi(model) && existing.claudeCostUsd === undefined;
+  const session: Session = existing && !revoked && !unpriced && (existing.engine || 'claude') === engine ? existing : { id: null, cursor: 0, engine };
+  let paid = false;
   const cursorBefore = session.cursor;
   // The last message this prompt covers. Team members can answer at the same
   // time, so the cursor moves only past what this bot was actually shown.
@@ -553,7 +581,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     const decision = await authorize({ ...call, botId: bot.id, initiator }, {
       state, servers, turnKeys, signal: toolSignal,
       where: { cwd: ws, dataDir: dataDir(), home: os.homedir(), workspaces: workspacesDir() },
-      judge: (rules) => runChild(toolSignal, (abortController) => agent.judgeRules({ rules, call, env: agentEnv(secrets), abortController })),
+      judge: (rules) => runChild(toolSignal, (abortController) => agent.judgeRules({ rules, call, ...helperOptions(secrets), abortController })),
       skipDraft: () => (initiator === 'user' && useMeetingReply(bot.id, conv.id, call, servers)) || bot.drafts === false,
     }, () => askApproval(conv, bot, call, toolSignal));
     if (toolSignal.aborted) return { effect: 'deny' };
@@ -672,7 +700,10 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       return;
     }
     if (parent && m.type !== 'assistant') return;
-    if (m.type === 'system' && m.subtype === 'init') session.id = m.session_id;
+    if ((m.type === 'system' && m.subtype === 'init') || m.type === 'result') {
+      if (session.id !== m.session_id) session.claudeCostUsd = 0;
+      session.id = m.session_id;
+    }
     if (m.type === 'stream_event') {
       const ev = m.event;
       if (ev.type === 'message_start') { current = entryFor(ev.message.id); activity.phase = 'thinking'; }
@@ -703,9 +734,19 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     }
     if (m.type === 'result') {
       for (const denial of m.permission_denials || []) refuse(denial.tool_use_id);
-      session.id = m.session_id;
       const u = m.usage;
-      countUsage(bot.id, model, m.total_cost_usd || 0, (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), u.output_tokens || 0);
+      // Claude reports a session total, including resumed turns. Startup errors can report zero.
+      const total = m.total_cost_usd;
+      let delta = 0;
+      if (Number.isFinite(total) && total > 0) {
+        const before = session.claudeCostUsd ?? 0;
+        if (paid) {
+          delta = Number((total >= before ? total - before : total).toFixed(10));
+          recordCost(delta);
+        }
+        session.claudeCostUsd = total;
+      }
+      countUsage(bot.id, model, delta, (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), u.output_tokens || 0);
       if (m.subtype !== 'success') failure = m.errors.join('\n') || m.subtype;
       else if (m.is_error) failure = m.result || m.subtype;
     }
@@ -739,6 +780,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     if (!tokens || signal.aborted) return;
     const values = userSecretsFrom(secrets);
     turnKeys = mcp.turnKeys(servers, values, tokens);
+    if (overBudget(model)) throw new Error(LIMIT);
+    paid = usesApi(model);
     await agent.runTurn({
       prompt: text,
       images,
@@ -835,6 +878,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         },
       });
       permissions.signal.throwIfAborted();
+      if (overBudget(model)) throw new Error(LIMIT);
       const id = await imagegen.runTurn({
         home: codexHome(), threadId: session.id, prompt: text, images: files, cwd: ws, model: model.slice('openai:'.length),
         instructions: `${systemPrompt(bot, conv)}\n\n(이 실행 환경에서는 octocrew MCP 서버의 도구(ask_user, remember, message_bot 등)만 쓸 수 있고, 사용자 계정과 연동된 앱은 없습니다.)`,
@@ -985,18 +1029,22 @@ async function respondTogether(conv: Conv, botIds: string[], signal: AbortSignal
 }
 
 function postUserMessage(conv: Conv, fields: Partial<Message>, request = ''): Promise<boolean> {
-  conv.messages.push({ content: '', ...fields, id: store.id('msg'), role: 'user', ts: Date.now() });
-  touch(conv);
+  const post = (targets: string[]) => {
+    checkBudget(targets);
+    conv.messages.push({ content: '', ...fields, id: store.id('msg'), role: 'user', ts: Date.now() });
+    touch(conv);
+    return respond(conv, targets, 'user', { ...(fields.threadOf ? { threadOf: fields.threadOf } : {}), request });
+  };
   if (fields.threadOf) {
     // Threads are where bots talk to each other: any bot can be @named into one;
     // otherwise the bots already in the thread answer.
     const named = mentionedBots(fields.content || '', state.bots);
-    return respond(conv, named.length ? named : threadBots(conv, fields.threadOf), 'user', { threadOf: fields.threadOf, request });
+    return post(named.length ? named : threadBots(conv, fields.threadOf));
   }
   const members = conv.botIds.map(findBot).filter(isBot);
   const everyone = /@(모든 사람|everyone)/i.test(fields.content || '');
   const mentioned = conv.kind === 'group' && !everyone ? mentionedBots(fields.content || '', members) : [];
-  return respond(conv, mentioned.length ? mentioned : conv.botIds, 'user', { request });
+  return post(mentioned.length ? mentioned : conv.botIds);
 }
 
 // Bots taking part in a thread: the root's author and everyone who replied.
@@ -1055,6 +1103,7 @@ function deliver(sender: Sender, chat: Conv, rows: Handoff[], text: string, file
   const members = chat.kind === 'dm' ? targets : [...chat.botIds];
   return runDelegated(runtime.running, chat.id, signal, busy, async (child) => {
     if (!state.convs.includes(chat) || !isDeepStrictEqual(chat.botIds, members)) throw new Error('기다리는 동안 대화 상대가 바뀌었어요. 다시 확인해 주세요.');
+    checkBudget(targets);
     // Every team member reads the files, even when only some are asked to reply.
     const recipients = chat.kind === 'group' ? members.filter((id) => id !== bot.id) : targets;
     const attachments = handFiles(bot, files, recipients);
@@ -1155,7 +1204,7 @@ function updateBotFor({ name, role, instructions, model }: { name: string; role?
 // under the greeting as "보낸 사람 [maker]"; without a maker the note is hidden.
 function greet(from: Bot | null, bot: Bot, note?: string): void {
   const dm = state.convs.find((c) => c.kind === 'dm' && c.botIds[0] === bot.id);
-  if (!dm) return;
+  if (!dm || pausedBot(bot.id)) return;
   const ask = `${state.settings.userName}님에게 먼저 인사하고, 맡은 역할로 무엇을 해 줄 수 있는지와 시작하려면 무엇이 필요한지 2~4문장으로 말하세요. 도구는 쓰지 마세요.`;
   dm.messages.push({
     id: store.id('msg'), role: 'user', ts: Date.now(), brief: true, ...(from ? { fromBotId: from.id } : {}),
@@ -1230,12 +1279,12 @@ function tickRoutines() {
   const now = Date.now();
   for (const routine of state.routines) {
     const conv = state.convs.find((c) => c.id === routine.convId);
-    if (!conv || !routines.isDue(routine, now) || runtime.running.has(conv.id)) continue;
+    if (!conv || !routines.isDue(routine, now) || runtime.running.has(conv.id) || pausedBot(routine.botId)) continue;
     routine.lastRun = now;
     runRoutine(routine, conv);
   }
   // Events that arrived while the chat was busy, merged into one run.
-  for (const routine of state.routines.filter((r) => r.pending?.length)) {
+  for (const routine of state.routines.filter((r) => r.pending?.length && !pausedBot(r.botId))) {
     const events = routine.pending || [];
     routine.pending = [];
     sync.change();
@@ -1252,7 +1301,7 @@ const QUIET = '[조용히]';
 function fireEvent(routine: Routine, event: string): void {
   if (routinesPaused() || !state.routines.includes(routine)) return;
   const conv = state.convs.find((c) => c.id === routine.convId);
-  if (!conv || !routine.enabled) return;
+  if (!conv || !routine.enabled || pausedBot(routine.botId)) return;
   if (runtime.running.has(conv.id) || Date.now() - routine.lastRun < 60_000) {
     routine.pending = [...(routine.pending || []), event].slice(-5);
     sync.change();
@@ -1291,6 +1340,7 @@ async function runRoutine(routine: Routine, conv: Conv, event: string | null = n
     if (conv.sessions?.[routine.botId]) conv.sessions[routine.botId].cursor = start;
     conv.updatedAt = updatedAt;
   }
+  if (!ok && said.some(m => m.error === LIMIT)) return;
   routine.failures = ok ? 0 : routine.failures + 1;
   if (routine.failures >= routines.MAX_FAILURES) routine.enabled = false;
   sync.change();
@@ -1447,6 +1497,7 @@ const actions = {
     if (i < 0) throw new Error('다시 시도할 오류가 없어요');
     if (runtime.running.has(conv.id)) throw new Error('지금 다른 Bot이 답하는 중이에요');
     if (model && ![...models, ...openaiModels].some((m) => m.value === model)) throw new Error('모르는 모델이에요');
+    if (overBudget(model || state.settings.model)) throw new Error(LIMIT);
     const [failed] = conv.messages.splice(i, 1);
     const bot = getBot(failed.botId as string);
     bot.model = model;
@@ -1458,6 +1509,7 @@ const actions = {
     if (skillId && !skill) throw new Error('지금 사용할 수 없는 스킬이에요');
     const skillOnly = skill && content === `/${skill.name}`;
     postUserMessage(conv, { content, attachments, ...extra, skillId }, skillOnly ? '' : content);
+    return true;
   },
   stop(convId: string) {
     runtime.running.get(convId)?.abort();
@@ -1465,13 +1517,14 @@ const actions = {
   answerQuestion(convId: string, msgId: string, option: string) {
     const conv = findConv(convId);
     const msg = editMessage(conv, msgId);
-    if (msg.card?.type === 'question') msg.card.answer = option;
     postUserMessage(conv, { content: option, ...(msg.threadOf ? { threadOf: msg.threadOf } : {}) });
+    if (msg.card?.type === 'question') msg.card.answer = option;
   },
   answerMeeting(convId: string, msgId: string, choice: 'accept' | 'decline' | 'later') {
     const conv = findConv(convId);
     const msg = editMessage(conv, msgId);
     if (msg.card?.type !== 'meeting' || msg.card.answer || !['accept', 'decline', 'later'].includes(choice)) return;
+    if (choice !== 'later' && msg.botId) checkBudget(conv.botIds);
     msg.card.answer = choice;
     if (msg.botId) setMeetingReply(state, msg.botId, convId, msg.card.event_id, choice);
     if (choice === 'later' || !msg.botId) return;
@@ -1610,6 +1663,10 @@ const actions = {
       k === 'mainBotId' ? typeof v === 'string'
         : !['providers', 'reviewRules'].includes(k) && Object.hasOwn(defaults, k) && typeof v === typeof defaults[k])) as Partial<Settings>;
     if (clean.computerAccess && !['allow', 'ask', 'deny'].includes(clean.computerAccess)) delete clean.computerAccess;
+    const limit = clean.monthlyLimitUsd;
+    if (limit !== undefined && (!Number.isFinite(limit) || limit < 0 || limit !== Number(limit.toFixed(2)))) {
+      throw new Error('월 한도는 0 이상, 소수점 둘째 자리까지 입력해 주세요');
+    }
     if (clean.routineIdleHours !== undefined && (!Number.isSafeInteger(clean.routineIdleHours) || clean.routineIdleHours < 1)) {
       throw new Error('부재 시간은 1 이상의 정수로 입력해 주세요');
     }
@@ -1919,6 +1976,7 @@ const actions = {
     const routine = findIn(state.routines, id);
     const conv = findConv(routine.convId);
     if (runtime.running.has(conv.id)) throw new Error('Bot이 답하는 중이에요. 답변이 끝나면 실행해 주세요');
+    checkBudget([routine.botId]);
     routine.lastRun = Date.now();
     runRoutine(routine, conv);
   },

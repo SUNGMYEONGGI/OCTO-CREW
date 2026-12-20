@@ -52,7 +52,8 @@ async function smoke() {
   let scheduleSaved = false;
   ipcMain.handle('act', (_event, name, id, patch, status, routineId) => {
     if (name === 'updateSettings') {
-      assert.deepEqual(id, 'routineIdleHours' in id ? { routineIdleHours: 2 } : { pauseRoutinesWhenIdle: true });
+      if ('monthlyLimitUsd' in id) assert.ok(id.monthlyLimitUsd === 10 || id.monthlyLimitUsd === 20);
+      else assert.deepEqual(id, 'routineIdleHours' in id ? { routineIdleHours: 2 } : { pauseRoutinesWhenIdle: true });
       Object.assign(state.settings, id);
       return sync.change();
     }
@@ -146,6 +147,25 @@ async function smoke() {
   }
   await page.executeJavaScript("document.querySelector('.user-chip').click()");
   await clickButton('.popover button', '설정');
+  await clickButton('.settings nav button', '사용량 및 청구');
+  assert.ok(await page.executeJavaScript("!!document.querySelector('[name=monthlyLimitUsd]')"), 'Expected an opt-in monthly API limit');
+  await page.executeJavaScript("document.querySelector('[name=monthlyLimitUsd]').value = '10'");
+  await clickButton('.settings .api-budget button', '저장');
+  await expectPage("window.app.getState().settings.monthlyLimitUsd === 10", 'Expected saved limit');
+  await page.executeJavaScript("document.querySelector('.settings .close').click()");
+  const now = new Date();
+  const month = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+  state.apiSpend[month] = 8;
+  sync.change();
+  await expectPage("document.querySelector('.budget-notice')?.innerText.includes('80%')", 'Expected 80% warning');
+  state.apiSpend[month] = 10;
+  sync.change();
+  await expectPage("document.querySelector('.budget-notice')?.innerText.includes('중지')", 'Expected stop at 100%');
+  await clickButton('.budget-notice button', '한도 변경');
+  await expectPage("document.querySelector('[name=monthlyLimitUsd]')?.value === '10'", 'Limit card should open usage');
+  await page.executeJavaScript("document.querySelector('[name=monthlyLimitUsd]').value = '20'");
+  await clickButton('.settings .api-budget button', '저장');
+  await expectPage("window.app.getState().settings.monthlyLimitUsd === 20 && !document.querySelector('.budget-notice').innerText", 'Expected immediate resume on a raise');
   await clickButton('.settings nav button', '스킬');
   await clickButton('.settings .srow button', '전문 보기');
   assert.equal(await page.executeJavaScript("document.querySelector('.skill-body').textContent"), initial.skills[0].body);

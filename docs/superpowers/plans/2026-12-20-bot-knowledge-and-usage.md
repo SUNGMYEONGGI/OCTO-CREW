@@ -18,9 +18,9 @@ Superpowers의 executing-plans를 사용해 [설계](../specs/2026-12-20-bot-kno
 
 ### Task 1: API 월 사용 한도
 
-- [ ] `test/turns.test.ts`와 `test/electron.ts`에서 누계 8 → 0 → 10 USD, 월 경계, 80%와 100% 안내, 구독과 위임·루틴을 재현한다. 설정에 한도가 없는 현재 상태를 확인한다.
-- [ ] `src/shared/budget.ts`에 월별 사용량과 한도 판정을 두고 `types.ts`, `src/main/store.ts`, `main.ts`, `agent.ts`에서 SDK 비용 차액과 보조 호출을 반영한다. `src/renderer/settings.ts`와 `app.ts`에 한도 입력과 사용량으로 가는 카드를 연결한다.
-- [ ] 공통 검사 후 #76을 커밋한다.
+- [x] `test/turns.test.ts`와 `test/electron.ts`에서 누계 8 → 0 → 10 USD, 월 경계, 80%와 100% 안내, 구독과 위임·루틴을 재현한다. 설정에 한도가 없는 현재 상태를 확인한다.
+- [x] `src/shared/budget.ts`에 월별 사용량과 한도 판정을 두고 `types.ts`, `src/main/store.ts`, `main.ts`, `agent.ts`에서 SDK 비용 차액과 보조 호출을 반영한다. `src/renderer/settings.ts`와 `app.ts`에 한도 입력과 사용량으로 가는 카드를 연결한다.
+- [x] 공통 검사 후 #76을 커밋한다.
 
 ### Task 2: Bot별 지식 문서
 

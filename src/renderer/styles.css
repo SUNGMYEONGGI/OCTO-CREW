@@ -625,6 +625,8 @@ button.team-line:hover { background: var(--soft); }
 @keyframes verb-shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
 @media (prefers-reduced-motion: reduce) { .activity-row .verb { animation: none; -webkit-text-fill-color: currentColor; } }
 
+.api-budget .input { width: 110px; font-variant-numeric: tabular-nums; }
+.budget-notice:not(:empty) { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 0 8px 8px; }
 .codex-progress:not(:empty) { margin: 0 8px 8px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 /* track_tasks: goal and checklist above the composer */
 .goal:empty { display: none; }

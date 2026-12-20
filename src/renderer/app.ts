@@ -13,6 +13,7 @@ import {
 import { createTemplateButton, importTemplate, pasteTemplate, shareBot, shareButtons, templateDetails } from './share';
 import { describe, isEvent, timeSchedule } from '../shared/schedule';
 import { openRoutine, resumeButton, routineWhen } from './routines';
+import { monthlyBudget } from '../shared/budget';
 import { applyPatch } from '../shared/state-patch';
 import { searchMessages } from '../shared/search';
 import { md, renderDiagrams, openViewer, voiceBubble, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
@@ -671,10 +672,10 @@ function threadView(c: Conv): HTMLElement | null {
     const reply = async () => {
       const text = ta.value.trim();
       if (!text || isRunning(c.id)) return text && toast('Bot이 답하는 중이에요. 끝나면 보내 주세요');
+      if (!await act('send', c.id, text, [], null, { threadOf: root.id })) return;
       ta.value = '';
       ta.style.height = 'auto';
       sendBtn.classList.add('idle');
-      await act('send', c.id, text, [], null, { threadOf: root.id });
     };
     const sendBtn: HTMLElement = h('button', { class: 'round action send idle', title: '보내기', onclick: () => reply() }, icon('send', 18));
     els = ui.threadEls = { rootId: root.id, ta, list: h('div', { class: 'thread-list' }) };
@@ -707,6 +708,11 @@ function renderChat() {
   ta.placeholder = c.kind === 'group' ? `${c.name}에게 메시지 보내기` : '답변을 입력하거나 다른 이야기를 하세요';
   ta.spellcheck = S.settings.spellcheck;
   renderThread();
+  const { percent, blocked } = monthlyBudget(S);
+  const notice = $('#chat .budget-notice');
+  const warning = percent >= 80 ? `이번 달 API 한도 ${percent}% 사용${blocked ? ' · 새 API 작업 중지' : ''}` : '';
+  if ((notice.firstChild?.textContent || '') !== warning) fill(notice, warning || null,
+    warning ? h('button', { class: 'btn soft', onclick: () => openSettings('usage') }, '한도 변경') : null);
   const progress = $('#chat .codex-progress');
   const counts = Object.entries(S.runtime.active?.[c.id]?.plans || {}).map(([id, { done, total }]) => {
     const name = c.kind === 'group' || id !== c.botIds[0] ? `${botById(id)?.name || 'Bot'} ` : '';
@@ -992,7 +998,8 @@ async function vcFinish(v: VoiceChat, media: MediaRecorder) {
   if (!text?.trim() || isRunning(v.convId)) return vcListen();
   Object.assign(v, { state: 'thinking', after: S.convs.find((c) => c.id === v.convId)?.messages.length || 0, sawRunning: false });
   renderVoiceChat();
-  await act('send', v.convId, text, [], null, { voice: { dataUrl: await blobToDataUrl(blob), duration }, voiceChat: true });
+  const sent = await act('send', v.convId, text, [], null, { voice: { dataUrl: await blobToDataUrl(blob), duration }, voiceChat: true });
+  if (!sent && vc === v) stopVoiceChat();
 }
 
 // Called on every state update: once the reply is in, read it out.
@@ -1031,7 +1038,8 @@ async function submit() {
   const text = input().value.trim();
   if (!text && !ui.attachments.length && !ui.skillId) return;
   const skill = S.skills.find((s) => s.id === ui.skillId);
-  await act('send', convId, text || (skill ? `/${skill.name}` : '첨부 파일을 확인해 주세요'), ui.attachments, ui.skillId);
+  const sent = await act('send', convId, text || (skill ? `/${skill.name}` : '첨부 파일을 확인해 주세요'), ui.attachments, ui.skillId);
+  if (!sent || ui.convId !== convId) return;
   input().value = '';
   input().style.height = 'auto';
   ui.attachments = [];
@@ -1057,6 +1065,7 @@ function buildComposer() {
     h('div', { class: 'chat-top' }),
     h('div', { class: 'thread' }),
     h('div', { class: 'composer-wrap' },
+      h('div', { class: 'budget-notice small', role: 'status' }),
       h('div', { class: 'codex-progress small', role: 'status' }),
       h('div', { class: 'goal' }),
       h('div', { class: 'voice-chat' }),

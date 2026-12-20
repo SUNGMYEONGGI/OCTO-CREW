@@ -1052,3 +1052,139 @@ test('removing a Bot skill grant resets its Codex thread once and preserves usag
   assert.doesNotMatch(turns[1].prompt, /PRIVATE REPORT/);
   assert.equal(state.usage.inputTokens, 25);
 });
+
+function withApi({ state, secretStorage }: ReturnType<typeof setup>, kind: 'anthropic' | 'custom' = 'anthropic') {
+  state.settings.providers.push({ id: 'api', kind, name: 'Test' });
+  state.settings.provider = 'api';
+  Object.assign(secretStorage.read(), { __provider_api: 'fixture' });
+}
+
+const costResult = (usd: number, session = 'paid') => ({
+  type: 'result', subtype: 'success', session_id: session, total_cost_usd: usd,
+  result: 'ok', usage: { input_tokens: 10, output_tokens: 2 }, permission_denials: [],
+} as unknown as SDKMessage);
+
+test('monthly API budget counts resumed cost once, keeps an error baseline, rolls over and persists', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: +new Date(2026, 11, 31, 23, 55) });
+  const costs = [8, 0, 10, 10.05, 10.1];
+  const ctx = setup(t, { claude: ({ onMessage }) => onMessage(costResult(costs.shift()!)) });
+  const { actions, chat, state, calls, quit, bot } = ctx;
+  withApi(ctx);
+  assert.equal(state.settings.monthlyLimitUsd, 0);
+  for (const invalid of [NaN, Infinity, -1, 0.001]) await assert.rejects(actions.updateSettings({ monthlyLimitUsd: invalid }), /한도/);
+  await actions.updateSettings({ monthlyLimitUsd: 10 });
+  for (const amount of [8, 8, 10]) {
+    actions.send(chat.id, 'start');
+    await setImmediate();
+    assert.equal(state.apiSpend['2026-12'], amount);
+  }
+  assert.equal(state.usage.costUsd, 10);
+  assert.equal(state.usage.bots![bot.id].default.costUsd, 10);
+  const before = structuredClone(chat);
+  assert.throws(() => actions.send(chat.id, 'blocked'), /한도/);
+  assert.deepEqual(chat, before);
+  assert.equal(calls.length, 3);
+  await actions.updateSettings({ monthlyLimitUsd: 10.05 });
+  actions.send(chat.id, 'resume');
+  await setImmediate();
+  assert.equal(state.apiSpend['2026-12'], 10.05);
+  assert.doesNotMatch(calls[3].prompt, /blocked/);
+  t.mock.timers.tick(10 * 60_000);
+  actions.send(chat.id, 'new year');
+  await setImmediate();
+  assert.equal(calls.length, 5);
+  assert.deepEqual(quit().apiSpend, { '2026-12': 10.05, '2027-01': 0.05 });
+});
+
+test('subscription turns remain usable at the cap and API estimates follow the provider used when the turn started', async t => {
+  const ctx = setup(t, { claude: ({ onMessage }) => {
+    ctx.state.settings.provider = 'claude';
+    onMessage(costResult(ctx.calls.length));
+  } });
+  const { actions, state, chat, calls } = ctx;
+  withApi(ctx, 'custom');
+  await actions.updateSettings({ monthlyLimitUsd: 1 });
+  actions.send(chat.id, 'api');
+  await setImmediate();
+  actions.send(chat.id, 'subscription');
+  await setImmediate();
+  assert.equal(calls.length, 2);
+  assert.equal(state.usage.inputTokens, 20);
+  assert.equal(state.usage.costUsd, 1);
+  assert.deepEqual(Object.values(state.apiSpend), [1]);
+  state.settings.provider = 'api';
+  assert.throws(() => actions.send(chat.id, 'blocked'), /한도/);
+  await actions.updateSettings({ monthlyLimitUsd: 0 });
+  actions.send(chat.id, 'allowed');
+  await setImmediate();
+  assert.deepEqual(Object.values(state.apiSpend), [2]);
+});
+
+test('reaching the API limit during summarization stops a new SDK run and preserves paused routines', async t => {
+  const ctx = setup(t, { summarize: async ({ onCost }) => { onCost?.(1); return 'summary'; } });
+  const { actions, chat, state, bot, calls, tickRoutines, fireEvent } = ctx;
+  withApi(ctx);
+  await actions.updateSettings({ monthlyLimitUsd: 1 });
+  chat.messages.push({ id: 'large', role: 'user', ts: 1, content: 'x'.repeat(41_000) });
+  for (let i = 0; i < 21; i++) chat.messages.push({ id: String(i), ts: i, role: 'assistant', botId: bot.id, content: 'reply' });
+  actions.send(chat.id, 'summary');
+  await setImmediate();
+  assert.equal(calls.length, 0);
+  assert.equal(state.usage.turns, 0);
+  assert.deepEqual(Object.values(state.apiSpend), [1]);
+  const r: Routine = { id: 'paid', convId: chat.id, botId: bot.id, prompt: 'check', schedule: { type: 'interval', minutes: 15 }, enabled: true, failures: 9, createdAt: 1, lastRun: 1 };
+  state.routines.push(r);
+  const before = structuredClone({ chat, r });
+  assert.throws(() => actions.runRoutineNow(r.id), /한도/);
+  tickRoutines();
+  fireEvent(r, 'ignored');
+  await setImmediate();
+  assert.deepEqual({ chat, r }, before);
+  assert.equal(calls.length, 0);
+});
+
+test('a subscribed Codex Bot cannot hand work to a capped API Bot or bypass the cap with retry', async t => {
+  const ctx = await codexSetup(t, async turn => {
+    const { ctx: tools } = turn.appTools as AppTools & { ctx: ToolCtx };
+    await assert.rejects(tools.messageBot('Analyst', 'blocked handoff'), /한도/);
+    return 'subscription';
+  });
+  const { state, bot, chat, actions, calls } = ctx;
+  withApi(ctx);
+  const other = actions.createBot('Analyst');
+  const target = state.convs.find(c => c.id === other)!;
+  await actions.updateSettings({ monthlyLimitUsd: 1 });
+  const date = new Date();
+  state.apiSpend = { [date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0')]: 1 };
+  actions.send(chat.id, 'ask');
+  await setImmediate();
+  assert.equal(chat.sessions[bot.id].id, 'subscription');
+  assert.equal(target.messages.length, 0);
+  assert.equal(calls.length, 0);
+  chat.messages.push({ id: 'failed', role: 'assistant', botId: bot.id, ts: 2, content: '', modelDown: true });
+  assert.throws(() => actions.retryWithModel(chat.id, 'failed', ''), /한도/);
+  assert.equal(bot.model, 'openai:test');
+  assert.equal(chat.messages.at(-1)?.id, 'failed');
+});
+
+test('API totals reset on new sessions and use no estimate for missing subscription providers', async t => {
+  const totals: [number, string][] = [[1, 'a'], [1, 'a'], [0.5, 'a'], [2, 'b'], [0, 'c'], [3, 'c'], [4, 'c']];
+  const ctx = setup(t, { claude: ({ onMessage }) => {
+    const [usd, id] = totals.shift()!;
+    onMessage({ type: 'system', subtype: 'init', session_id: id } as SDKMessage);
+    onMessage(costResult(usd, id));
+  } });
+  const { chat, calls, bot, actions, state } = ctx;
+  withApi(ctx);
+  chat.sessions[bot.id] = { id: 'legacy', cursor: 0 };
+  for (const amount of [1, 1, 1.5, 3.5, 3.5, 6.5]) {
+    actions.send(chat.id, 'test');
+    await setImmediate();
+    assert.equal(state.usage.costUsd, amount);
+  }
+  assert.equal(calls[0].sessionId, null);
+  state.settings.providers = [];
+  actions.send(chat.id, 'no provider means Claude subscription');
+  await setImmediate();
+  assert.equal(state.usage.costUsd, 6.5);
+});

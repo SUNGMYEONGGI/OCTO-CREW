@@ -3,6 +3,7 @@ import type { Actions } from '../main/main';
 import { APP_TOOLS, UNATTENDED } from '../shared/types';
 import type { Broadcast, Effect, Provider, Settings, Skill, Usage } from '../shared/types';
 import { h, fill, $, act, icon, editing, openModal, closeModal, userAvatar, toggle, avatar, popover, toast, modelName, modelOptions, outcomeLabel, dialog, skillDetail, type Child } from './ui';
+import { monthlyBudget } from '../shared/budget';
 import { isEvent } from '../shared/schedule';
 import { openRoutine, resumeButton, routineWhen } from './routines';
 import { LOGOS } from './logos';
@@ -378,6 +379,11 @@ const VIEWS: Record<Tab, () => Child[]> = {
   usage() {
     if (!usage) refreshUsage();
     const u = S.usage;
+    const { spent, limit, percent } = monthlyBudget(S);
+    const input = h('input', { class: 'input', id: 'api-limit', name: 'monthlyLimitUsd', type: 'number', min: 0, step: 0.01, 'aria-label': '월 API 한도 (USD)', value: limit || '', placeholder: '한도 없음' });
+    const save = () => {
+      if (input.reportValidity()) void set({ monthlyLimitUsd: input.value ? input.valueAsNumber : 0 });
+    };
     const meter = (title: string, pct: number | null | undefined, resetsAt: string | number | null | undefined) => {
       const left = resetsAt ? Math.max(0, new Date(resetsAt).getTime() - Date.now()) : 0;
       const when = !resetsAt ? '' : left > 86400000 ? `${Math.ceil(left / 86400000)}일 후 재설정` : `${Math.max(1, Math.round(left / 3600000))}시간 후 재설정`;
@@ -399,6 +405,11 @@ const VIEWS: Record<Tab, () => Child[]> = {
         usage ? 'Claude 구독으로 로그인되어 있지 않아요' : '불러오는 중…'),
       S.settings.chatgpt ? card(icon('openai', 18), 'Codex', usage?.chatgpt?.plan || S.chatgpt?.plan, 'https://chatgpt.com/codex/settings/usage', gpt,
         usage ? 'ChatGPT 사용량을 불러오지 못했어요' : '불러오는 중…') : null,
+      h('div', { class: 'group ucard api-budget' },
+        h('div', { class: 'uhead' }, h('span', { class: 'grow' }, '이번 달 API 추정액'), `$${spent.toFixed(2)}${limit ? ' / $' + limit.toFixed(2) + ' (' + percent + '%)' : ''}`),
+        h('div', { class: 'row' }, h('label', { class: 'grow', for: 'api-limit' }, '월 한도 (USD)'), input, h('button', { class: 'btn soft', onclick: save }, '저장')),
+        h('div', { class: 'muted small' }, '한도를 비우거나 0으로 저장하면 제한을 해제합니다. 80%에서 알리고 100%부터 새 API 작업을 중지합니다. 실행 중인 작업은 한도를 넘을 수 있습니다.'),
+        h('div', { class: 'muted small' }, '이 Mac에서 Claude SDK가 보고한 API 비용만 합산합니다. 구독과 Codex는 토큰만 집계합니다.')),
       perBot(u, tokens),
       h('div', { class: 'group-note row' }, h('span', { class: 'grow' }, `이 앱 · Bot 턴 ${u.turns.toLocaleString()} · 토큰 입력 ${tokens(u.inputTokens)} / 출력 ${tokens(u.outputTokens)}`),
         h('button', { class: 'btn ghost', onclick: () => { usage = null; draw(true); } }, icon('update', 14), ' 새로고침')),

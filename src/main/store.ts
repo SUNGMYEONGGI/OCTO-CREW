@@ -40,6 +40,7 @@ function defaultState(): State {
       accent: 'bot',
       spellcheck: true,
       notifications: true,
+      monthlyLimitUsd: 0,
       pauseRoutinesWhenIdle: false,
       routineIdleHours: 24,
       timezone: 'auto',
@@ -64,6 +65,7 @@ function defaultState(): State {
     rules: [],
     audit: [],
     usage: { turns: 0, costUsd: 0, inputTokens: 0, outputTokens: 0 },
+    apiSpend: {},
   };
 }
 
