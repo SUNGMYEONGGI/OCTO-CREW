@@ -215,9 +215,10 @@ export function openViewer(file: ViewerFile, openExternal: (() => void) | null =
 
 // ---------- voice memos ----------
 
-export const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve) => {
+export const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
   const r = new FileReader();
   r.onload = () => resolve(String(r.result));
+  r.onerror = r.onabort = () => reject(r.error || new Error('녹음 파일을 읽을 수 없어요'));
   r.readAsDataURL(blob);
 });
 

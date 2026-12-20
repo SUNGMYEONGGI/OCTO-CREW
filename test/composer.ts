@@ -221,7 +221,12 @@ export async function composerSmoke(page: WebContents, html: string) {
       return Promise.resolve(stream);
     } } });
     window.MediaRecorder = class {
-      start() { f.started++; f.recorder = this; this.state = 'recording'; }
+      start() {
+        if (f.offline) throw new Error('device removed');
+        f.started++;
+        f.recorder = this;
+        this.state = 'recording';
+      }
       stop() {
         this.state = 'inactive';
         queueMicrotask(() => {
@@ -307,6 +312,40 @@ export async function composerSmoke(page: WebContents, html: string) {
     assert.equal(await js("!!document.querySelector('.voice-chip, .voice-chat.on')"), false, 'Recover when a device stops recording');
   }
   assert.equal(await js('audioTest.closed'), 8);
+  await js(`(() => {
+    audioTest.unreadable = false;
+    audioTest.delta = 0;
+    let frames = 0;
+    AudioContext.prototype.createAnalyser = () => ({ getFloatTimeDomainData(buf) {
+      frames++;
+      buf.fill(frames <= 10 ? 0.5 : 0);
+      if (frames === 12) audioTest.delta += 2000;
+    } });
+    // The hidden test window does not always receive animation frames.
+    window.requestAnimationFrame = fn => setTimeout(() => fn(performance.now()), 1);
+  })()`);
+  const captured = new Promise<void>(resolve => { transcribing = resolve; });
+  await click(voice);
+  await captured;
+  await js('audioTest.offline = true');
+  transcript('');
+  await until("!document.querySelector('.voice-chat.on')");
+  await js(`(() => {
+    audioTest.offline = false;
+    audioTest.contextClosed = false;
+    AudioContext.prototype.createMediaStreamSource = () => { throw new Error('no track'); };
+  })()`);
+  await click(voice);
+  await until('audioTest.closed === 10');
+  assert.equal(await js('audioTest.contextClosed'), true, 'Release a voice chat context if the stream disappears during setup');
+  await js(`(() => {
+    window.FileReader = class { readAsDataURL() { queueMicrotask(() => this.onerror?.(new Error('read failed'))); } };
+  })()`);
+  await click(memo);
+  await until("!!document.querySelector('.rec-dot')");
+  await js('audioTest.delta += 1000');
+  await click(send);
+  await until("!document.querySelector('.voice-chip')");
   assert.deepEqual(calls, []);
   ipcMain.removeHandler('act');
   ipcMain.removeHandler('init');

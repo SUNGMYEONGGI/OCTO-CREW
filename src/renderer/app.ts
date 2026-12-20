@@ -1054,9 +1054,15 @@ const VC_LABEL = { listening: '듣는 중', transcribing: '받아 적는 중', t
 
 function startVoiceChat(convId: string, stream: MediaStream) {
   const ctx = new AudioContext();
-  const analyser = ctx.createAnalyser();
-  analyser.fftSize = 1024;
-  ctx.createMediaStreamSource(stream).connect(analyser);
+  let analyser: AnalyserNode;
+  try {
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+  } catch (err) {
+    void ctx.close();
+    throw err;
+  }
   vc = { convId, stream, ctx, analyser, buf: new Float32Array(1024), level: 0, state: 'listening', media: null, chunks: [], voiced: 0, silentSince: 0, start: Date.now(), raf: 0, after: 0, sawRunning: false };
   vcListen();
 }
@@ -1078,7 +1084,13 @@ function vcListen() {
   const v = vc;
   if (!v || v.media?.state === 'recording') return;
   Object.assign(v, { state: 'listening', chunks: [], voiced: 0, silentSince: 0, start: Date.now() });
-  const media = v.media = recordAudio(v.stream, v.chunks);
+  let media: MediaRecorder;
+  try {
+    media = v.media = recordAudio(v.stream, v.chunks);
+  } catch {
+    toast('마이크를 시작할 수 없어요');
+    return stopVoiceChat();
+  }
   renderVoiceChat();
   const tick = () => {
     if (vc !== v || v.state !== 'listening' || media.state === 'inactive') return;
@@ -1088,7 +1100,11 @@ function vcListen() {
     const now = Date.now();
     if (rms > 0.02) { v.voiced += 1; v.silentSince = 0; } else if (v.voiced > 8) {
       v.silentSince ||= now;
-      if (now - v.silentSince > 1200) return vcFinish(v, media);
+      if (now - v.silentSince > 1200) return vcFinish(v, media).catch(() => {
+        if (vc !== v) return;
+        toast('녹음 파일을 읽을 수 없어요');
+        stopVoiceChat();
+      });
     }
     const bar = document.querySelector<HTMLElement>('.voice-chat .level');
     if (bar) bar.style.transform = `scaleX(${0.08 + v.level})`;
@@ -1103,9 +1119,8 @@ async function vcFinish(v: VoiceChat, media: MediaRecorder) {
   const duration = (Date.now() - v.start) / 1000;
   const blob = await new Promise<Blob>((resolve) => { media.onstop = () => resolve(new Blob(v.chunks, { type: 'audio/webm' })); media.stop(); });
   if (vc !== v) return;
-  const wav = await toWav16k(blob).catch(() => null);
+  const wav = await toWav16k(blob);
   if (vc !== v) return;
-  if (!wav) { toast('녹음 파일을 읽을 수 없어요'); return stopVoiceChat(); }
   const text = await act('transcribe', wav);
   if (vc !== v) return;
   if (!text?.trim() || isRunning(v.convId)) return vcListen();
