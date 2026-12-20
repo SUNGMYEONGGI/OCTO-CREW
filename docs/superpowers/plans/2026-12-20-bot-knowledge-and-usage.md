@@ -30,9 +30,9 @@ Superpowers의 executing-plans를 사용해 [설계](../specs/2026-12-20-bot-kno
 
 ### Task 3: 기억을 골라서 가져오기
 
-- [ ] `test/memory.test.ts`와 `test/electron.ts`에서 중복과 초과, 200줄 이후의 항목 선택, 받을 Bot 전환, 취소와 저장을 확인한다. 기존 일괄 저장의 한계를 재현한다.
-- [ ] `src/renderer/memory.ts`와 `src/renderer/styles.css`에 선택 목록과 저장 수를 표시한다. `src/main/memory.ts`의 저장 검증을 유지하고 `src/shared/types.ts`의 한도와 맞춘다.
-- [ ] 공통 검사 후 #69를 커밋한다.
+- [x] `test/memory.test.ts`와 `test/electron.ts`에서 중복과 초과, 200줄 이후의 항목 선택, 받을 Bot 전환, 취소와 저장을 확인한다. 기존 일괄 저장의 한계를 재현한다.
+- [x] `src/renderer/memory.ts`와 `src/renderer/styles.css`에 선택 목록과 저장 수를 표시한다. `src/main/memory.ts`의 저장 검증을 유지하고 `src/shared/types.ts`의 한도와 맞춘다.
+- [x] 공통 검사 후 #69를 커밋한다.
 
 ### Task 4: 격리된 차트와 채팅 카드
 

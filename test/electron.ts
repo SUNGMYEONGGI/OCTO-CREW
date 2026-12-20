@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { memoryActions } from '../src/main/memory';
 import { StateSync } from '../src/main/state-sync';
 import * as store from '../src/main/store';
 import type { Message } from '../src/shared/types';
@@ -95,6 +96,13 @@ async function smoke() {
       made++;
       return state.convs[0].id;
     }
+    if (name === 'addMemories') {
+      assert.equal(id, state.bots[0].id);
+      assert.deepEqual(patch, ['항목 201']);
+      const saved = memoryActions(() => state.bots[0]).addMemories(id, patch);
+      sync.change();
+      return saved;
+    }
     if (name === 'addKnowledge' || name === 'removeKnowledge') {
       assert.equal(id, state.bots[0].id);
       if (name === 'addKnowledge') state.bots[0].knowledge = [{ id: 'doc', name: '논문.md', bytes: 1536 }];
@@ -155,6 +163,44 @@ async function smoke() {
   await expectPage("document.querySelector('.knowledge-list')?.innerText.includes('논문.md') && document.querySelector('.knowledge-list').innerText.includes('1.5 KB')", 'Expected knowledge metadata');
   await clickButton('.knowledge-list button', '×');
   await expectPage("!document.querySelector('.knowledge-list')", 'Expected knowledge removal');
+  const receiver = store.newBot('Receiver', 1);
+  receiver.memories.push({ id: 'saved', text: '저장됨', ts: 0 });
+  state.bots.push(receiver);
+  sync.change();
+  await expectPage("window.app.getState().bots.length === 2", 'Expected memory recipient');
+  const paste = async (text: string) => page.executeJavaScript(`(() => {
+    const el = document.querySelector('.dialog textarea');
+    el.value = ${JSON.stringify(text)};
+    el.dispatchEvent(new Event('input'));
+  })()`);
+  const memoryBoxes = '.memory-preview input[type=checkbox]';
+  await clickButton('#panel .list button', '다른 AI에서 가져오기');
+  await paste('- 저장됨\n• 취소할 내용\n- 취소할 내용');
+  assert.equal(await page.executeJavaScript(`document.querySelectorAll('${memoryBoxes}').length`), 3);
+  await page.executeJavaScript(`document.querySelector('${memoryBoxes}').click()`);
+  await page.executeJavaScript("document.querySelector('.dialog select').selectedIndex = 1; document.querySelector('.dialog select').dispatchEvent(new Event('change'))");
+  assert.ok(await page.executeJavaScript(`document.querySelector('${memoryBoxes}').disabled && !document.querySelector('${memoryBoxes}:checked')`));
+  await clickButton('.dialog-foot button', '취소');
+  assert.equal(state.bots[0].memories.length, 0);
+  assert.equal(receiver.memories.length, 1);
+  await clickButton('#panel .list button', '다른 AI에서 가져오기');
+  await paste('1. 박사과정 준비 중\n2. 요약은 한국어로\n- 요약은 한국어로\n• 매주 수요일 연구회의');
+  await clickButton('.memory-import button', '전체 선택');
+  await page.executeJavaScript(`document.querySelector('${memoryBoxes}').click()`);
+  assert.equal(await page.executeJavaScript(`document.querySelectorAll('${memoryBoxes}:checked').length`), 2);
+  await paste(Array.from({length: 202}, (_, i) => '- 항목 ' + i).join('\n'));
+  await clickButton('.memory-import button', '앞 200개 선택');
+  assert.equal(await page.executeJavaScript(`document.querySelectorAll('${memoryBoxes}:checked').length`), 200);
+  await clickButton('.memory-import button', '선택 해제');
+  await page.executeJavaScript(`(() => {
+    const rows = [...document.querySelectorAll('${memoryBoxes}')];
+    rows[0].click(); rows[0].click(); rows[201].click();
+  })()`);
+  await clickButton('.dialog-foot button', '1개 가져오기');
+  await expectPage("!document.querySelector('.memory-import') && document.querySelector('.memory-text')?.value === '항목 201'", 'Expected only the chosen memory');
+  assert.deepEqual(state.bots[0].memories.map(m => m.text), ['항목 201']);
+  assert.equal(state.bots.pop(), receiver);
+  sync.change();
   await page.executeJavaScript("document.querySelector('.user-chip').click()");
   await clickButton('.popover button', '설정');
   await clickButton('.settings nav button', '사용량 및 청구');

@@ -534,6 +534,14 @@ a.btn { color: var(--base); text-decoration: none; }
 .urow .upct { width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
 .urow .uwhen { width: 96px; text-align: right; }
 
+.dialog.memory-import { width: min(580px, 92vw); }
+.memory-import .dialog-body > * { flex-shrink: 0; overflow-wrap: anywhere; }
+.memory-preview:empty { display: none; }
+.memory-preview .list { max-height: 30vh; overflow-y: auto; }
+.memory-preview label { align-items: baseline; cursor: pointer; }
+.memory-preview label:has(:disabled) { color: var(--muted); cursor: default; }
+.memory-preview label .muted { white-space: nowrap; }
+.memory-preview input { accent-color: var(--accent); }
 .memory-text { border: 0; background: transparent; padding: 4px 0; min-width: 0; }
 .memory-text:focus { background: var(--hover, rgba(127,127,127,.12)); padding: 4px 6px; border-radius: 6px; }
 
@@ -625,7 +633,7 @@ button.team-line:hover { background: var(--soft); }
 @keyframes verb-shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
 @media (prefers-reduced-motion: reduce) { .activity-row .verb { animation: none; -webkit-text-fill-color: currentColor; } }
 
-.api-budget .input { width: 110px; font-variant-numeric: tabular-nums; }
+.api-budget .field { width: 110px; font-variant-numeric: tabular-nums; }
 .budget-notice:not(:empty) { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 0 8px 8px; }
 .codex-progress:not(:empty) { margin: 0 8px 8px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 /* track_tasks: goal and checklist above the composer */

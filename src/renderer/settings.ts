@@ -380,7 +380,7 @@ const VIEWS: Record<Tab, () => Child[]> = {
     if (!usage) refreshUsage();
     const u = S.usage;
     const { spent, limit, percent } = monthlyBudget(S);
-    const input = h('input', { class: 'input', id: 'api-limit', name: 'monthlyLimitUsd', type: 'number', min: 0, step: 0.01, 'aria-label': '월 API 한도 (USD)', value: limit || '', placeholder: '한도 없음' });
+    const input = h('input', { class: 'field', id: 'api-limit', name: 'monthlyLimitUsd', type: 'number', min: 0, step: 0.01, 'aria-label': '월 API 한도 (USD)', value: limit || '', placeholder: '한도 없음' });
     const save = () => {
       if (input.reportValidity()) void set({ monthlyLimitUsd: input.value ? input.valueAsNumber : 0 });
     };
