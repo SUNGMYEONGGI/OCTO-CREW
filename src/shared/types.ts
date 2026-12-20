@@ -87,7 +87,12 @@ export interface SkillCard {
   body: string;
   saved?: boolean;
 }
-export type Card = QuestionCard | MeetingCard | SkillCard;
+export interface Chart {
+  title: string;
+  points: { label: string; value: number }[];
+}
+
+export type Card = QuestionCard | MeetingCard | SkillCard | { type: 'chart'; chart: Chart };
 
 export interface ToolCall {
   id: string;

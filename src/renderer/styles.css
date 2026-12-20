@@ -510,6 +510,14 @@ a.btn { color: var(--base); text-decoration: none; }
 .modal.viewer { width: calc(100vw - 48px); height: calc(100vh - 48px); display: flex; flex-direction: column; overflow: hidden; }
 .viewer-head { gap: 8px; padding: 12px 14px 12px 22px; border-bottom: 1px solid var(--stroke); font-weight: 500; }
 .viewer-body { flex: 1; min-height: 0; overflow: auto; display: flex; }
+.chart-view { display: flex; flex-direction: column; min-width: 0; gap: 10px; }
+.chart-view > .row { flex-wrap: wrap; gap: 4px; }
+.chart-view strong { font-size: 15px; min-width: min(120px, 100%); overflow-wrap: anywhere; }
+.chart-view .btn { padding: 5px 10px; }
+.chart-view .btn[aria-pressed=true] { color: var(--blue); background: var(--info-bg); }
+.chart-view iframe { display: block; width: 100%; height: 224px; border: 0; }
+.viewer-body > .chart-view { flex: 1; padding: 18px 24px; }
+.viewer-body > .chart-view iframe { flex: 1; min-height: 0; }
 .viewer-img { margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; padding: 16px; }
 .viewer-svg { margin: auto; padding: 24px; width: 100%; }
 .viewer-svg svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }

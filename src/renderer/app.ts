@@ -16,7 +16,7 @@ import { openRoutine, resumeButton, routineWhen } from './routines';
 import { monthlyBudget } from '../shared/budget';
 import { applyPatch } from '../shared/state-patch';
 import { searchMessages } from '../shared/search';
-import { md, renderDiagrams, openViewer, voiceBubble, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
+import { md, renderDiagrams, chartView, openViewer, voiceBubble, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
 import { initOnboarding, renderOnboarding } from './onboarding';
 
 let S: Broadcast; // latest state snapshot from the main process
@@ -320,6 +320,7 @@ function toolItem(c: Conv, m: Message): HTMLElement | null {
   }
   if (m.effect === 'deny') return null;
   const { card } = m;
+  if (card?.type === 'chart' && m.outcome === 'ok') return chartView(card.chart);
   if (card?.type === 'question') return questionCard(c, { ...m, card });
   if (card?.type === 'skill') return skillCard(c, { ...m, card });
   if (card?.type === 'meeting') return meetingCard(c, { ...m, card });

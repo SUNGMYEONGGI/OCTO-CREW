@@ -109,6 +109,11 @@ async function smoke() {
       else { assert.equal(patch, 'doc'); state.bots[0].knowledge = []; }
       return sync.change();
     }
+    if (name === 'listFiles') return [{ path: 'weekly.viz.json', mtime: 1, size: 500 }];
+    if (name === 'readFile') {
+      assert.equal(patch, 'weekly.viz.json');
+      return { kind: 'chart', chart, name: patch };
+    }
     if (name === 'hostInfo') return null;
     if (name === 'getUsage') return { available: false, chatgpt: null };
     if (name === 'setTaskStatus') {
@@ -448,6 +453,56 @@ async function smoke() {
     const bubble = document.querySelector('#chat [data-msg="reply"]');
     return !!bubble?.querySelector('.katex math') && bubble.querySelector('.diagram svg')?.textContent.includes('Finish');
   })()`, 'Expected a typeset equation and a Mermaid SVG');
+  const unsafeLabel = '<img src=x onerror=alert(1)>';
+  const chart = { title: '주별 처리량', points: [
+    { label: '1주', value: 16 }, { label: '2주', value: -4 }, { label: '3주', value: 0 }, { label: unsafeLabel, value: 21 },
+  ] };
+  const plot: Message = { id: 'chart', botId, role: 'tool', name: 'mcp__octocrew__show_visualization', content: '', outcome: 'ok', ts: Date.now(), card: { type: 'chart', chart } };
+  chat.messages.push(plot);
+  sync.change();
+  await expectPage("!!document.querySelector('#chat .chart-view iframe')", 'Expected an inline chart');
+  assert.ok(await page.executeJavaScript(`(() => {
+    const frame = document.querySelector('#chat .chart-view iframe');
+    return frame.getAttribute('sandbox') === '' && frame.srcdoc.includes("default-src 'none'") &&
+      frame.title.includes('주별 처리량') && !frame.srcdoc.includes('<img');
+  })()`));
+  // A sandbox without allow-scripts rejects even an injected test script. Inspect the generated markup in an inert template.
+  const frameHas = async (selector: string, root = '#chat') => {
+    const text = await page.executeJavaScript(`(() => {
+      const inert = document.createElement('template');
+      inert.innerHTML = document.querySelector('${root} .chart-view iframe').srcdoc;
+      if (inert.content.querySelector('script, img, a, form')) return null;
+      return inert.content.querySelector(${JSON.stringify(selector)})?.textContent;
+    })()`);
+    assert.equal(typeof text, 'string', 'Missing chart frame content ' + selector);
+    return text;
+  };
+  await frameHas('.bar');
+  for (let i = 0; i < 80 && !page.mainFrame.frames.some(f => f.url === 'about:srcdoc'); i++) await delay(25);
+  const frame = page.mainFrame.frames.find(f => f.url === 'about:srcdoc');
+  assert.ok(frame);
+  await assert.rejects(frame.executeJavaScript('1'), /Script not run/);
+  assert.match(errors.shift() || '', /Blocked script execution in 'about:srcdoc'.*sandboxed/);
+  await clickButton('#chat .chart-view button', '선');
+  await frameHas('polyline');
+  await clickButton('#chat .chart-view button', '표');
+  assert.equal(await frameHas('table tbody tr:nth-child(4) th'), unsafeLabel);
+  await clickButton('#chat .chart-view button', '확대');
+  await expectPage("document.querySelector('.viewer .chart-view iframe')?.srcdoc.includes('<table')", 'Expected expanded table');
+  await clickButton('.viewer .chart-view button', '막대');
+  await frameHas('.bar', '.viewer');
+  await page.executeJavaScript("document.querySelector('.viewer-head .circle-btn').click()");
+  plot.outcome = 'refused';
+  plot.effect = 'deny';
+  delete plot.card;
+  sync.edit(chat, plot);
+  await expectPage("!document.querySelector('.chart-view')", 'Expected chart removal after denial');
+  await clickButton('#panel .tab', '라이브러리');
+  await expectPage("!!document.querySelector('#panel button.file')", 'Expected chart file in the library');
+  await clickButton('#panel button.file', 'weekly.viz.json');
+  await expectPage("!!document.querySelector('.viewer .chart-view iframe')", 'Expected chart viewer from the library');
+  await frameHas('.bar', '.viewer');
+  await page.executeJavaScript("document.querySelector('.viewer-head .circle-btn').click()");
   const draft: Message = { id: 'draft', role: 'tool', botId: chat.botIds[0], name: 'mcp__Mail__send', sent: true, ts: Date.now(), content: '', outcome: 'unknown' };
   chat.messages.push(draft, { ...draft, id: 'sent', outcome: 'ok' });
   state.audit.push({ id: 'audit', ts: draft.ts, botId: chat.botIds[0], convId: chat.id, tool: 'Read',

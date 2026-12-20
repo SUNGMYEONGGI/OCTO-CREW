@@ -1254,3 +1254,64 @@ test('knowledge requires the picker, stays with its Bot and revokes old sessions
   assert.equal(saved.bots[0].knowledge?.[0].text, 'NEW REFERENCE');
   assert.ok(!JSON.stringify(saved).includes(dir));
 });
+
+const chartTool = 'mcp__octocrew__show_visualization';
+const chartSpec = { title: 'Weekly totals', points: [{ label: '<img src=x>', value: -3 }, { label: 'B', value: 0 }] };
+
+test('visualization reads only bounded chart files in the current Bot workspace, including for the library', async t => {
+  const { actions, calls, chat, bot } = setup(t);
+  actions.send(chat.id, 'plot');
+  await setImmediate();
+  const turn = calls[0];
+  const client = await appClient(t, turn);
+  const show = (file: string) => client.callTool({ name: 'show_visualization', arguments: { path: file } });
+  const file = 'totals.viz.json';
+  const full = path.join(turn.cwd, file);
+  fs.writeFileSync(full, JSON.stringify(chartSpec));
+  assert.deepEqual(await actions.readFile(bot.id, file), { kind: 'chart', name: file, chart: chartSpec });
+  assert.match(turn.systemPrompt, /show_visualization/);
+  assert.match(JSON.stringify((await show(file)).content), /Weekly totals/);
+  await assert.rejects(actions.readFile('..', file));
+  const outside = path.resolve(turn.cwd, '..', file);
+  fs.writeFileSync(outside, JSON.stringify(chartSpec));
+  fs.symlinkSync(outside, path.join(turn.cwd, 'link.viz.json'));
+  for (const name of ['../' + file, 'link.viz.json', '.']) {
+    assert.equal((await show(name)).isError, true);
+    await assert.rejects(actions.readFile(bot.id, name));
+  }
+  fs.writeFileSync(path.join(turn.cwd, 'plain.json'), JSON.stringify(chartSpec));
+  assert.equal((await show('plain.json')).isError, true);
+  assert.equal((await actions.readFile(bot.id, 'plain.json')).kind, 'text');
+  for (const body of ['{}', 'bad', JSON.stringify({ ...chartSpec, script: 'bad' }),
+    JSON.stringify({ ...chartSpec, points: [] }), JSON.stringify({ ...chartSpec, points: Array(101).fill(chartSpec.points[0]) }),
+    JSON.stringify(chartSpec).replace('-3', '1e999'), JSON.stringify(chartSpec) + ' '.repeat(65536)]) {
+    fs.writeFileSync(full, body);
+    await assert.rejects(actions.readFile(bot.id, file));
+    assert.equal((await show(file)).isError, true);
+  }
+});
+
+test('visualization cards only survive successful, well-formed tool results without a late denial', async t => {
+  const { actions, chat } = setup(t, { claude: turn => {
+    for (const id of ['ok', 'failed', 'malformed', 'denied']) {
+      use(turn, id, chartTool);
+      result(turn, id, id === 'malformed' ? '<svg>bad</svg>' : JSON.stringify(chartSpec), id === 'failed');
+    }
+    turn.onMessage({ type: 'system', subtype: 'permission_denied', tool_use_id: 'denied', tool_name: chartTool } as SDKMessage);
+  } });
+  actions.send(chat.id, 'plot');
+  await setImmediate();
+  assert.deepEqual(chat.messages.filter(m => m.card).map(m => [m.toolCallId, m.card]), [['ok', { type: 'chart', chart: chartSpec }]]);
+});
+
+test('Codex chart cards use the same validated result', async t => {
+  const { actions, chat } = await codexSetup(t, async ({ on }) => {
+    on({ type: 'item.completed', item: { type: 'mcp_tool_call', id: 'chart', server: 'octocrew', tool: 'show_visualization',
+      status: 'completed', arguments: { path: 'file.viz.json' },
+      result: { content: [{ type: 'text', text: JSON.stringify(chartSpec) }], structured_content: null } } });
+    return 'chart-thread';
+  });
+  actions.send(chat.id, 'plot');
+  await setImmediate();
+  assert.deepEqual(chat.messages.at(-1)?.card, { type: 'chart', chart: chartSpec });
+});

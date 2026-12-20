@@ -36,9 +36,9 @@ Superpowers의 executing-plans를 사용해 [설계](../specs/2026-12-20-bot-kno
 
 ### Task 4: 격리된 차트와 채팅 카드
 
-- [ ] `test/turns.test.ts`와 `test/electron.ts`에서 정상·잘못된 차트, 경로, 도구 거절, HTML 레이블, 표 전환 및 확대를 검증한다. 기존 JSON 파일이 텍스트로만 보임을 확인한다.
-- [ ] `src/main/tools.ts`, `main.ts`, `src/shared/types.ts`에 읽기 전용 `show_visualization(path)`와 파일 검사를 연결한다. `src/renderer/rich.ts`, `app.ts`, `styles.css`에서 인라인과 확대 화면에 같은 차트를 사용한다.
-- [ ] 공통 검사 후 #75를 커밋한다.
+- [x] `test/turns.test.ts`와 `test/electron.ts`에서 정상·잘못된 차트, 경로, 도구 거절, HTML 레이블, 표 전환 및 확대를 검증한다. 기존 JSON 파일이 텍스트로만 보임을 확인한다.
+- [x] `src/main/tools.ts`, `main.ts`, `src/shared/types.ts`에 읽기 전용 `show_visualization(path)`와 파일 검사를 연결한다. `src/renderer/rich.ts`, `app.ts`, `styles.css`에서 인라인과 확대 화면에 같은 차트를 사용한다.
+- [x] 공통 검사 후 #75를 커밋한다.
 
 ### Task 5: 선택한 링크 미리보기
 
