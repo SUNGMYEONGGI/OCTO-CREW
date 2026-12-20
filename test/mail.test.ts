@@ -47,6 +47,29 @@ test('Mail validates headers, edited fields and workspace files before handing o
   }
 });
 
+test('Mail stages case variants in separate private folders with their original names', async t => {
+  const ws = folder(t);
+  const attachments = ['one/report.txt', 'two/REPORT.txt'];
+  for (const name of attachments) {
+    fs.mkdirSync(path.join(ws, path.dirname(name)));
+    fs.writeFileSync(path.join(ws, name), name);
+  }
+  const prepared = await prepare(ws, { ...draft, attachments });
+  let staging = '';
+  await open({ ...prepared, edited: draft, signal: new AbortController().signal }, () => {}, async input => {
+    const files: string[] = JSON.parse(input).attachments;
+    assert.deepEqual(files.map(f => path.basename(f)), ['report.txt', 'REPORT.txt']);
+    assert.deepEqual(files.map(f => fs.readFileSync(f, 'utf8')), attachments);
+    assert.notEqual(path.dirname(files[0]), path.dirname(files[1]));
+    staging = path.dirname(path.dirname(files[0]));
+    for (const f of files) {
+      assert.equal(path.dirname(path.dirname(f)), staging);
+      assert.equal(fs.statSync(path.dirname(f)).mode & 0o777, 0o700);
+    }
+  });
+  assert.ok(!fs.existsSync(staging));
+});
+
 test('Mail receives only reviewed bytes and literal input. Staging is private and cleaned on success and failure', async t => {
   const ws = folder(t);
   const name = '한글 space "파일".txt';

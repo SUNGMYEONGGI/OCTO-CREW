@@ -69,7 +69,8 @@ export async function open({ files, edited, signal }: Approved, check: () => voi
   try {
     const attachments: string[] = [];
     for (const [name, bytes] of files) {
-      const file = path.join(dir, name);
+      // Preserve the original names even on case-insensitive temporary volumes.
+      const file = path.join(await mkdtemp(path.join(dir, 'file-')), name);
       await writeFile(file, bytes, { flag: 'wx', mode: 0o600 });
       attachments.push(file);
     }
