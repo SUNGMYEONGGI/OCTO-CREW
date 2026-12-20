@@ -29,7 +29,7 @@ export function sharedStrings(xml: string): string[] {
 // "C12" -> 2 (zero-based column)
 const column = (ref: string): number => [...ref.replace(/\d+$/, '')].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
 
-export function sheetRows(xml: string, strings: string[], maxRows = 2000): string[][] {
+export function sheetRows(xml: string, strings: string[], maxRows = 2000, complete = false): string[][] {
   const rows: string[][] = [];
   let chars = 0, slots = 0;
   for (const row of xml.matchAll(tag('row'))) {
@@ -44,6 +44,9 @@ export function sheetRows(xml: string, strings: string[], maxRows = 2000): strin
       if (at >= 16_384) throw new Error('스프레드시트의 열 범위를 확인해 주세요');
       const type = /\bt="(\w+)"/.exec(c[1])?.[1];
       const v = tag('v', '').exec(c[2] || '')?.[2];
+      if (complete && type === 's' && (!v || !/^\d+$/.test(v) || strings[Number(v)] === undefined)) {
+        throw new Error('셀에 연결된 문자열을 찾을 수 없어요');
+      }
       const value = type === 's' ? strings[Number(v)] ?? ''
         : type === 'inlineStr' ? runs(c[2] || '')
         : type === 'b' ? (v === '1' ? 'TRUE' : 'FALSE')
@@ -63,15 +66,19 @@ export function sheetRows(xml: string, strings: string[], maxRows = 2000): strin
 
 // Sheet names in workbook order, mapped to their zip entries through the
 // relationships file. Targets are relative to xl/ ("../xl/…" included) or absolute ("/xl/…").
-export function sheetParts(workbook: string, rels: string): { name: string; part: string }[] {
+export function sheetParts(workbook: string, rels: string, complete = false): { name: string; part: string }[] {
   const targets = new Map([...rels.matchAll(tag('Relationship'))].map((m) => [
     /\bId="([^"]+)"/.exec(m[1])?.[1], /\bTarget="([^"]+)"/.exec(m[1])?.[1] || '',
   ]));
   return [...workbook.matchAll(tag('sheet'))].flatMap((m) => {
-    const target = targets.get(/\br:id="([^"]+)"/.exec(m[1])?.[1]);
-    if (!target) return [];
-    const part = path.posix.normalize(target.startsWith('/') ? target.slice(1) : `xl/${target}`);
-    return part.startsWith('../') ? [] : [{ name: unescape(/\bname="([^"]*)"/.exec(m[1])?.[1] || ''), part }];
+    const id = /\br:id="([^"]+)"/.exec(m[1])?.[1];
+    const target = id && targets.get(id);
+    const part = target && path.posix.normalize(target.startsWith('/') ? target.slice(1) : `xl/${target}`);
+    if (!part || part.startsWith('../')) {
+      if (complete) throw new Error('시트 연결 정보를 확인해 주세요');
+      return [];
+    }
+    return [{ name: unescape(/\bname="([^"]*)"/.exec(m[1])?.[1] || ''), part }];
   });
 }
 
@@ -90,12 +97,12 @@ export async function readXlsx(file: string, maxSheets = 20, complete = false): 
   const [strings, workbook, rels] = await Promise.all(['xl/sharedStrings.xml', 'xl/workbook.xml', 'xl/_rels/workbook.xml.rels'].map((n) => part(file, n, deadline)));
   const shared = sharedStrings(strings);
   const sheets: Sheet[] = [];
-  const parts = sheetParts(workbook, rels);
+  const parts = sheetParts(workbook, rels, complete);
   if (complete && parts.length > maxSheets) throw new Error('시트 수를 확인해 주세요');
   let remaining = 2 * 1024 * 1024;
   for (const { name, part: p } of parts.slice(0, maxSheets)) {
     const data = await part(file, p, deadline);
-    const rows = sheetRows(data, shared, complete ? 2001 : 2000);
+    const rows = sheetRows(data, shared, complete ? 2001 : 2000, complete);
     if (complete) {
       remaining -= rows.reduce((n, r) => n + r.join('\t').length + 1, name.length);
       if (!data || rows.length > 2000 || remaining < 0) throw new Error('시트 크기를 확인해 주세요');

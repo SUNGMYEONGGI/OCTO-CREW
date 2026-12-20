@@ -229,8 +229,20 @@ async function smoke() {
   sync.change();
   await expectPage("document.querySelector('.budget-notice')?.innerText.includes('80%')", 'Expected 80% warning');
   state.apiSpend[month] = 10;
+  state.settings.chatgpt = true;
+  for (const plan of ['API', 'plus']) {
+    view.chatgpt = { loggedIn: true, plan };
+    sync.change();
+    await expectPage(`window.app.getState().chatgpt?.plan === '${plan}' && document.querySelector('.budget-notice')?.innerText.includes('중지')`, 'Expected stop at 100%');
+    await page.executeJavaScript("document.querySelector('#panel [title=\"아바타 바꾸기\"]').click()");
+    await clickButton('.dialog .seg button', 'AI 프로필');
+    const paused = await page.executeJavaScript("[document.querySelector('.studio button.btn')?.disabled, document.querySelector('.studio').innerText.includes('월 API 한도')]");
+    assert.deepEqual(paused, [plan === 'API', plan === 'API']);
+    await clickButton('.dialog-foot button', '취소');
+  }
+  state.settings.chatgpt = false;
+  view.chatgpt = null;
   sync.change();
-  await expectPage("document.querySelector('.budget-notice')?.innerText.includes('중지')", 'Expected stop at 100%');
   await clickButton('.budget-notice button', '한도 변경');
   await expectPage("document.querySelector('[name=monthlyLimitUsd]')?.value === '10'", 'Limit card should open usage');
   await page.executeJavaScript("document.querySelector('[name=monthlyLimitUsd]').value = '20'");

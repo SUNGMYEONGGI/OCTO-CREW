@@ -18,6 +18,7 @@ import * as update from '../src/main/update';
 import * as imagegen from '../src/main/imagegen';
 import * as oauth from '../src/main/oauth';
 import { modelDown } from '../src/main/agent';
+import { monthlyBudget } from '../src/shared/budget';
 import { searchMessages } from '../src/shared/search';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -922,4 +923,21 @@ test('audit masking preserves JSON types and masks secrets in nested argument ke
   const args = { [value]: [value, true, null, { arg: 'true' }] };
   assert.deepStrictEqual(gateway.maskArgs(args, [value, 'true']), { '••••': ['••••', true, null, { arg: '••••' }] });
   assert.strictEqual(args[value][0], value);
+});
+
+test('monthly API percentages stay at 80 and 100 for exact decimal boundaries', () => {
+  const state = store.defaultState();
+  const date = new Date(2026, 11, 1);
+  const cases = [
+    [0.11, 0.088, 80, false], [2.99, 2.99, 100, true],
+    [0.11, 0.0879999999, 79, false], [2.99, 2.9899999999, 99, false],
+    [2.99, 3.10, 103, true], [0, 2.99, 0, false],
+  ] as const;
+  const actual = cases.map(([limit, spent]) => {
+    state.settings.monthlyLimitUsd = limit;
+    state.apiSpend['2026-12'] = spent;
+    const { percent, blocked } = monthlyBudget(state, date);
+    return [percent, blocked];
+  });
+  assert.deepEqual(actual, cases.map(([, , percent, blocked]) => [percent, blocked]));
 });

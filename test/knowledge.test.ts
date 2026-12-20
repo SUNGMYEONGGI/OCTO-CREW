@@ -80,3 +80,16 @@ test('knowledge reads a local DOCX, text PDF and XLSX, refusing oversized spread
   assert.throws(() => sheetRows('<row><c r="XFE1"><v>1</v></c></row>', []), /열/);
   assert.throws(() => sheetRows('<row>' + '<c t="s"><v>0</v></c>'.repeat(30) + '</row>', ['x'.repeat(1_000_000)]), /크/);
 });
+
+test('knowledge rejects incomplete spreadsheets instead of dropping a header or a declared sheet', { skip: process.platform !== 'darwin' }, async t => {
+  const file = fixtures(t);
+  fs.mkdirSync(file('xl/_rels'), { recursive: true });
+  file('xl/_rels/workbook.xml.rels', '<Relationship Id="r1" Target="data.xml"/>');
+  for (const missing of ['shared string', 'sheet mapping']) {
+    file('xl/workbook.xml', '<sheet name="Table" r:id="r1"/>' + (missing === 'sheet mapping' ? '<sheet name="Lost" r:id="r2"/>' : ''));
+    file('xl/data.xml', '<row>' + (missing === 'shared string' ? '<c t="s"><v>4</v></c>' : '') + '<c><v>13</v></c></row>');
+    const book = missing + '.xlsx';
+    execFileSync('/usr/bin/zip', ['-qr', book, 'xl'], { cwd: path.dirname(file(book)) });
+    await assert.rejects(readDocument(file(book)), /본문/, missing);
+  }
+});

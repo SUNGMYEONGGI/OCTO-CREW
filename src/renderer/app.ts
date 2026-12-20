@@ -1371,15 +1371,18 @@ function profileEditor(state: Look, nameField: HTMLElement | null = null) {
       return void fill(body, seg, h('div', { class: 'pixel-studio' }, preview, grid.el), nameField, colors, h('div', { style: 'text-align:center' }, reset));
     }
     const ready = S.chatgpt?.loggedIn && S.settings.chatgpt;
+    const api = S.chatgpt?.plan === 'API';
+    const paused = api && monthlyBudget(S).blocked;
     const face = busy ? h('div', { class: 'spin-wrap' }, h('span', { class: 'ring spin' }))
       : state.image ? avatar({ image: state.image }, 112) : h('div', { class: 'spin-wrap muted' }, icon('image', 30));
     fill(drop, source ? h('img', { src: source, alt: '' }) : icon('image', 22),
       h('span', { class: 'grow' }, source ? '이 이미지 속 인물·캐릭터를 아이콘으로 바꿔요. 눌러서 바꾸기' : '사진이나 캐릭터 이미지를 끌어다 놓거나 눌러서 고르세요'));
     fill(body, seg, h('div', { class: 'studio' }, face, nameField,
       ready ? [drop, file, note,
-        h('button', { class: 'btn soft', disabled: busy ? true : null, onclick: generate }, icon('sparkle', 15), busy ? ' 생성 중… (1분 정도)' : state.image ? ' 다시 생성' : ' 프로필 생성'),
-        h('div', { class: 'muted small' }, 'ChatGPT 구독으로 OCTO CREW 스타일 프로필 아이콘을 만들어요.')]
-        : [h('div', { class: 'muted small', style: 'text-align:center' }, 'AI 프로필은 ChatGPT 구독으로 만들어요.'),
+        h('button', { class: 'btn soft', disabled: busy || paused ? true : null, onclick: generate }, icon('sparkle', 15), busy ? ' 생성 중… (1분 정도)' : state.image ? ' 다시 생성' : ' 프로필 생성'),
+        h('div', { class: 'muted small' }, paused ? '월 API 한도에 도달했어요. 설정 › 사용량 및 청구에서 한도를 변경해 주세요.'
+          : api ? 'Codex API 키로 프로필 아이콘을 만들어요. 별도 요금이 발생할 수 있어요.' : 'ChatGPT 구독으로 OCTO CREW 스타일 프로필 아이콘을 만들어요.')]
+        : [h('div', { class: 'muted small', style: 'text-align:center' }, 'AI 프로필을 만들려면 ChatGPT를 연결해 주세요.'),
           h('button', { class: 'btn soft', onclick: () => { closeModal(); openSettings('general'); } }, icon('openai', 15), ' ChatGPT 연결')]));
   };
   draw();

@@ -505,6 +505,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   // A legacy session has no cost baseline. Replaying it avoids billing its entire history.
   const unpriced = existing?.id && engine === 'claude' && usesApi(model) && existing.claudeCostUsd === undefined;
   const session: Session = existing && !revoked && !removed && !unpriced && (existing.engine || 'claude') === engine ? existing : { id: null, cursor: 0, engine };
+  // A quit can persist a resumed session before either SDK returns.
+  if (knowledgeIds.length) session.knowledgeIds = knowledgeIds;
   let paid = false;
   const cursorBefore = session.cursor;
   // The last message this prompt covers. Team members can answer at the same
@@ -684,8 +686,10 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
     }
   };
   const onMessage = (m: SDKMessage) => {
-    if (signal.aborted || ('isReplay' in m && m.isReplay)) return;
+    if ('isReplay' in m && m.isReplay) return;
     const parent = 'parent_tool_use_id' in m && m.parent_tool_use_id;
+    // A final bill can arrive after Stop. Never revive tool cards or text.
+    if (signal.aborted && (m.type !== 'result' || parent)) return;
     if (parent && !subs.has(parent) && !toolMsgs.get(parent)?.outcome) { subs.add(parent); countSubs(); }
     // Background MCP calls return a placeholder. Only the matching run's notification is final.
     if (m.type === 'system' && m.subtype === 'task_started' && m.tool_use_id) {
@@ -757,7 +761,6 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
       }
     }
     if (m.type === 'result') {
-      for (const denial of m.permission_denials || []) refuse(denial.tool_use_id);
       const u = m.usage;
       // Claude reports a session total, including resumed turns. Startup errors can report zero.
       const total = m.total_cost_usd;
@@ -771,6 +774,8 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
         session.claudeCostUsd = total;
       }
       countUsage(bot.id, model, delta, (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), u.output_tokens || 0);
+      if (signal.aborted) return;
+      for (const denial of m.permission_denials || []) refuse(denial.tool_use_id);
       if (m.subtype !== 'success') failure = m.errors.join('\n') || m.subtype;
       else if (m.is_error) failure = m.result || m.subtype;
     }
@@ -945,10 +950,7 @@ async function botTurn(conv: Conv, bot: Bot, initiator: Initiator, signal: Abort
   const unavailable = Boolean(failed && agent.modelDown(failed));
   const down = unavailable && !toolMsgs.size;
   if (down) session.cursor = Math.min(cursorBefore, session.cursor);
-  if (session.id) {
-    session.skillIds = skillIds;
-    session.knowledgeIds = knowledgeIds;
-  }
+  if (session.id) session.skillIds = skillIds;
   conv.sessions[bot.id] = session;
   if (failed) {
     const note = unavailable && toolMsgs.size ? '\n도구를 이미 호출했어요. 다시 시도하기 전에 작업 기록에서 결과를 확인해 주세요.' : '';
@@ -1820,6 +1822,7 @@ const actions = {
   // reinterpret (optional); resolves with a 256px PNG data URL.
   async generateIcon({ source, note }: { source?: string; note?: string }): Promise<string> {
     if (!chatgptStatus?.loggedIn) throw new Error('설정 › 모델에서 ChatGPT를 먼저 연결하세요');
+    if (chatgptStatus.plan === 'API' && monthlyBudget(state).blocked) throw new Error(LIMIT);
     const dir = path.join(dataDir(), 'icons');
     fs.mkdirSync(dir, { recursive: true });
     let file: string | null = null;
