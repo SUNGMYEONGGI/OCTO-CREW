@@ -2,22 +2,20 @@
 // accounts the bots run on (subscription or API key), the user's name, how much
 // the bots may do on this Mac, a starter team, then a first task for the main bot. Finishing sets settings.onboarded.
 import type { Broadcast, Conv } from '../shared/types';
+import { getLocale, t } from './i18n';
 import { h, fill, act, icon, avatar, toast, type Child } from './ui';
 
-export type Template = { name: string; description: string };
+export type Template = { name: string; description: string; descriptionEn?: string };
 type Deps = { templates: Template[]; createTeam: (picked: Template[]) => Promise<void>; select: (convId: string) => void };
 type Step = 'welcome' | 'accounts' | 'name' | 'access' | 'team' | 'task' | 'preparing';
 
 const STEPS: Step[] = ['welcome', 'accounts', 'name', 'access', 'team', 'task'];
-const TASKS = [
-  '오늘 할 일을 정리해 줘',
-  '내 작업 폴더에 메모장 파일을 하나 만들어 줘',
-  '이 앱으로 할 수 있는 일을 세 가지만 알려 줘',
-];
 
 let deps: Deps;
 let S: Broadcast;
 let root: HTMLElement | null = null;
+let currentStep: Step = 'welcome';
+let shownLocale = getLocale();
 let refresh: (() => void) | null = null; // updates the live parts of the current step
 const picked = new Set<number>();
 let task = '';
@@ -38,6 +36,8 @@ export function renderOnboarding(state: Broadcast): boolean {
     root = h('div', { class: 'onboarding' });
     document.body.append(root);
     show('welcome');
+  } else if (shownLocale !== getLocale()) {
+    show(currentStep);
   } else refresh?.();
   return true;
 }
@@ -49,6 +49,8 @@ const mainConv = (): Conv | undefined => S.convs.find((c) => c.kind === 'dm' && 
 
 function show(step: Step): void {
   if (!root) return;
+  currentStep = step;
+  shownLocale = getLocale();
   refresh = null;
   const i = STEPS.indexOf(step);
   const dots = i > 0 ? h('div', { class: 'ob-dots' }, ...STEPS.slice(1).map((_, k) => h('i', { class: k < i ? 'on' : '' }))) : null;
@@ -56,19 +58,19 @@ function show(step: Step): void {
   root.querySelector<HTMLElement>('.ob-card > input, .ob-card > textarea, .ob-actions .btn.primary:not(:disabled)')?.focus();
 }
 
-const back = (to: Step) => h('button', { class: 'btn ghost', onclick: () => show(to) }, '뒤로');
+const back = (to: Step) => h('button', { class: 'btn ghost', onclick: () => show(to) }, t('ob.back'));
 
 const VIEWS: Record<Step, () => Child[]> = {
   welcome: () => [
     h('div', { class: 'ob-cast' }, ...[[0, '#a0673b'], [4, '#ef3b4b'], [1, '#2f7cf6'], [13, '#f26a1b'], [3, '#8b5cf6']].map(([shape, color]) =>
       avatar({ shape: shape as number, color: color as string }, 64, 'idle'))),
-    h('h1', null, 'OCTO CREW에 오신 것을 환영해요'),
-    h('p', { class: 'ob-lede' }, '내 Mac에서 함께 일하는 Bot 팀을 만들어요. 먼저 Bot들이 쓸 AI 계정을 연결할게요.'),
-    h('div', { class: 'ob-actions' }, h('button', { class: 'btn primary big', onclick: () => show('accounts') }, '시작하기')),
+    h('h1', null, t('ob.welcomeTitle')),
+    h('p', { class: 'ob-lede' }, t('ob.welcomeLede')),
+    h('div', { class: 'ob-actions' }, h('button', { class: 'btn primary big', onclick: () => show('accounts') }, t('ob.start'))),
   ],
 
   accounts: () => {
-    const next = h('button', { class: 'btn primary', onclick: () => show('name') }, '계속');
+    const next = h('button', { class: 'btn primary', onclick: () => show('name') }, t('ob.continue'));
     const note = h('p', { class: 'ob-note' });
     const claude = accountCard({
       logo: h('img', { src: 'logos/claude.png', alt: '' }),
@@ -76,13 +78,13 @@ const VIEWS: Record<Step, () => Child[]> = {
       ready: claudeReady,
       status: () => {
         const c = S.claude;
-        if (c?.checking) return '확인 중…';
+        if (c?.checking) return t('settings.checking');
         if (c?.loggedIn) return `${c.email}${c.plan ? ` · ${c.plan}` : ''}`;
-        if (claudeReady()) return 'Anthropic API 키';
-        return 'Claude Pro·Max 구독으로 로그인하거나 Anthropic API 키를 넣으세요';
+        if (claudeReady()) return t('ob.anthropicKey');
+        return t('ob.claudePrompt');
       },
       login: async () => {
-        toast('브라우저에서 Claude 로그인을 마쳐 주세요');
+        toast(t('settings.claudeLoginToast'));
         await act('connectClaude');
       },
       keyPlaceholder: 'sk-ant-…',
@@ -95,12 +97,12 @@ const VIEWS: Record<Step, () => Child[]> = {
       ready: chatgptReady,
       status: () => {
         const c = S.chatgpt;
-        if (c?.checking) return '확인 중…';
-        if (chatgptReady()) return c?.plan === 'API' ? 'OpenAI API 키' : `${c?.email || ''}${c?.plan ? ` · ${c.plan}` : ''}`;
-        return 'ChatGPT Bot과 이미지 생성에 써요 (선택)';
+        if (c?.checking) return t('settings.checking');
+        if (chatgptReady()) return c?.plan === 'API' ? t('ob.openaiKey') : `${c?.email || ''}${c?.plan ? ` · ${c.plan}` : ''}`;
+        return t('ob.chatgptPrompt');
       },
       login: async () => {
-        toast('브라우저에서 ChatGPT 로그인을 마쳐 주세요');
+        toast(t('settings.chatgptLoginToast'));
         await act('connectChatgpt');
       },
       keyPlaceholder: 'sk-…',
@@ -111,13 +113,13 @@ const VIEWS: Record<Step, () => Child[]> = {
       chatgpt.update();
       const ok = claudeReady() || chatgptReady();
       next.disabled = !ok;
-      note.textContent = ok ? '이제 로그인되었어요' : '계속하려면 계정을 하나 이상 연결하세요';
+      note.textContent = ok ? t('ob.accountsOk') : t('ob.accountsNeed');
       note.classList.toggle('ok', ok);
     };
     refresh();
     return [
-      h('h2', null, 'AI 계정 연결'),
-      h('p', { class: 'ob-lede' }, '이 Mac의 로그인으로 연결되고, 키는 macOS 키체인으로 암호화해 이 Mac에만 저장해요.'),
+      h('h2', null, t('ob.accountsTitle')),
+      h('p', { class: 'ob-lede' }, t('ob.accountsLede')),
       h('div', { class: 'ob-accounts' }, claude.el, chatgpt.el),
       note,
       h('div', { class: 'ob-actions' }, back('welcome'), next),
@@ -125,7 +127,7 @@ const VIEWS: Record<Step, () => Child[]> = {
   },
 
   name: () => {
-    const field: HTMLInputElement = h('input', { class: 'field', placeholder: '이름', value: S.settings.userName === '나' ? '' : S.settings.userName, maxlength: 40 });
+    const field: HTMLInputElement = h('input', { class: 'field', placeholder: t('ob.namePlaceholder'), value: S.settings.userName === '나' ? '' : S.settings.userName, maxlength: 40 });
     const go = async () => {
       const name = field.value.trim();
       if (name) await act('updateSettings', { userName: name });
@@ -133,10 +135,10 @@ const VIEWS: Record<Step, () => Child[]> = {
     };
     field.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) go(); };
     return [
-      h('h2', null, '어떻게 불러 드릴까요?'),
-      h('p', { class: 'ob-lede' }, 'Bot들이 이 이름으로 부르고, 그룹 채팅에서도 이 이름으로 보여요.'),
+      h('h2', null, t('ob.nameTitle')),
+      h('p', { class: 'ob-lede' }, t('ob.nameLede')),
       field,
-      h('div', { class: 'ob-actions' }, back('accounts'), h('button', { class: 'btn primary', onclick: go }, '계속')),
+      h('div', { class: 'ob-actions' }, back('accounts'), h('button', { class: 'btn primary', onclick: go }, t('ob.continue'))),
     ];
   },
 
@@ -148,14 +150,14 @@ const VIEWS: Record<Step, () => Child[]> = {
       show('team');
     };
     return [
-      h('h2', null, 'Bot이 이 Mac에서 할 수 있는 일'),
-      h('p', { class: 'ob-lede' }, 'Bot은 명령을 실행하고 파일을 고칠 수 있어요. 웹 페이지나 메일 속 글이 Bot을 속여 명령을 실행하게 할 수도 있어서, 처음에는 실행 전에 물어보는 쪽을 권해요.'),
+      h('h2', null, t('ob.accessTitle')),
+      h('p', { class: 'ob-lede' }, t('ob.accessLede')),
       h('div', { class: 'ob-team' },
         h('button', { class: 'ob-pick on', onclick: () => choose('ask') }, h('span', { class: 'ob-plus' }, icon('check', 16)),
-          h('div', { class: 'grow' }, h('b', null, '명령 실행 전에 묻기 (추천)'), h('span', null, '파일 읽기·쓰기는 바로 하고, 터미널 명령은 실행 전에 승인을 받아요. 루틴처럼 지켜보는 사람이 없을 때는 명령을 실행하지 않아요.'))),
+          h('div', { class: 'grow' }, h('b', null, t('ob.accessAskTitle')), h('span', null, t('ob.accessAskDesc')))),
         h('button', { class: 'ob-pick', onclick: () => choose('allow') }, h('span', { class: 'ob-plus' }, icon('plus', 16)),
-          h('div', { class: 'grow' }, h('b', null, '항상 허용'), h('span', null, '묻지 않고 명령을 실행해요. 비밀번호·키·브라우저 데이터는 이때도 먼저 물어봐요.')))),
-      h('p', { class: 'ob-note' }, '설정 › 컴퓨터에서 언제든 바꿀 수 있어요.'),
+          h('div', { class: 'grow' }, h('b', null, t('ob.accessAllowTitle')), h('span', null, t('ob.accessAllowDesc'))))),
+      h('p', { class: 'ob-note' }, t('ob.accessNote')),
       h('div', { class: 'ob-actions' }, back('name')),
     ];
   },
@@ -165,35 +167,36 @@ const VIEWS: Record<Step, () => Child[]> = {
     const list = h('div', { class: 'ob-team' });
     const draw = () => fill(list,
       h('div', { class: 'ob-pick on fixed' }, bot ? avatar(bot, 36) : null,
-        h('div', { class: 'grow' }, h('b', null, bot?.name || 'Octo'), h('span', null, '메인 Bot · 다른 Bot에게 일을 나눠 줘요')), icon('check', 18)),
-      ...deps.templates.map((t, i) => h('button', { class: `ob-pick${picked.has(i) ? ' on' : ''}`, onclick: () => { if (picked.has(i)) picked.delete(i); else picked.add(i); draw(); } },
+        h('div', { class: 'grow' }, h('b', null, bot?.name || 'Octo'), h('span', null, t('ob.mainBotDesc'))), icon('check', 18)),
+      ...deps.templates.map((tpl, i) => h('button', { class: `ob-pick${picked.has(i) ? ' on' : ''}`, onclick: () => { if (picked.has(i)) picked.delete(i); else picked.add(i); draw(); } },
         h('span', { class: 'ob-plus' }, icon(picked.has(i) ? 'check' : 'plus', 16)),
-        h('div', { class: 'grow' }, h('b', null, t.name), h('span', null, t.description)))));
+        h('div', { class: 'grow' }, h('b', null, tpl.name), h('span', null, getLocale() === 'en' && tpl.descriptionEn ? tpl.descriptionEn : tpl.description)))));
     draw();
     return [
-      h('h2', null, '함께 일할 Bot을 고르세요'),
-      h('p', { class: 'ob-lede' }, '나중에 + 메뉴에서 언제든 더 만들 수 있어요.'),
+      h('h2', null, t('ob.teamTitle')),
+      h('p', { class: 'ob-lede' }, t('ob.teamLede')),
       list,
-      h('div', { class: 'ob-actions' }, back('access'), h('button', { class: 'btn primary', onclick: () => show('task') }, '계속')),
+      h('div', { class: 'ob-actions' }, back('access'), h('button', { class: 'btn primary', onclick: () => show('task') }, t('ob.continue'))),
     ];
   },
 
   task: () => {
-    const ta: HTMLTextAreaElement = h('textarea', { class: 'field', rows: 3, placeholder: `${mainBot()?.name || 'Octo'}에게 맡길 일을 적어 보세요`, oninput: () => { task = ta.value; } });
+    const ta: HTMLTextAreaElement = h('textarea', { class: 'field', rows: 3, placeholder: t('ob.taskPlaceholder', { name: mainBot()?.name || 'Octo' }), oninput: () => { task = ta.value; } });
     ta.value = task;
     const send = () => finish(ta.value.trim());
     ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
+    const tasks = [t('ob.task1'), t('ob.task2'), t('ob.task3')];
     return [
-      h('h2', null, 'Bot 팀에 어떤 작업이든 맡겨 보세요'),
+      h('h2', null, t('ob.taskTitle')),
       ta,
-      h('div', { class: 'ob-chips' }, ...TASKS.map((t) => h('button', { class: 'chip', onclick: () => { ta.value = task = t; ta.focus(); } }, t))),
-      h('div', { class: 'ob-actions' }, back('team'), h('button', { class: 'btn ghost', onclick: () => finish('') }, '건너뛰기'), h('button', { class: 'btn primary', onclick: send }, '보내기')),
+      h('div', { class: 'ob-chips' }, ...tasks.map((txt) => h('button', { class: 'chip', onclick: () => { ta.value = task = txt; ta.focus(); } }, txt))),
+      h('div', { class: 'ob-actions' }, back('team'), h('button', { class: 'btn ghost', onclick: () => finish('') }, t('ob.skip')), h('button', { class: 'btn primary', onclick: send }, t('ob.send'))),
     ];
   },
 
   preparing: () => [
     h('div', { class: 'ob-cast' }, ...S.bots.slice(0, 5).map((b) => avatar(b, 48, 'working'))),
-    h('h2', null, '팀 준비 중…'),
+    h('h2', null, t('ob.preparing')),
   ],
 };
 
@@ -212,7 +215,7 @@ function accountCard(o: {
   login: () => Promise<void>; keyPlaceholder: string; saveKey: (key: string) => Promise<unknown>;
 }): { el: HTMLElement; update: () => void } {
   const desc = h('div', { class: 'desc' });
-  const badge = h('span', { class: 'ob-badge' }, icon('check', 14), '연결됨');
+  const badge = h('span', { class: 'ob-badge' }, icon('check', 14), t('settings.connected'));
   const key: HTMLInputElement = h('input', { class: 'field', type: 'password', placeholder: o.keyPlaceholder, autocomplete: 'off', spellcheck: false });
   const save = h('button', { class: 'btn primary', onclick: async () => {
     if (!key.value.trim()) return key.focus();
@@ -220,15 +223,15 @@ function accountCard(o: {
     const ok = (await o.saveKey(key.value.trim())) !== undefined;
     save.disabled = false;
     if (ok) { key.value = ''; form.hidden = true; }
-  } }, '저장');
+  } }, t('ui.save'));
   const form = h('div', { class: 'ob-key', hidden: true }, key, save);
   key.onkeydown = (e) => { if (e.key === 'Enter') save.click(); };
   const buttons = h('div', { class: 'ob-btns' },
-    h('button', { class: 'btn primary', onclick: () => o.login() }, '구독으로 로그인'),
-    h('button', { class: 'btn', onclick: () => { form.hidden = !form.hidden; if (!form.hidden) key.focus(); } }, 'API 키'));
+    h('button', { class: 'btn primary', onclick: () => o.login() }, t('ob.loginSub')),
+    h('button', { class: 'btn', onclick: () => { form.hidden = !form.hidden; if (!form.hidden) key.focus(); } }, t('ob.apiKey')));
   const el = h('div', { class: 'ob-account' },
     h('div', { class: 'ob-row' }, h('span', { class: 'ob-logo' }, o.logo),
-      h('div', { class: 'grow' }, h('div', { class: 'label' }, o.title, o.optional ? h('small', null, '선택') : null), desc), badge, buttons),
+      h('div', { class: 'grow' }, h('div', { class: 'label' }, o.title, o.optional ? h('small', null, t('ob.optional')) : null), desc), badge, buttons),
     form);
   const update = () => {
     const ready = o.ready();

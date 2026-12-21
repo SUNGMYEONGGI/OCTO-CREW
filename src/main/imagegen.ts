@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import type { CodexOptions, SandboxMode, ThreadEvent, ThreadOptions, UserInput } from '@openai/codex-sdk';
-import { APP_SERVER, type LoginStatus, type ModelInfo } from '../shared/types';
+import { APP_SERVER, UNTRUSTED, type Initiator, type LoginStatus, type ModelInfo, type Settings } from '../shared/types';
 import { BOT_ICON_PROMPT } from './iconprompt';
 import type { AppTools } from './tools';
 
@@ -162,6 +162,20 @@ export interface CodexTurn {
   on: (event: ThreadEvent) => void;
 }
 
+// Codex cannot change a running shell's network profile. Cancel only turns that have network access.
+let networkGrant = new AbortController();
+export function revokeNetwork() {
+  networkGrant.abort();
+  networkGrant = new AbortController();
+}
+
+export function commandPermissions(settings: Settings, initiator: Initiator, signal: AbortSignal) {
+  const access = UNTRUSTED.includes(initiator) ? 'deny' : settings.computerAccess;
+  const sandbox = access === 'allow' || access === 'ask' ? 'workspace-write' : 'read-only';
+  const network = access === 'allow' && settings.blockAccountWrites === false;
+  return { sandbox, network, signal: network ? AbortSignal.any([signal, networkGrant.signal]) : signal } as const;
+}
+
 // Codex's built-in sandboxes let commands read anywhere, and with approvalPolicy
 // 'never' the gateway never sees them (#105). A permission profile reads the
 // whole disk except denyRead, writes only the workspace, teammates' folders and
@@ -178,7 +192,10 @@ function permissionProfile({ sandbox, network, additionalDirectories, denyRead }
 
 async function runTurn({ home, threadId, prompt, images, cwd, model, instructions, sandbox, network, additionalDirectories, denyRead, appTools, signal, on }: CodexTurn): Promise<string | null> {
   const { Codex } = await import('@openai/codex-sdk');
-  const config: NonNullable<CodexOptions['config']> = { developer_instructions: instructions };
+  const config: NonNullable<CodexOptions['config']> = {
+    developer_instructions: instructions,
+    tools: { update_plan: { enabled: true } },
+  };
   if (appTools) {
     config.mcp_servers = { [APP_SERVER]: { url: appTools.url, bearer_token_env_var: 'OCTOCREW_TOOLS_TOKEN', default_tools_approval_mode: 'approve',
       // A call can wait on the user's approval card (Bot changes, routines).

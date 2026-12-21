@@ -19,8 +19,8 @@ const CAST: Record<string, Member> = {
 };
 const { octo, mina, gem, drop, fold } = CAST;
 
-const avatar = (m: Member, size: number, state = 'idle') =>
-  `<span class="avatar" data-st="${state}" style="width:${size}px;height:${size}px;--t0:-${Math.round(Math.random() * 5000)}ms">${avatarSvg(m.shape, m.color, size)}</span>`;
+const avatar = (m: Member, size: number) =>
+  `<span class="avatar" style="width:${size}px;height:${size}px;--t0:-${Math.round(Math.random() * 5000)}ms">${avatarSvg(m.shape, m.color, size)}</span>`;
 
 const castHtml = (size: number) => Object.values(CAST).map((m) => `<figure>${avatar(m, size)}<figcaption>${m.name}</figcaption></figure>`).join('');
 const cast = $('cast');
@@ -46,7 +46,7 @@ const replay = $('replay');
 let run = 0;
 
 const you = (html: string) => `<div class="msg you"><p>${html}</p></div>`;
-const bot = (m: Member, html: string, state = 'idle', extra = '') => `<div class="msg">${avatar(m, 30, state)}<div class="body"><b style="color:${m.color}">${m.name}</b><p>${html}</p>${extra}</div></div>`;
+const bot = (m: Member, html: string, extra = '') => `<div class="msg">${avatar(m, 30)}<div class="body"><b style="color:${m.color}">${m.name}</b><p>${html}</p>${extra}</div></div>`;
 const at = (n: string) => `<span class="mention">@${n}</span>`;
 const file = (n: string) => `<span class="file">📄 ${n}</span>`;
 const approval = `<div class="approval"><div class="t"><img src="logos/gmail.svg" alt="" width="14" height="14"> Draft email to beta testers</div><p>Hi all, the beta opens Friday at 10:00. Here's what's new…</p><div class="acts"><button class="ok" type="button">Approve</button><button type="button">Edit</button></div></div>`;
@@ -70,8 +70,8 @@ function add(el: HTMLElement, html: string): HTMLElement {
 
 function staticDemo() {
   if (!msgs || !tmsgs || !body) return;
-  msgs.innerHTML = [you(SCRIPT.ask), bot(octo, SCRIPT.octo1), bot(drop, SCRIPT.drop, 'idle', '<button class="replies" type="button">3 replies</button>'),
-    bot(mina, SCRIPT.mina, 'idle', approval.replace(/<div class="acts">.*?<\/div><\/div>$/, '<div class="done">Approved once</div></div>')), bot(octo, SCRIPT.octo2, 'idle', file('beta-launch.md'))].join('');
+  msgs.innerHTML = [you(SCRIPT.ask), bot(octo, SCRIPT.octo1), bot(gem, SCRIPT.gem), bot(drop, SCRIPT.drop, '<button class="replies" type="button">3 replies</button>'),
+    bot(mina, SCRIPT.mina, approval.replace(/<div class="acts">.*?<\/div><\/div>$/, '<div class="done">Approved once</div></div>')), bot(octo, SCRIPT.octo2, file('beta-launch.md'))].join('');
   tmsgs.innerHTML = [bot(drop, SCRIPT.drop), you(SCRIPT.t1), '<div class="join">Fold joined the thread</div>', bot(fold, SCRIPT.t2), bot(drop, SCRIPT.t3)].join('');
   body.classList.add('threaded');
 }
@@ -86,12 +86,11 @@ async function play() {
 
   // A bot "thinks" with a typing bubble, then replies.
   async function say(el: HTMLElement, m: Member, html: string, { think = 900, state = 'thinking', extra = '' } = {}) {
-    const dots = add(el, `<div class="msg">${avatar(m, 30, state)}<div class="typing"><i></i><i></i><i></i></div></div>`);
+    const dots = add(el, `<div class="msg">${avatar(m, 30)}<div class="typing">${m.name} · ${state === 'working' ? 'Working' : 'Thinking'}<i></i><i></i><i></i></div></div>`);
     await wait(think);
-    dots.outerHTML = bot(m, html, 'streaming', extra);
+    dots.outerHTML = bot(m, html, extra);
     const last = el.lastElementChild as HTMLElement;
     await wait(700);
-    last.querySelector('.avatar')?.setAttribute('data-st', 'idle');
     return last;
   }
 

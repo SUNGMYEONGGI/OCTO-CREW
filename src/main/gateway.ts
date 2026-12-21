@@ -30,13 +30,14 @@ const WRITE_WORDS = new Set(['create', 'update', 'delete', 'remove', 'send', 'sh
   'archive', 'reply', 'respond', 'schedule', 'invite', 'publish', 'trash', 'copy', 'cancel', 'resolve', 'mark', 'react', 'modify', 'rename',
   'insert', 'append', 'patch', 'put', 'submit', 'approve', 'merge', 'close', 'assign', 'draft', 'save', 'star', 'label', 'restore', 'duplicate',
   'complete', 'unarchive', 'join', 'leave', 'kick', 'pin', 'unpin', 'forward', 'accept', 'decline', 'comment', 'transfer', 'pay', 'order', 'book']);
-function isRead(name: string): boolean {
+function isRead(name: string, hint?: boolean): boolean {
   const m = name.match(/^mcp__(.+?)__(.+)$/);
   if (!m) return false;
   const service = m[1].replace(/^claude_ai_/, '').toLowerCase().split(/[_-]/);
-  const words = m[2].toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const words = m[2].replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   const verbs = words.filter((w) => !service.includes(w));
-  return READ_VERBS.has(verbs[0]) && !words.some((w) => WRITE_WORDS.has(w));
+  if (hint === false || words.some((w) => WRITE_WORDS.has(w))) return false;
+  return READ_VERBS.has(verbs[0]) || (hint === true && !m[1].startsWith('claude_ai_'));
 }
 
 function defaultEffect(call: Call, overrides: Record<string, Effect>): Effect {
@@ -48,18 +49,16 @@ function defaultEffect(call: Call, overrides: Record<string, Effect>): Effect {
 // A write to an app tied to the user's own account: claude.ai connectors and
 // servers signed in as the user (remote/OAuth, or given a token in env, headers
 // or args). accounts: tool-name slugs of those servers.
-function accountWrite(name: string, accounts: string[] = []): boolean {
+function accountWrite(name: string, accounts: string[] = [], hint?: boolean): boolean {
   const m = name.match(/^mcp__(.+?)__(.+)$/);
-  if (!m || m[1] === APP_SERVER || isRead(name)) return false;
+  if (!m || m[1] === APP_SERVER || isRead(name, hint)) return false;
   return m[1].startsWith('claude_ai_') || accounts.includes(m[1]);
 }
 
 // A shell command that writes to an account outside the Mac: driving Mail,
 // Messages or another app through AppleScript, gh commands that change GitHub,
 // and curl/wget calls that send data (POST/PUT/PATCH/DELETE, -d, -F, --json).
-// ponytail: a small shell reader, not a full parser. It follows quotes, every
-// command separator, $(…)/`…`, sh -c, eval and xargs; anything stranger (aliases,
-// scripts written to disk first) gets past it. The real fence is 먼저 묻기.
+// shortcut: aliases and scripts require OS isolation for a complete write block.
 
 // Splits a command line into simple commands, each a list of unquoted words.
 function shellCommands(line: string): string[][] {
@@ -115,6 +114,16 @@ function ghWrites(args: string[]): boolean {
   }
   return true; // anything else (extensions, aliases) may write
 }
+function gitWrites(args: string[]): boolean {
+  let i = 0;
+  while (args[i]?.startsWith('-')) {
+    const option = args[i++];
+    if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix'].includes(option)) i++;
+  }
+  return ['push', 'send-pack', 'send-email', 'http-push'].includes(args[i])
+    || (args[i] === 'lfs' && ['push', 'lock', 'unlock'].includes(args[i + 1]));
+}
+
 function curlSends(name: string, args: string[]): boolean {
   if (name === 'http' || name === 'https' || name === 'xh') {
     return args.some((a) => WRITE_METHOD.test(a) || /^[^-=:][^=:@]*(:=|=(?!=)|@)/.test(a) && !/^https?:\/\//.test(a));
@@ -153,6 +162,9 @@ function accountWriteCommand(command: string): boolean {
     if (name === 'eval' && accountWriteCommand(args.join(' '))) return true;
     if (['osascript', 'automator', 'shortcuts'].includes(name)) return true;
     if (name === 'gh' && ghWrites(args)) return true;
+    if (name === 'git' && gitWrites(args)) return true;
+    if (['git-push', 'git-send-pack', 'git-send-email', 'git-http-push'].includes(name)) return true;
+    if (name === 'git-lfs' && gitWrites(['lfs', ...args])) return true;
     if (['curl', 'wget', 'http', 'https', 'xh'].includes(name) && curlSends(name, args)) return true;
   }
   return false;
@@ -301,6 +313,16 @@ function maskSecrets(text: unknown, secretValues: string[]): string {
     if (value && value.length >= 4) out = out.split(value).join('••••');
   }
   return out;
+}
+
+// Mask before serializing so quotes and newlines cannot hide a secret or corrupt JSON.
+export function maskArgs(value: unknown, secrets: string[]): unknown {
+  if (typeof value === 'string') return maskSecrets(value, secrets);
+  if (Array.isArray(value)) return value.map(v => maskArgs(v, secrets));
+  if (value && typeof value === 'object') return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [maskSecrets(k, secrets), maskArgs(v, secrets)]),
+  );
+  return value;
 }
 
 export { untrustedShell, accountWrite, accountWriteCommand, tokenArg, isRead, sensitive, secretPaths, writesOutside, decide, finalize, combine, maskSecrets, globToRegExp };

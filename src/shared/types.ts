@@ -1,12 +1,19 @@
 // Shapes shared by the main process and the renderer: what state.json holds,
 // what the main process broadcasts, and the preload bridge.
 import type { Actions } from '../main/main';
+import type { StatePatch } from './state-patch';
 
 // The app's own MCP server; its tools are `${APP_TOOLS}<name>`. Before v0.4.1 it was
 // called "characterbot" (store.ts rewrites the old prefix in saved state).
 export const APP_SERVER = 'octocrew';
 export const APP_TOOLS = `mcp__${APP_SERVER}__`;
+export const MAIL_DRAFT = APP_TOOLS + 'mail_draft';
+export const MAIL_UNCONFIRMED = 'Mail에 초안이 남아 있을 수 있어요. 다시 시도하기 전에 작성 창과 임시 보관함을 확인해 주세요.';
 export const LEGACY_APP_TOOLS = 'mcp__characterbot__';
+
+// Replacing each Korean syllable with "_" would produce the MCP "__" delimiter.
+export const mcpSlug = (name: string): string => String(name).normalize().replace(/[^a-zA-Z0-9_-]/gu,
+  (ch) => ch.charCodeAt(0) > 127 ? 'u' + ch.codePointAt(0)!.toString(16) : '_');
 
 export type Effect = 'allow' | 'ask' | 'deny';
 // routine-bot: a Bot doing work a routine handed it (nobody is watching either).
@@ -18,10 +25,19 @@ export const UNATTENDED: readonly Initiator[] = ['routine', 'routine-bot', 'even
 // Runs that started from untrusted outside text.
 export const UNTRUSTED: readonly Initiator[] = ['event', 'event-bot'];
 
+export const MEMORY_LIMITS = { count: 500, chars: 2000, batch: 200 } as const;
+
 export interface Memory {
   id: string;
   text: string;
   ts: number;
+}
+
+export interface Knowledge {
+  id: string;
+  name: string;
+  bytes: number; // extracted UTF-8 text
+  text?: string; // never sent in a renderer snapshot
 }
 
 export interface Bot {
@@ -37,8 +53,17 @@ export interface Bot {
   skillIds: string[];
   serverIds: string[];
   memories: Memory[];
+  knowledge?: Knowledge[];
+  fromTemplate?: boolean; // keep imported instructions out of the main Bot's team list
   drafts?: boolean; // false: outside-app writes skip the approval card
   fallbackModel?: string; // tried once when the model is out of quota, rate limited or gone
+}
+
+export interface LinkPreview {
+  title: string;
+  description?: string;
+  site?: string;
+  image?: string;
 }
 
 export interface Attachment {
@@ -71,7 +96,12 @@ export interface SkillCard {
   body: string;
   saved?: boolean;
 }
-export type Card = QuestionCard | MeetingCard | SkillCard;
+export interface Chart {
+  title: string;
+  points: { label: string; value: number }[];
+}
+
+export type Card = QuestionCard | MeetingCard | SkillCard | { type: 'chart'; chart: Chart };
 
 export interface ToolCall {
   id: string;
@@ -91,6 +121,7 @@ export interface Message {
   voice?: { dataUrl: string; duration: number };
   voiceChat?: boolean;
   routineId?: string;
+  routineNotice?: boolean;
   event?: string;
   fromBotId?: string;
   brief?: boolean; // a maker Bot's hidden note that made this Bot say hello
@@ -105,6 +136,7 @@ export interface Message {
   args?: Record<string, unknown>;
   effect?: Effect;
   sent?: boolean;
+  outcome?: AuditEntry['outcome'];
   card?: Card;
   // every role
   threadOf?: string;
@@ -115,7 +147,11 @@ export interface Message {
 export interface Session {
   id: string | null;
   cursor: number;
+  skillIds?: string[];
+  knowledgeIds?: string[];
+  claudeCostUsd?: number; // last cumulative estimate for this session
   engine?: 'claude' | 'codex';
+  codexUsage?: Pick<Usage, 'inputTokens' | 'outputTokens'>; // last totals for this thread
 }
 
 export interface Task {
@@ -131,12 +167,12 @@ export interface Conv {
   messages: Message[];
   sessions: Record<string, Session>;
   updatedAt: number;
-  summary?: { upto: number; text: string; ts: number } | null;
+  summary?: { upto: number; text: string; ts: number; excludesSkills?: boolean } | null;
   sectionId?: string;
   pinned?: boolean;
   unread?: boolean;
   hidden?: boolean;
-  tasks?: { goal: string; items: Task[] } | null; // track_tasks: the chat's goal and its checklist
+  tasks?: { goal: string; items: Task[]; botId?: string } | null; // track_tasks: the chat's goal and its checklist
 }
 
 export interface Section {
@@ -150,8 +186,20 @@ export interface Skill {
   name: string;
   description: string;
   body: string;
-  source: string; // 'user' or a plugin id
+  source: string; // 'user', 'template' or a plugin id
+  ownerId?: string; // template instructions belong only to the Bot that imported them
   disabled?: boolean;
+}
+
+export interface SharedTemplate {
+  octocrewTemplate: 1;
+  name: string;
+  label: string;
+  color?: string;
+  shape?: number;
+  systemPrompt: string;
+  model: string;
+  skills: Pick<Skill, 'name' | 'description' | 'body'>[];
 }
 
 export interface OauthConfig {
@@ -184,9 +232,14 @@ export interface Plugin {
   enabled: boolean;
 }
 
-export type Schedule =
+export type TimeSchedule =
   | { type: 'interval'; minutes: number }
   | { type: 'daily'; time: string }
+  | { type: 'weekly'; days: number[]; time: string }
+  | { type: 'monthly'; day: number; time: string }
+  | { type: 'cron'; expression: string };
+
+export type Schedule = TimeSchedule
   | { type: 'webhook'; key: string }
   | { type: 'file'; path: string }
   | { type: 'github'; repo: string };
@@ -200,6 +253,7 @@ export interface Routine {
   enabled: boolean;
   createdAt: number;
   lastRun: number;
+  scheduleChangedAt?: number;
   failures: number;
   pending?: string[];
 }
@@ -226,8 +280,8 @@ export interface AuditEntry {
   tool: string;
   initiator: Initiator;
   args: unknown;
-  effect: Effect;
-  outcome: 'ok' | 'refused' | 'error';
+  effect?: Effect; // an interrupted call may not have reached its permission check
+  outcome: 'ok' | 'refused' | 'error' | 'interrupted' | 'unknown';
   output: string;
   callId?: string; // the tool_use id
   parent?: string; // a sub-agent's call: the callId of the Task call that started it
@@ -240,6 +294,8 @@ export interface Provider {
   baseUrl?: string;
 }
 
+export type Language = 'auto' | 'ko' | 'en';
+
 export interface Settings {
   userName: string;
   providers: Provider[];
@@ -248,10 +304,15 @@ export interface Settings {
   chatgpt: boolean;
   imageModel: string;
   hardwareAcceleration: boolean;
+  language: Language;
   theme: 'system' | 'light' | 'dark';
   accent: string;
   spellcheck: boolean;
+  linkPreviews: boolean;
   notifications: boolean;
+  monthlyLimitUsd: number;
+  pauseRoutinesWhenIdle: boolean;
+  routineIdleHours: number;
   timezone: string;
   autoReview: boolean;
   reviewRules: ReviewRule[];
@@ -278,33 +339,50 @@ export interface State {
   convs: Conv[];
   sections: Section[];
   skills: Skill[];
+  templates: (SharedTemplate & { id: string })[];
   mcpServers: McpServer[];
   plugins: Plugin[];
   routines: Routine[];
+  routinePause: { id: string; notified: boolean } | null;
   rules: Rule[];
   audit: AuditEntry[];
   usage: Usage;
+  apiSpend: Record<string, number>; // local YYYY-MM, API estimates only
 }
 
 // ----- what the main process broadcasts -----
 
 export interface Approval {
   id: string;
+  once?: boolean;
   convId: string;
   botId: string;
   tool: string;
   args: Record<string, unknown>;
 }
 
+export interface Handoff {
+  botId: string;
+  convId: string;
+  state: 'waiting' | 'running' | 'done' | 'error' | 'stopped';
+}
+
+export interface BotStatus {
+  phase: 'thinking' | 'working';
+  subject?: string;
+  verb?: string;
+  subagents?: number; // sub-agents (Task calls) still working
+}
+
 export interface ActiveRun {
   botId: string;
-  phase: 'thinking' | 'working';
   queue: string[];
   delegates?: string[];
-  subagents?: number; // sub-agents (Task calls) still working
+  plans?: Record<string, { done: number; total: number }>; // live Codex counts by Bot, separate from Conv.tasks
   threadOf?: string;
   viaBotId?: string;
-  status?: { subject: string; verb: string }; // set_status: "학회 정보 검색 중"
+  statuses: Record<string, BotStatus>;
+  handoffs?: Handoff[];
 }
 
 export interface RunRecord {
@@ -315,6 +393,7 @@ export interface RunRecord {
   end: number;
   ok: boolean;
   stopped: boolean;
+  handoffs?: Handoff[];
 }
 
 export interface LoginStatus {
@@ -339,7 +418,7 @@ export interface McpStatus {
 }
 
 export interface Broadcast extends State {
-  routineInfo: Record<string, { when: string; url: string | null; error: string | null }>;
+  routineInfo: Record<string, { when: string; nextRun: number | null; url: string | null; error: string | null }>;
   runtime: {
     pending: Approval[];
     running: string[];
@@ -372,6 +451,7 @@ export interface DesktopApi {
   init(): Promise<boolean>;
   act<K extends keyof Actions>(name: K, ...args: Parameters<Actions[K]>): Promise<Awaited<ReturnType<Actions[K]>>>;
   onState(fn: (state: Broadcast) => void): void;
+  onPatch(fn: (patch: StatePatch) => void): void;
   onStream(fn: (chunk: StreamChunk) => void): void;
 }
 

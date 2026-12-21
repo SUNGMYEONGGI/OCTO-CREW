@@ -104,8 +104,9 @@ async function runTurn(opts: TurnOptions): Promise<void> {
 
 // Asks a small model which natural-language review rules an action falls under.
 // Returns the matching rule indices (0-based).
-async function judgeRules({ rules, call, env }: { rules: ReviewRule[]; call: Call; env: NodeJS.ProcessEnv }): Promise<number[]> {
+async function judgeRules({ rules, call, env, abortController, onCost }: { rules: ReviewRule[]; call: Call; env: NodeJS.ProcessEnv; abortController: AbortController; onCost?: (usd: number) => void }): Promise<number[]> {
   const agentSdk = await loadSdk();
+  abortController.signal.throwIfAborted();
   const prompt = `You review actions an AI agent is about to take against the user's rules.
 Rules:
 ${rules.map((r, i) => `${i + 1}. When the agent is about to: ${r.when}`).join('\n')}
@@ -114,23 +115,32 @@ Action: tool "${call.name}" with input ${JSON.stringify(call.args).slice(0, 2000
 
 Which rules does this action fall under? Reply with only JSON like {"matches":[1,3]} or {"matches":[]}.`;
   let text = '';
-  for await (const m of query(agentSdk, { prompt, options: { model: 'haiku', tools: [], settingSources: [], maxTurns: 1, env, systemPrompt: 'Reply with JSON only.' } })) {
-    if (m.type === 'result' && m.subtype === 'success') text = m.result;
+  for await (const m of query(agentSdk, { prompt, options: { model: 'haiku', tools: [], settingSources: [], maxTurns: 1, abortController, env, systemPrompt: 'Reply with JSON only.' } })) {
+    if (m.type === 'result') onCost?.(m.total_cost_usd);
+    if (m.type === 'result' && m.subtype === 'success' && !m.is_error) text = m.result;
   }
-  const json = text.match(/\{[\s\S]*\}/);
-  const matches = json ? JSON.parse(json[0]).matches || [] : [];
-  return (matches as number[]).map((n) => n - 1).filter((i) => rules[i]);
+  return parseReview(text, rules.length);
+}
+
+export function parseReview(text: string, count: number): number[] {
+  const matches: unknown = JSON.parse(text)?.matches;
+  if (!Array.isArray(matches) || !matches.every((n) => Number.isInteger(n) && n >= 1 && n <= count)) {
+    throw new Error('자동 검토 결과를 확인할 수 없어요');
+  }
+  return matches.map((n) => n - 1);
 }
 
 // Condenses older chat history so a fresh session doesn't replay all of it.
-async function summarize({ previous, text, env }: { previous?: string; text: string; env: NodeJS.ProcessEnv }): Promise<string> {
+async function summarize({ previous, text, env, abortController, onCost }: { previous?: string; text: string; env: NodeJS.ProcessEnv; abortController: AbortController; onCost?: (usd: number) => void }): Promise<string> {
   const agentSdk = await loadSdk();
+  abortController.signal.throwIfAborted();
   const prompt = `아래 대화 기록을 이어받을 AI가 읽을 요약으로 정리하세요. 결정된 사항, 사용자의 요청과 선호, 진행 중인 작업과 남은 할 일, 중요한 사실(이름·숫자·파일 경로)을 빠짐없이 남기고 잡담은 빼세요. 기록에 없는 추측·보충 설명은 쓰지 마세요. 제목 없이 한국어 불릿으로 2000자 이내.
 ${previous ? `\n지금까지의 요약:\n${previous}\n` : ''}
 이어지는 대화:
 ${text}`;
   let out = '';
-  for await (const m of query(agentSdk, { prompt, options: { model: 'haiku', tools: [], settingSources: [], maxTurns: 1, env, cwd: os.tmpdir(), systemPrompt: '대화 기록을 요약하는 도구입니다. 요약만 출력하세요.' } })) {
+  for await (const m of query(agentSdk, { prompt, options: { model: 'haiku', tools: [], settingSources: [], maxTurns: 1, abortController, env, cwd: os.tmpdir(), systemPrompt: '대화 기록을 요약하는 도구입니다. 요약만 출력하세요.' } })) {
+    if (m.type === 'result') onCost?.(m.total_cost_usd);
     if (m.type === 'result' && m.subtype === 'success') out = m.result;
   }
   if (!out) throw new Error('요약 실패');

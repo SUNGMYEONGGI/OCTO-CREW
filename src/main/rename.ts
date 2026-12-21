@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { readProfile, writeStateFile } from './store';
+import type { Conv } from '../shared/types';
 
 export const LEGACY_NAME = 'CharacterBot';
 // Older names, newest first.
@@ -14,27 +16,105 @@ export const LEGACY_NAMES = ['PixelBot', LEGACY_NAME];
 // non-alphanumeric character turned into "-">.
 const projectKey = (dir: string): string => dir.replace(/[^a-zA-Z0-9]/g, '-');
 
-// Moves `from` to `to` when `to` has no state.json yet, rewrites the absolute paths in
-// state.json and moves the bots' Claude sessions so conversations resume.
-// Returns true when it moved something.
-export function moveDataDir(from: string, to: string, claudeProjects = path.join(os.homedir(), '.claude', 'projects')): boolean {
-  if (fs.existsSync(path.join(to, 'state.json')) || !fs.existsSync(from)) return false;
-  // Chromium can create the new folder (caches only) before this runs.
-  fs.rmSync(to, { recursive: true, force: true });
-  fs.renameSync(from, to);
-  const stateFile = path.join(to, 'state.json');
-  if (fs.existsSync(stateFile)) {
-    const esc = (p: string) => JSON.stringify(p).slice(1, -1);
-    fs.writeFileSync(stateFile, fs.readFileSync(stateFile, 'utf8').split(esc(from) + esc(path.sep)).join(esc(to) + esc(path.sep)));
+// Keep collisions at the old path. Never merge through a symlink.
+function moveFolder(src: string, dest: string): void {
+  const to = fs.lstatSync(dest, { throwIfNoEntry: false });
+  if (!to) return fs.renameSync(src, dest);
+  const from = fs.lstatSync(src);
+  if (!from.isDirectory() || !to.isDirectory()) return;
+  // On case-insensitive volumes …-workspaces- and …-Workspaces- can be one folder.
+  if (from.dev === to.dev && from.ino === to.ino) return fs.renameSync(src, dest);
+  for (const entry of fs.readdirSync(src)) {
+    const target = path.join(dest, entry);
+    if (!fs.lstatSync(target, { throwIfNoEntry: false })) fs.renameSync(path.join(src, entry), target);
   }
-  const oldKey = `${projectKey(from)}-workspaces-`;
-  const newKey = `${projectKey(to)}-workspaces-`;
-  try {
-    for (const name of fs.readdirSync(claudeProjects)) {
-      const dest = path.join(claudeProjects, newKey + name.slice(oldKey.length));
-      if (name.startsWith(oldKey) && !fs.existsSync(dest)) fs.renameSync(path.join(claudeProjects, name), dest);
+  try { fs.rmdirSync(src); } catch {} // still holds a conflicting entry
+}
+
+function moveSessions(projects: string, from: string, to: string): void {
+  const oldKey = projectKey(from) + '-', newKey = projectKey(to) + '-';
+  let names: string[];
+  try { names = fs.readdirSync(projects); } catch { return; } // Claude is optional.
+  for (const name of names) {
+    if (!name.startsWith(oldKey)) continue;
+    try {
+      moveFolder(path.join(projects, name), path.join(projects, newKey + name.slice(oldKey.length)));
+    } catch { /* An inaccessible project must not block other Bots' sessions. */ }
+  }
+}
+
+// v0.4.0 could move the profile but skip a whole Claude project if its destination
+// existed. The old profile is gone, so only recover transcripts the chat still uses.
+export function recoverSessions(convs: Conv[], profiles: string[], workspaces: string,
+  projects = path.join(os.homedir(), '.claude', 'projects')): void {
+  const moved = profiles.filter((p) => !fs.existsSync(p));
+  if (!moved.length || !fs.existsSync(projects)) return;
+  const byBot = new Map<string, Set<string>>();
+  for (const conv of convs) {
+    for (const [bot, session] of Object.entries(conv.sessions || {})) {
+      if (!/^[\w-]+$/.test(bot) || session?.engine === 'codex' || typeof session?.id !== 'string'
+        || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(session.id)) continue;
+      const ids = byBot.get(bot);
+      if (ids) ids.add(session.id);
+      else byBot.set(bot, new Set([session.id]));
     }
-  } catch {}
+  }
+  for (const [bot, ids] of byBot) {
+    const dest = path.join(projects, projectKey(path.join(workspaces, bot)));
+    for (const profile of moved) {
+      const src = path.join(projects, projectKey(path.join(profile, 'workspaces', bot)));
+      try {
+        if (!fs.lstatSync(src, { throwIfNoEntry: false })?.isDirectory()) continue;
+        const existing = fs.lstatSync(dest, { throwIfNoEntry: false });
+        if (existing && !existing.isDirectory()) continue;
+        for (const id of ids) {
+          const file = id + '.jsonl';
+          if (fs.lstatSync(path.join(dest, file), { throwIfNoEntry: false })
+            || !fs.lstatSync(path.join(src, file), { throwIfNoEntry: false })?.isFile()) continue;
+          fs.mkdirSync(dest, { recursive: true });
+          const sidecar = path.join(src, id);
+          if (fs.lstatSync(sidecar, { throwIfNoEntry: false })?.isDirectory()) moveFolder(sidecar, path.join(dest, id));
+          fs.renameSync(path.join(src, file), path.join(dest, file));
+        }
+      } catch { /* Leave inaccessible sessions in place for the next launch. */ }
+    }
+  }
+}
+
+const profileData = (name: string) => /^(state\.json|agents\.json|secrets\.bin)(\.|$)|^(workspaces|codex|icons)$/i.test(name);
+
+// Only update absolute paths, never quotations in chat, prompts or saved memories.
+function movePaths(text: string, from: string, to: string, moved?: (relative: string) => boolean): string {
+  const prefix = from + path.sep;
+  let changed = false;
+  const data = JSON.parse(text, (key, value) => {
+    if (typeof value !== 'string' || !value.startsWith(prefix) || ['content', 'text', 'output', 'prompt', 'systemPrompt'].includes(key)) return value;
+    const relative = value.slice(prefix.length);
+    if (moved && !moved(relative)) return value;
+    changed = true;
+    return to + path.sep + relative;
+  });
+  return changed ? JSON.stringify(data) : text;
+}
+
+// Migrate a legacy profile once, including paths and Claude session keys.
+export function moveDataDir(from: string, to: string, claudeProjects = path.join(os.homedir(), '.claude', 'projects')): boolean {
+  if (!fs.existsSync(from)) return false;
+  const existing = fs.existsSync(to) ? fs.readdirSync(to) : [];
+  if (existing.some(profileData) || !fs.readdirSync(from).some(profileData)) return false;
+  const saved = readProfile(from);
+  // Chromium may already have created this folder. Keep any unrecognized files.
+  const backup = existing.length ? `${to}.before-migration-${crypto.randomUUID()}` : null;
+  if (backup) fs.renameSync(to, backup);
+  try {
+    fs.renameSync(from, to);
+    if (saved) writeStateFile(path.join(to, saved.name), movePaths(saved.text, from, to));
+  } catch (err) {
+    if (!fs.existsSync(from)) fs.renameSync(to, from);
+    if (backup) fs.renameSync(backup, to);
+    throw err;
+  }
+  moveSessions(claudeProjects, path.join(from, 'workspaces'), path.join(to, 'workspaces'));
   return true;
 }
 
@@ -51,42 +131,22 @@ export function moveWorkspaces(dataDir: string, to: string, claudeProjects = pat
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false; // nothing to move
     throw err; // unreadable: stop before the app starts using an empty new folder
   }
+  const saved = readProfile(dataDir);
   fs.mkdirSync(to, { recursive: true });
-  const moved: string[] = [];
-  for (const name of names) {
-    const src = path.join(from, name), dest = path.join(to, name);
-    if (!fs.existsSync(dest)) fs.renameSync(src, dest);
-    else if (fs.statSync(src).isDirectory()) {
-      // An earlier run (or an older app) already made this Bot's new folder: merge,
-      // keeping what's there, and leave any clash in the old folder.
-      for (const entry of fs.readdirSync(src)) if (!fs.existsSync(path.join(dest, entry))) fs.renameSync(path.join(src, entry), path.join(dest, entry));
-      try { fs.rmdirSync(src); } catch {}
-    }
-    if (!fs.existsSync(src)) moved.push(name);
+  for (const name of names) moveFolder(path.join(from, name), path.join(to, name));
+  // Include folders moved before an interrupted write. Leave the old root for retries.
+  if (saved) {
+    const text = movePaths(saved.text, from, to, (relative) => {
+      const [bot, entry] = relative.split(path.sep, 2);
+      if (!bot || bot === '..' || entry === '..') return false;
+      if (!fs.existsSync(path.join(from, bot))) return fs.existsSync(path.join(to, bot));
+      // A conflict kept this Bot's folder. Other entries may already have moved.
+      return !!entry && !fs.existsSync(path.join(from, bot, entry)) && fs.existsSync(path.join(to, bot, entry));
+    });
+    if (text !== saved.text) writeStateFile(path.join(dataDir, saved.name), text);
   }
   try { fs.rmdirSync(from); } catch {} // left in place if anything couldn't move
-  // Only Bots whose folder fully moved point at the new place.
-  const stateFile = path.join(dataDir, 'state.json');
-  if (fs.existsSync(stateFile)) {
-    const esc = (p: string) => JSON.stringify(p).slice(1, -1);
-    let text = fs.readFileSync(stateFile, 'utf8');
-    for (const name of moved) {
-      for (const tail of [esc(path.sep), '"']) text = text.split(esc(path.join(from, name)) + tail).join(esc(path.join(to, name)) + tail);
-    }
-    fs.writeFileSync(stateFile, text);
-  }
-  const oldKey = `${projectKey(from)}-`;
-  const newKey = `${projectKey(to)}-`;
-  try {
-    for (const name of fs.readdirSync(claudeProjects)) {
-      if (!name.startsWith(oldKey)) continue;
-      const src = path.join(claudeProjects, name);
-      const dest = path.join(claudeProjects, newKey + name.slice(oldKey.length));
-      // The keys can differ only in case (…-workspaces- vs …-Workspaces-), which
-      // the default macOS volume sees as the same folder: rename it anyway.
-      if (!fs.existsSync(dest) || src.toLowerCase() === dest.toLowerCase()) fs.renameSync(src, dest);
-    }
-  } catch {}
+  moveSessions(claudeProjects, from, to);
   return true;
 }
 
