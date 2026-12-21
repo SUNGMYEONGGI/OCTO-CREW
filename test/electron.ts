@@ -625,11 +625,11 @@ async function smoke() {
   await page.executeJavaScript("(() => { const el = document.querySelector('.settings [name=language]'); el.value = 'en'; el.dispatchEvent(new Event('change')); })()");
   await expectPage(`document.documentElement.lang === 'en' && [...document.querySelectorAll('.settings nav button')].map(b => b.innerText.trim()).join(',') === 'General,Computer,Usage & Billing,Updates,Skills,Routines'`, 'Expected live English settings UI');
   await page.executeJavaScript("document.querySelector('.settings .close').click()");
-  await expectPage(`[...document.querySelectorAll('#panel .tab')].map(b => b.innerText.trim()).join(',') === 'Details,Library,Computer' && document.querySelector('#chat .composer textarea').placeholder === 'Reply or start another topic'`, 'Expected English panel and composer');
+  await expectPage(`[...document.querySelectorAll('#panel .tab')].map(b => b.innerText.trim()).join(',') === 'Details,Library,Computer' && document.querySelector('#chat .composer textarea').placeholder === 'Reply or start another topic' && !!document.querySelector('#chat [title="Add"]') && !!document.querySelector('#chat [title="Voice chat"]')`, 'Expected English panel and composer');
   await page.executeJavaScript("document.querySelector('.user-chip').click()");
   await clickButton('.popover button', 'Settings');
   await page.executeJavaScript("(() => { const el = document.querySelector('.settings [name=language]'); el.value = 'ko'; el.dispatchEvent(new Event('change')); })()");
-  await expectPage(`document.documentElement.lang === 'ko' && [...document.querySelectorAll('.settings nav button')].some(b => b.innerText.trim() === '일반')`, 'Expected switch back to Korean UI');
+  await expectPage(`document.documentElement.lang === 'ko' && [...document.querySelectorAll('.settings nav button')].some(b => b.innerText.trim() === '일반') && !!document.querySelector('#chat [title="추가"]') && !!document.querySelector('#chat [title="음성 채팅"]')`, 'Expected switch back to Korean UI');
   await page.executeJavaScript("document.querySelector('.settings .close').click()");
   assert.deepEqual(errors, []);
   assert.ok(sync.flush());

@@ -1840,12 +1840,17 @@ function receive(state: Broadcast) {
   const prevLocale = getLocale();
   const nextLocale = setLocale(state.settings.language);
   const localeChanged = !first && prevLocale !== nextLocale;
+  if (prevLocale !== nextLocale) buildComposer();
   if (localeChanged) {
     approvalEls.clear();
     ui.threadEls = null;
     refreshChartThemes();
   }
   S = state;
+  if (localeChanged && ui.convId) {
+    input().value = draft.text;
+    resize(input());
+  }
   renderOnboarding(state);
   render(first || localeChanged);
 }
