@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron';
 import { memoryActions } from '../src/main/memory';
 import { StateSync } from '../src/main/state-sync';
 import * as store from '../src/main/store';
@@ -122,8 +122,15 @@ async function smoke() {
       else { assert.equal(patch, 'doc'); state.bots[0].knowledge = []; }
       return sync.change();
     }
-    if (name === 'listFiles') return [{ path: 'weekly.viz.json', mtime: 1, size: 500 }];
+    if (name === 'listFiles') return [
+      { path: 'weekly.viz.json', mtime: 1, size: 500 },
+      { path: 'report.html', mtime: 2, size: 140 },
+    ];
     if (name === 'readFile') {
+      if (patch === 'report.html') return {
+        kind: 'html', name: patch,
+        text: '<!doctype html><html><head><title>R</title><style>p{color:blue}</style></head><body><p id="out">offline report</p></body></html>',
+      };
       assert.equal(patch, 'weekly.viz.json');
       return { kind: 'chart', chart, name: patch };
     }
@@ -503,6 +510,16 @@ async function smoke() {
     return text;
   };
   await frameHas('.bar');
+  state.settings.theme = 'dark';
+  sync.change();
+  await expectPage("document.querySelector('#chat .chart-view iframe')?.srcdoc.includes('color-scheme:dark')", 'Expected dark chart theme');
+  state.settings.theme = 'system';
+  nativeTheme.themeSource = 'dark';
+  sync.change();
+  await expectPage("document.querySelector('#chat .chart-view iframe')?.srcdoc.includes('color-scheme:dark')", 'Expected system dark chart theme');
+  nativeTheme.themeSource = 'light';
+  await expectPage("document.querySelector('#chat .chart-view iframe')?.srcdoc.includes('color-scheme:light')", 'Expected system light chart theme');
+  nativeTheme.themeSource = 'system';
   for (let i = 0; i < 80 && !page.mainFrame.frames.some(f => f.url === 'about:srcdoc'); i++) await delay(25);
   const frame = page.mainFrame.frames.find(f => f.url === 'about:srcdoc');
   assert.ok(frame);
@@ -527,6 +544,18 @@ async function smoke() {
   await clickButton('#panel button.file', 'weekly.viz.json');
   await expectPage("!!document.querySelector('.viewer .chart-view iframe')", 'Expected chart viewer from the library');
   await frameHas('.bar', '.viewer');
+  await page.executeJavaScript("document.querySelector('.viewer-head .circle-btn').click()");
+  await clickButton('#panel button.file', 'report.html');
+  await expectPage(`(() => {
+    const f = document.querySelector('.viewer iframe.viewer-frame');
+    return f && !f.hasAttribute('src') && f.getAttribute('sandbox') === '' &&
+      f.srcdoc.includes("default-src 'none'") && f.srcdoc.includes("connect-src 'none'") && f.srcdoc.includes('offline report');
+  })()`, 'Expected script-free sandboxed srcdoc HTML preview');
+  for (let i = 0; i < 80 && !page.mainFrame.frames.some(f => f.url === 'about:srcdoc'); i++) await delay(25);
+  const htmlFrame = page.mainFrame.frames.find(f => f.url === 'about:srcdoc');
+  assert.ok(htmlFrame, 'Expected HTML srcdoc frame');
+  await assert.rejects(htmlFrame.executeJavaScript('1'), /Script not run/);
+  assert.match(errors.shift() || '', /Blocked script execution in 'about:srcdoc'.*sandboxed/);
   await page.executeJavaScript("document.querySelector('.viewer-head .circle-btn').click()");
   const selectPreviews = async (enabled: boolean) => {
     await page.executeJavaScript("document.querySelector('.user-chip').click()");

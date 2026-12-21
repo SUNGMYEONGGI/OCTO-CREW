@@ -2177,12 +2177,12 @@ const actions = {
     if ((IMAGE_TYPES[ext] || ext === '.svg') && size < 20 * 1024 * 1024) {
       return { kind: 'image', name, dataUrl: `data:${IMAGE_TYPES[ext] || 'image/svg+xml'};base64,${fs.readFileSync(full).toString('base64')}` };
     }
-    if (ext === '.html' || ext === '.htm') return { kind: 'html', name, url: pathToFileURL(full).href };
     if (ext === '.pdf') return { kind: 'pdf', name, url: pathToFileURL(full).href };
     if (ext === '.xlsx' && size < 50 * 1024 * 1024) return { kind: 'sheets', name, sheets: await readXlsx(full) };
     if (size > 2 * 1024 * 1024) return { kind: 'other', name };
     const buf = fs.readFileSync(full);
     if (buf.includes(0)) return { kind: 'other', name };
+    if (ext === '.html' || ext === '.htm') return { kind: 'html', name, text: buf.toString('utf8') };
     const kind = ({ '.md': 'markdown', '.markdown': 'markdown', '.csv': 'table', '.tsv': 'table' } as Record<string, string>)[ext] || 'text';
     return { kind, name, ext, text: buf.toString('utf8') };
   },

@@ -5,6 +5,7 @@ import DOMPurify from 'dompurify';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import type { Chart, Message } from '../shared/types';
+import { sandboxHtml } from '../shared/viewer';
 import { h, fill, icon, openModal, closeModal } from './ui';
 
 type MathToken = Tokens.Generic & { text: string; display?: boolean };
@@ -45,6 +46,8 @@ export const md = (text: string | undefined): string => DOMPurify.sanitize(marke
 // ---------- mermaid ----------
 
 let mermaidLib: Promise<typeof import('mermaid').default> | undefined;
+const MAX_DIAGRAMS = 64;
+let diagramSeq = 0;
 const diagrams = new Map<string, string | null>(); // source -> svg markup (null when it doesn't parse)
 const dark = () => document.documentElement.dataset.theme === 'dark'
   || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -57,8 +60,9 @@ async function drawMermaid(src: string): Promise<string | null> {
   mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark() ? 'dark' : 'default', fontFamily: 'inherit' });
   let svg: string | null = null;
   try {
-    svg = (await mermaid.render(`mmd${diagrams.size}`, src)).svg;
+    svg = (await mermaid.render(`mmd${++diagramSeq}`, src)).svg;
   } catch {}
+  if (diagrams.size >= MAX_DIAGRAMS) diagrams.delete(diagrams.keys().next().value!);
   diagrams.set(key, svg);
   return svg;
 }
@@ -134,6 +138,13 @@ function sheetsView(sheets: NonNullable<ViewerFile['sheets']>): HTMLElement {
 
 type ChartMode = '막대' | '선' | '표';
 const chartModes = new WeakMap<Chart, ChartMode>();
+const chartFrames = new WeakMap<HTMLIFrameElement, () => void>();
+
+export function refreshChartThemes(): void {
+  for (const frame of document.querySelectorAll<HTMLIFrameElement>('.chart-view iframe')) {
+    chartFrames.get(frame)?.();
+  }
+}
 
 // No document HTML or scripts. Interactions live in the parent, labels are text nodes.
 function chartDocument(chart: Chart, mode: ChartMode) {
@@ -166,7 +177,7 @@ function chartDocument(chart: Chart, mode: ChartMode) {
   }
   return `<!doctype html><html lang="ko"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
     <style>
-      :root{color-scheme:${document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'}}
+      :root{color-scheme:${dark() ? 'dark' : 'light'}}
       body{margin:0;font:14px system-ui;color:CanvasText;font-variant-numeric:tabular-nums}
       table{width:100%;border-spacing:0} th,td{padding:10px 6px;border-bottom:1px solid #8883}
       th{text-align:left;overflow-wrap:anywhere;font-weight:500}td{text-align:right}
@@ -184,6 +195,7 @@ export function chartView(chart: Chart, inline = true): HTMLElement {
     buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(modes[i] === mode)));
     frame.srcdoc = chartDocument(chart, mode);
   };
+  chartFrames.set(frame, () => choose(chartModes.get(chart) ?? '막대'));
   const buttons = modes.map(mode => h('button', { class: 'btn ghost', onclick: () => choose(mode) }, mode));
   choose(chartModes.get(chart) ?? '막대');
   return h('div', { class: inline ? 'card chart-view' : 'chart-view' },
@@ -195,9 +207,9 @@ export function chartView(chart: Chart, inline = true): HTMLElement {
 export function openViewer(file: ViewerFile, openExternal: (() => void) | null = null): void {
   let body: HTMLElement;
   if (file.kind === 'image') body = h('img', { class: 'viewer-img', src: file.dataUrl, alt: file.name });
-  else if (file.kind === 'svg') body = h('div', { class: 'viewer-svg', html: file.svg });
+  else if (file.kind === 'svg') body = h('div', { class: 'viewer-svg', html: DOMPurify.sanitize(file.svg || '', { USE_PROFILES: { svg: true, svgFilters: true } }) });
   else if (file.kind === 'markdown') body = h('div', { class: 'viewer-doc msg bot', html: md(file.text) });
-  else if (file.kind === 'html') body = h('iframe', { class: 'viewer-frame', sandbox: 'allow-scripts', src: file.url });
+  else if (file.kind === 'html' && file.text != null) body = h('iframe', { class: 'viewer-frame', sandbox: '', srcdoc: sandboxHtml(file.text) });
   else if (file.kind === 'pdf') body = h('iframe', { class: 'viewer-frame', src: file.url }); // no sandbox: it would block the PDF viewer
   else if (file.kind === 'table') body = grid(parseCsv(file.text || '', file.ext === '.tsv' ? '\t' : ','));
   else if (file.kind === 'chart' && file.chart) body = chartView(file.chart, false);
@@ -249,6 +261,13 @@ export const clock = (sec: number): string => `${Math.floor(sec / 60)}:${String(
 // A voice memo bubble with play/pause and progress. Cached per message so a
 // re-render doesn't stop playback.
 const voiceEls = new Map<string, HTMLElement>();
+export function pruneVoiceBubbles(validIds: ReadonlySet<string>): void {
+  for (const [id, el] of voiceEls) {
+    if (validIds.has(id)) continue;
+    el.querySelector('audio')?.pause();
+    voiceEls.delete(id);
+  }
+}
 export function voiceBubble(m: Message & { voice: NonNullable<Message['voice']> }): HTMLElement {
   const cached = voiceEls.get(m.id);
   if (cached) return cached;

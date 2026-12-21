@@ -17,7 +17,7 @@ import { previewUrl } from '../shared/links';
 import { monthlyBudget } from '../shared/budget';
 import { applyPatch } from '../shared/state-patch';
 import { searchMessages } from '../shared/search';
-import { md, renderDiagrams, chartView, openViewer, voiceBubble, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
+import { md, renderDiagrams, chartView, refreshChartThemes, openViewer, voiceBubble, pruneVoiceBubbles, toWav16k, blobToDataUrl, clock, parseCsv } from './rich';
 import { initOnboarding, renderOnboarding } from './onboarding';
 
 let S: Broadcast; // latest state snapshot from the main process
@@ -1722,7 +1722,9 @@ function render(force = false) {
   // Reading the open chat (window focused) marks it read, unless the user just marked it unread.
   const open = S.convs.find((c) => c.id === ui.convId);
   if (open?.unread && ui.keepUnread !== open.id && document.hasFocus()) act('updateConv', open.id, { unread: false });
-  document.documentElement.dataset.theme = S.settings.theme === 'system' ? '' : S.settings.theme;
+  const nextTheme = S.settings.theme === 'system' ? '' : S.settings.theme;
+  const themeChanged = document.documentElement.dataset.theme !== nextTheme;
+  document.documentElement.dataset.theme = nextTheme;
   renderSidebar();
   renderTasks();
   renderVoiceChat();
@@ -1735,6 +1737,7 @@ function render(force = false) {
   }
   renderChat();
   renderPanel(force);
+  if (themeChanged) refreshChartThemes();
 }
 
 // Live tokens patch the streaming bubble without rebuilding the thread.
@@ -1797,6 +1800,9 @@ function restyle(botId: string) {
 const streamIdle = new Map<string, ReturnType<typeof setTimeout>>();
 
 window.addEventListener('focus', () => S && render());
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  if (S?.settings.theme === 'system') refreshChartThemes();
+});
 function receive(state: Broadcast) {
   pendingStream.clear();
   if (!state.settings.linkPreviews && linkRequests.size) {
@@ -1804,6 +1810,9 @@ function receive(state: Broadcast) {
     document.querySelectorAll('.link-previews').forEach(el => el.remove());
   }
   const first = !S;
+  if (S?.convs !== state.convs) {
+    pruneVoiceBubbles(new Set(state.convs.flatMap(c => c.messages.filter(m => m.voice).map(m => m.id))));
+  }
   if (S?.convs !== state.convs && drafts.size) {
     const chats = new Map(state.convs.map(c => [c.id, c]));
     for (const key of drafts.keys()) {
