@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron';
 import { memoryActions } from '../src/main/memory';
 import { StateSync } from '../src/main/state-sync';
 import * as store from '../src/main/store';
@@ -21,6 +21,7 @@ async function smoke() {
   const file = path.join(app.getPath('userData'), 'smoke-state.json');
   const initial = store.defaultState();
   initial.settings.onboarded = true;
+  initial.settings.language = 'ko';
   initial.bots[0].name = 'Demo';
   initial.plugins.push({ id: 'kit', name: 'Demo kit', description: '', path: '', version: '', enabled: false });
   initial.skills.push({ id: 'preview', name: 'Review', description: '요약', body: 'abc '.repeat(120) + '\n<img src=x>끝', source: 'kit', disabled: true });
@@ -65,7 +66,8 @@ async function smoke() {
         image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' };
     }
     if (name === 'updateSettings') {
-      if ('linkPreviews' in id) assert.equal(typeof id.linkPreviews, 'boolean');
+      if ('language' in id) assert.ok(['auto', 'ko', 'en'].includes(id.language));
+      else if ('linkPreviews' in id) assert.equal(typeof id.linkPreviews, 'boolean');
       else if ('monthlyLimitUsd' in id) assert.ok(id.monthlyLimitUsd === 10 || id.monthlyLimitUsd === 20);
       else assert.deepEqual(id, 'routineIdleHours' in id ? { routineIdleHours: 2 } : { pauseRoutinesWhenIdle: true });
       Object.assign(state.settings, id);
@@ -122,8 +124,15 @@ async function smoke() {
       else { assert.equal(patch, 'doc'); state.bots[0].knowledge = []; }
       return sync.change();
     }
-    if (name === 'listFiles') return [{ path: 'weekly.viz.json', mtime: 1, size: 500 }];
+    if (name === 'listFiles') return [
+      { path: 'weekly.viz.json', mtime: 1, size: 500 },
+      { path: 'report.html', mtime: 2, size: 140 },
+    ];
     if (name === 'readFile') {
+      if (patch === 'report.html') return {
+        kind: 'html', name: patch,
+        text: '<!doctype html><html><head><title>R</title><style>p{color:blue}</style></head><body><p id="out">offline report</p></body></html>',
+      };
       assert.equal(patch, 'weekly.viz.json');
       return { kind: 'chart', chart, name: patch };
     }
@@ -503,6 +512,16 @@ async function smoke() {
     return text;
   };
   await frameHas('.bar');
+  state.settings.theme = 'dark';
+  sync.change();
+  await expectPage("document.querySelector('#chat .chart-view iframe')?.srcdoc.includes('color-scheme:dark')", 'Expected dark chart theme');
+  state.settings.theme = 'system';
+  nativeTheme.themeSource = 'dark';
+  sync.change();
+  await expectPage("document.querySelector('#chat .chart-view iframe')?.srcdoc.includes('color-scheme:dark')", 'Expected system dark chart theme');
+  nativeTheme.themeSource = 'light';
+  await expectPage("document.querySelector('#chat .chart-view iframe')?.srcdoc.includes('color-scheme:light')", 'Expected system light chart theme');
+  nativeTheme.themeSource = 'system';
   for (let i = 0; i < 80 && !page.mainFrame.frames.some(f => f.url === 'about:srcdoc'); i++) await delay(25);
   const frame = page.mainFrame.frames.find(f => f.url === 'about:srcdoc');
   assert.ok(frame);
@@ -527,6 +546,18 @@ async function smoke() {
   await clickButton('#panel button.file', 'weekly.viz.json');
   await expectPage("!!document.querySelector('.viewer .chart-view iframe')", 'Expected chart viewer from the library');
   await frameHas('.bar', '.viewer');
+  await page.executeJavaScript("document.querySelector('.viewer-head .circle-btn').click()");
+  await clickButton('#panel button.file', 'report.html');
+  await expectPage(`(() => {
+    const f = document.querySelector('.viewer iframe.viewer-frame');
+    return f && !f.hasAttribute('src') && f.getAttribute('sandbox') === '' &&
+      f.srcdoc.includes("default-src 'none'") && f.srcdoc.includes("connect-src 'none'") && f.srcdoc.includes('offline report');
+  })()`, 'Expected script-free sandboxed srcdoc HTML preview');
+  for (let i = 0; i < 80 && !page.mainFrame.frames.some(f => f.url === 'about:srcdoc'); i++) await delay(25);
+  const htmlFrame = page.mainFrame.frames.find(f => f.url === 'about:srcdoc');
+  assert.ok(htmlFrame, 'Expected HTML srcdoc frame');
+  await assert.rejects(htmlFrame.executeJavaScript('1'), /Script not run/);
+  assert.match(errors.shift() || '', /Blocked script execution in 'about:srcdoc'.*sandboxed/);
   await page.executeJavaScript("document.querySelector('.viewer-head .circle-btn').click()");
   const selectPreviews = async (enabled: boolean) => {
     await page.executeJavaScript("document.querySelector('.user-chip').click()");
@@ -589,6 +620,17 @@ async function smoke() {
   })()`, 'Mail handoffs need a check-before-retry warning separate from a refusal');
   await page.executeJavaScript(`[...document.querySelectorAll('#panel .tab')].find(b => b.innerText === '컴퓨터').click()`);
   await expectPage(`document.querySelector('#panel .badge.interrupted')?.innerText.includes('중단')`, 'Expected interrupted audit entry');
+  await page.executeJavaScript("document.querySelector('.user-chip').click()");
+  await clickButton('.popover button', '설정');
+  await page.executeJavaScript("(() => { const el = document.querySelector('.settings [name=language]'); el.value = 'en'; el.dispatchEvent(new Event('change')); })()");
+  await expectPage(`document.documentElement.lang === 'en' && [...document.querySelectorAll('.settings nav button')].map(b => b.innerText.trim()).join(',') === 'General,Computer,Usage & Billing,Updates,Skills,Routines'`, 'Expected live English settings UI');
+  await page.executeJavaScript("document.querySelector('.settings .close').click()");
+  await expectPage(`[...document.querySelectorAll('#panel .tab')].map(b => b.innerText.trim()).join(',') === 'Details,Library,Computer' && document.querySelector('#chat .composer textarea').placeholder === 'Reply or start another topic' && !!document.querySelector('#chat [title="Add"]') && !!document.querySelector('#chat [title="Voice chat"]')`, 'Expected English panel and composer');
+  await page.executeJavaScript("document.querySelector('.user-chip').click()");
+  await clickButton('.popover button', 'Settings');
+  await page.executeJavaScript("(() => { const el = document.querySelector('.settings [name=language]'); el.value = 'ko'; el.dispatchEvent(new Event('change')); })()");
+  await expectPage(`document.documentElement.lang === 'ko' && [...document.querySelectorAll('.settings nav button')].some(b => b.innerText.trim() === '일반') && !!document.querySelector('#chat [title="추가"]') && !!document.querySelector('#chat [title="음성 채팅"]')`, 'Expected switch back to Korean UI');
+  await page.executeJavaScript("document.querySelector('.settings .close').click()");
   assert.deepEqual(errors, []);
   assert.ok(sync.flush());
   assert.deepEqual(store.load(file), state);

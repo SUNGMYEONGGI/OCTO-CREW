@@ -23,7 +23,7 @@ Claude Bots use your Claude login through the Claude Agent SDK. ChatGPT Bots and
 
 > **Your subscriptions, your machine.** OCTO CREW signs in through the Claude Code and Codex logins on this computer. It never asks for your password, never ships an OAuth client of its own for those logins, and keeps every conversation, memory and file under `~/Library/Application Support`.
 
-> **The UI is in Korean.** Labels and the Bots' default instructions are written in Korean. The Bots answer in whatever language you write to them.
+> **Korean and English UI.** The app follows your system language (`auto`) and switches live between Korean and English in Settings › General › Language. Default Bot prompts and templates remain in Korean. The Bots answer in whatever language you write to them.
 
 ## What it is
 
@@ -158,16 +158,16 @@ The app picks up your Claude Code login on first launch. If it does not, open �
   - Times follow the Mac's local clock. Missing dates and clock times are skipped. A repeated time runs only on its first occurrence.
 - **Pause while away.** Enable 장기 부재 시 일시정지 in 설정 › 루틴 and choose how many hours to wait (default 24). This is off by default. On return, use 다시 시작 in the main Bot's DM or settings. Running work can finish, and 지금 실행 is still available. Pausing clears queued events. Resuming skips missed runs, preserves disabled routines and keeps webhook tokens.
 - **Routines on events**:
-  - **Webhook**: `POST http://127.0.0.1:47819/hook/<key>` with `Authorization: Bearer <token>` and any body (up to 64 KB). Loopback only. The token lives encrypted in `secrets.bin`, never in the URL or the chat: copy a ready-made curl line with **호출 명령** in the chat's routine list, and **토큰 교체** makes a new one. Requests without it get `401`; web pages can't send it. The body reaches the Bot fenced off as outside data.
-  - **Folder**: any change under a folder, recursively, debounced by 5 seconds.
-  - **GitHub**: a pull request opened or updated in `owner/name`, polled every 5 minutes through `gh`. The first poll is a baseline.
+  - **Webhook**: `POST http://127.0.0.1:47819/hook/<key>` with `Authorization: Bearer <token>` and any UTF-8 body (up to 64 KiB; larger payloads return `413`). Loopback only. The token lives encrypted in `secrets.bin`, never in the URL or the chat: copy a ready-made curl line with **호출 명령** in the chat's routine list, and **토큰 교체** makes a new one. Requests without it get `401`; web pages can't send it. The body reaches the Bot fenced off as outside data.
+  - **Folder**: any change under a folder, recursively, debounced by 5 seconds. Runtime watcher errors appear in the routine status.
+  - **GitHub**: a pull request opened or updated in `owner/name`, polled every 5 minutes through `gh`. The first poll is a baseline. Polling errors appear in the routine status and clear on recovery.
 
   Events that arrive while the chat is busy, or within 60 seconds of the last run, queue (up to 5) instead of being dropped.
 - **Unsent messages.** Each chat keeps its text, attachments and selected skill while you switch chats. Each thread keeps its own reply. 작성 중 appears in the sidebar without revealing the draft. Reloading or closing the window clears these drafts. While a Bot is busy, Enter keeps your text and the stop button cancels the run.
 - **Approval cards.** `ask_user` shows a choice card and the Bot waits. You can edit an external app draft before sending it. Changing Bot 설정 › 초안 affects future requests. Confirming 항상 허용 also grants this Bot access to the same tool across chats, even when the recipient or arguments change.
 - **Mail drafts.** Ask a Bot to open a draft in macOS Mail. Review the address, subject, body and file list, then click **Mail에서 초안 열기**. macOS may ask for permission to control Mail. Mail may sync drafts to your account. If you see **결과 미확인**, check the compose windows and Drafts folder before retrying. A partial draft may already exist. Review the draft and press Send yourself. To change attachments, discard the request and ask for another draft.
 - **Voice, on the device.** Voice memos and voice chat use macOS Speech through a small Swift helper compiled on first use. Choose a microphone in 설정 › 일반. Switching chats stops recording and discards any pending transcription. Each transcription uses its own temporary WAV file. Messages already sent remain in the chat.
-- **Rich answers**: Markdown, Mermaid diagrams, KaTeX math, CSV as tables, HTML files previewed in-app, generated images inline. The library also previews PDFs (Chromium's viewer) and `.xlsx` workbooks, one tab per sheet (values only, read with macOS `unzip`).
+- **Rich answers**: Markdown, Mermaid diagrams, KaTeX math, CSV as tables, generated images inline. The library previews HTML files (UTF-8 text up to 2 MiB) inside a script-free offline `srcdoc` sandbox (`sandbox=""`, strict offline CSP), PDFs (Chromium's viewer), and `.xlsx` workbooks, one tab per sheet (values only, read with macOS `unzip`).
 - **Charts.** Ask a Bot to save a `.viz.json` file such as `{"title":"Visits","points":[{"label":"Mon","value":12},{"label":"Tue","value":18}]}`. Use up to 50 points and 32 KiB. Switch between bars, a line and a table in the chat or the library. The chart frame blocks scripts and network access.
 - **Link previews.** Enable 설정 › 일반 › 링크 미리보기 to show buttons for the first three distinct eligible URLs per message. A click sends the URL, including its query, to the site. The site can see your IP. The app sends no cookies or login credentials and follows no redirects. Only HTTPS on port 443 with a public IPv4 DNS result is supported. The preview reads up to 96 KiB of HTML and a same-origin raster thumbnail up to 256 KiB. Turning the setting off cancels requests and clears the in-memory cache. Images embedded directly in Markdown still load independently of this setting.
 - **Search past messages**: type two or more characters in `⌘K` to find messages in every chat and thread; picking one opens the chat and highlights it. Bots search the chats they are in with `search_conversations`.
@@ -250,7 +250,7 @@ Settings worth knowing:
 | 이 컴퓨터에서 실행 | 설정 › 컴퓨터 (first-run setup asks) | 먼저 묻기 (`ask`) |
 | Automatic review | 설정 › 일반 | On |
 | `blockAccountWrites` | 설정 › 컴퓨터 | `true` |
-| Notifications, theme, accent, spellcheck, time zone, hardware acceleration | 설정 › 일반 | On, system, Bot color, on, auto, on |
+| Notifications, language, theme, accent, spellcheck, time zone, hardware acceleration | 설정 › 일반 | On, auto, system, Bot color, on, auto, on |
 
 ## Architecture
 

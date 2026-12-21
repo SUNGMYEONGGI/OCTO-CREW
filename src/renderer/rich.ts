@@ -5,6 +5,8 @@ import DOMPurify from 'dompurify';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import type { Chart, Message } from '../shared/types';
+import { sandboxHtml } from '../shared/viewer';
+import { getLocale, t } from './i18n';
 import { h, fill, icon, openModal, closeModal } from './ui';
 
 type MathToken = Tokens.Generic & { text: string; display?: boolean };
@@ -45,6 +47,8 @@ export const md = (text: string | undefined): string => DOMPurify.sanitize(marke
 // ---------- mermaid ----------
 
 let mermaidLib: Promise<typeof import('mermaid').default> | undefined;
+const MAX_DIAGRAMS = 64;
+let diagramSeq = 0;
 const diagrams = new Map<string, string | null>(); // source -> svg markup (null when it doesn't parse)
 const dark = () => document.documentElement.dataset.theme === 'dark'
   || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -57,8 +61,9 @@ async function drawMermaid(src: string): Promise<string | null> {
   mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark() ? 'dark' : 'default', fontFamily: 'inherit' });
   let svg: string | null = null;
   try {
-    svg = (await mermaid.render(`mmd${diagrams.size}`, src)).svg;
+    svg = (await mermaid.render(`mmd${++diagramSeq}`, src)).svg;
   } catch {}
+  if (diagrams.size >= MAX_DIAGRAMS) diagrams.delete(diagrams.keys().next().value!);
   diagrams.set(key, svg);
   return svg;
 }
@@ -71,7 +76,7 @@ export function renderDiagrams(root: ParentNode): void {
     const src = code.textContent || '';
     const put = (svg: string | null | undefined) => {
       if (!svg || !pre.parentNode) return;
-      pre.replaceWith(h('div', { class: 'diagram', title: '다이어그램 전체 화면으로 열기', html: svg, onclick: () => openViewer({ kind: 'svg', name: '다이어그램', svg }) }));
+      pre.replaceWith(h('div', { class: 'diagram', title: t('viewer.openDiagram'), html: svg, onclick: () => openViewer({ kind: 'svg', name: t('viewer.diagram'), svg }) }));
     };
     const key = `${dark()}\n${src}`;
     if (diagrams.has(key)) put(diagrams.get(key));
@@ -123,7 +128,7 @@ const grid = ([head = [], ...all]: string[][]): HTMLElement => {
 
 // One tab per worksheet.
 function sheetsView(sheets: NonNullable<ViewerFile['sheets']>): HTMLElement {
-  if (!sheets.length) return h('div', { class: 'viewer-none muted' }, icon('file', 34), '시트를 읽지 못했어요');
+  if (!sheets.length) return h('div', { class: 'viewer-none muted' }, icon('file', 34), t('viewer.noSheets'));
   const view = h('div', { class: 'viewer-sheets' });
   const show = (i: number): void => void fill(view,
     sheets.length > 1 ? h('div', { class: 'sheet-tabs row' }, sheets.map((sh, j) => h('button', { class: `btn ${j === i ? 'soft' : 'ghost'}`, onclick: () => show(j) }, sh.name))) : null,
@@ -132,8 +137,15 @@ function sheetsView(sheets: NonNullable<ViewerFile['sheets']>): HTMLElement {
   return view;
 }
 
-type ChartMode = '막대' | '선' | '표';
+type ChartMode = 'bar' | 'line' | 'table';
 const chartModes = new WeakMap<Chart, ChartMode>();
+const chartFrames = new WeakMap<HTMLIFrameElement, () => void>();
+
+export function refreshChartThemes(): void {
+  for (const frame of document.querySelectorAll<HTMLIFrameElement>('.chart-view iframe')) {
+    chartFrames.get(frame)?.();
+  }
+}
 
 // No document HTML or scripts. Interactions live in the parent, labels are text nodes.
 function chartDocument(chart: Chart, mode: ChartMode) {
@@ -144,12 +156,12 @@ function chartDocument(chart: Chart, mode: ChartMode) {
   const zero = position(0);
   const rows = chart.points.map(({ label }, i) => {
     const x = position(values[i]);
-    const bar = mode === '막대' ? `<td class="scale"><div class="axis" style="left:${zero * 100}%"></div>
+    const bar = mode === 'bar' ? `<td class="scale"><div class="axis" style="left:${zero * 100}%"></div>
       <div class="bar" style="left:${Math.min(x, zero) * 100}%;width:${Math.abs(x - zero) * 100}%;background:${x < zero ? '#dc7644' : '#4285e5'}"></div></td>` : '';
     return `<tr><th scope="row">${escape(label)}</th>${bar}<td>${values[i]}</td></tr>`;
   });
   let body = `<table><tbody>${rows.join('')}</tbody></table>`;
-  if (mode === '선') {
+  if (mode === 'line') {
     const width = Math.max(320, values.length * 90);
     const y = (value: number) => 174 - position(value) * 146;
     const coords = values.map((v, i) => [width * (i + 0.5) / values.length, y(v)]);
@@ -164,9 +176,9 @@ function chartDocument(chart: Chart, mode: ChartMode) {
           <text x="${x}" y="204">${escape(label.length > 6 ? label.slice(0, 5).join('') + '…' : label.join(''))}</text></g>`;
       }).join('')}</svg>`;
   }
-  return `<!doctype html><html lang="ko"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  return `<!doctype html><html lang="${getLocale()}"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
     <style>
-      :root{color-scheme:${document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'}}
+      :root{color-scheme:${dark() ? 'dark' : 'light'}}
       body{margin:0;font:14px system-ui;color:CanvasText;font-variant-numeric:tabular-nums}
       table{width:100%;border-spacing:0} th,td{padding:10px 6px;border-bottom:1px solid #8883}
       th{text-align:left;overflow-wrap:anywhere;font-weight:500}td{text-align:right}
@@ -178,38 +190,39 @@ function chartDocument(chart: Chart, mode: ChartMode) {
 
 export function chartView(chart: Chart, inline = true): HTMLElement {
   const frame = h('iframe', { sandbox: '', title: chart.title, loading: inline ? 'lazy' : 'eager' });
-  const modes: ChartMode[] = ['막대', '선', '표'];
+  const modes: ChartMode[] = ['bar', 'line', 'table'];
   const choose = (mode: ChartMode) => {
     chartModes.set(chart, mode);
     buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(modes[i] === mode)));
     frame.srcdoc = chartDocument(chart, mode);
   };
-  const buttons = modes.map(mode => h('button', { class: 'btn ghost', onclick: () => choose(mode) }, mode));
-  choose(chartModes.get(chart) ?? '막대');
+  chartFrames.set(frame, () => choose(chartModes.get(chart) ?? 'bar'));
+  const buttons = modes.map(mode => h('button', { class: 'btn ghost', onclick: () => choose(mode) }, t(`chart.${mode}`)));
+  choose(chartModes.get(chart) ?? 'bar');
   return h('div', { class: inline ? 'card chart-view' : 'chart-view' },
     h('div', { class: 'row' }, inline ? h('strong', { class: 'grow' }, chart.title) : null, buttons,
-      inline && h('button', { class: 'btn soft', onclick: () => openViewer({ kind: 'chart', name: chart.title, chart }) }, '확대')),
+      inline && h('button', { class: 'btn soft', onclick: () => openViewer({ kind: 'chart', name: chart.title, chart }) }, t('chart.expand'))),
     frame);
 }
 
 export function openViewer(file: ViewerFile, openExternal: (() => void) | null = null): void {
   let body: HTMLElement;
   if (file.kind === 'image') body = h('img', { class: 'viewer-img', src: file.dataUrl, alt: file.name });
-  else if (file.kind === 'svg') body = h('div', { class: 'viewer-svg', html: file.svg });
+  else if (file.kind === 'svg') body = h('div', { class: 'viewer-svg', html: DOMPurify.sanitize(file.svg || '', { USE_PROFILES: { svg: true, svgFilters: true } }) });
   else if (file.kind === 'markdown') body = h('div', { class: 'viewer-doc msg bot', html: md(file.text) });
-  else if (file.kind === 'html') body = h('iframe', { class: 'viewer-frame', sandbox: 'allow-scripts', src: file.url });
+  else if (file.kind === 'html' && file.text != null) body = h('iframe', { class: 'viewer-frame', sandbox: '', srcdoc: sandboxHtml(file.text) });
   else if (file.kind === 'pdf') body = h('iframe', { class: 'viewer-frame', src: file.url }); // no sandbox: it would block the PDF viewer
   else if (file.kind === 'table') body = grid(parseCsv(file.text || '', file.ext === '.tsv' ? '\t' : ','));
   else if (file.kind === 'chart' && file.chart) body = chartView(file.chart, false);
   else if (file.kind === 'sheets') body = sheetsView(file.sheets || []);
   else if (file.kind === 'text') body = h('pre', { class: 'viewer-text' }, file.text);
-  else body = h('div', { class: 'viewer-none muted' }, icon('file', 34), '이 파일은 여기서 미리 볼 수 없어요');
+  else body = h('div', { class: 'viewer-none muted' }, icon('file', 34), t('viewer.noPreview'));
   if (body.classList.contains('viewer-doc')) renderDiagrams(body);
   openModal(h('div', { class: 'modal viewer' },
     h('div', { class: 'viewer-head row' },
       h('span', { class: 'grow ellipsis' }, file.chart?.title || file.name),
-      openExternal ? h('button', { class: 'btn ghost', onclick: openExternal }, icon('external', 15), ' 기본 앱으로 열기') : null,
-      h('button', { class: 'circle-btn', title: '전체 화면 종료', onclick: closeModal }, icon('close', 18))),
+      openExternal ? h('button', { class: 'btn ghost', onclick: openExternal }, icon('external', 15), t('viewer.openDefault')) : null,
+      h('button', { class: 'circle-btn', title: t('viewer.closeFull'), onclick: closeModal }, icon('close', 18))),
     h('div', { class: 'viewer-body' }, body)));
 }
 
@@ -218,7 +231,7 @@ export function openViewer(file: ViewerFile, openExternal: (() => void) | null =
 export const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
   const r = new FileReader();
   r.onload = () => resolve(String(r.result));
-  r.onerror = r.onabort = () => reject(r.error || new Error('녹음 파일을 읽을 수 없어요'));
+  r.onerror = r.onabort = () => reject(r.error || new Error(t('voice.readError')));
   r.readAsDataURL(blob);
 });
 
@@ -249,12 +262,19 @@ export const clock = (sec: number): string => `${Math.floor(sec / 60)}:${String(
 // A voice memo bubble with play/pause and progress. Cached per message so a
 // re-render doesn't stop playback.
 const voiceEls = new Map<string, HTMLElement>();
+export function pruneVoiceBubbles(validIds: ReadonlySet<string>): void {
+  for (const [id, el] of voiceEls) {
+    if (validIds.has(id)) continue;
+    el.querySelector('audio')?.pause();
+    voiceEls.delete(id);
+  }
+}
 export function voiceBubble(m: Message & { voice: NonNullable<Message['voice']> }): HTMLElement {
   const cached = voiceEls.get(m.id);
   if (cached) return cached;
   const audio = h('audio', { src: m.voice.dataUrl, preload: 'metadata' });
   const bar = h('i');
-  const btn = h('button', { class: 'play', title: '음성 메모 재생', onclick: () => (audio.paused ? audio.play() : audio.pause()) }, icon('play', 14));
+  const btn = h('button', { class: 'play', title: t('voice.playMemo'), onclick: () => (audio.paused ? audio.play() : audio.pause()) }, icon('play', 14));
   audio.onplay = () => fill(btn, icon('pause', 14));
   audio.onpause = () => fill(btn, icon('play', 14));
   audio.ontimeupdate = () => { bar.style.width = `${Math.min(100, (audio.currentTime / m.voice.duration) * 100)}%`; };

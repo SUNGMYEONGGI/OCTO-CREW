@@ -10,6 +10,7 @@ import { snapshot } from './snapshot';
 export async function composerSmoke(page: WebContents, html: string) {
   const state = defaultState();
   state.settings.onboarded = true;
+  state.settings.language = 'ko';
   const first = state.convs[0];
   first.messages.push(...['one', 'two'].map(id => ({ id, role: 'user' as const, content: id, ts: 1 })));
   const other = newBot('Other', 1);

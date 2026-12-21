@@ -1416,7 +1416,7 @@ async function syncTriggers(rotate?: string) {
 }
 
 function registerTriggers() {
-  if (!routinesPaused()) triggers.sync(state.routines, fireEvent, readSecrets().__webhooks);
+  if (!routinesPaused()) triggers.sync(state.routines, fireEvent, readSecrets().__webhooks, triggers.PORT, () => sync.refresh());
 }
 
 async function runRoutine(routine: Routine, conv: Conv, event: string | null = null): Promise<void> {
@@ -1788,6 +1788,7 @@ const actions = {
       k === 'mainBotId' ? typeof v === 'string'
         : !['providers', 'reviewRules'].includes(k) && Object.hasOwn(defaults, k) && typeof v === typeof defaults[k])) as Partial<Settings>;
     if (clean.computerAccess && !['allow', 'ask', 'deny'].includes(clean.computerAccess)) delete clean.computerAccess;
+    if (clean.language && !['auto', 'ko', 'en'].includes(clean.language)) delete clean.language;
     const limit = clean.monthlyLimitUsd;
     if (limit !== undefined && (!Number.isFinite(limit) || limit < 0 || limit !== Number(limit.toFixed(2)))) {
       throw new Error('월 한도는 0 이상, 소수점 둘째 자리까지 입력해 주세요');
@@ -2177,12 +2178,12 @@ const actions = {
     if ((IMAGE_TYPES[ext] || ext === '.svg') && size < 20 * 1024 * 1024) {
       return { kind: 'image', name, dataUrl: `data:${IMAGE_TYPES[ext] || 'image/svg+xml'};base64,${fs.readFileSync(full).toString('base64')}` };
     }
-    if (ext === '.html' || ext === '.htm') return { kind: 'html', name, url: pathToFileURL(full).href };
     if (ext === '.pdf') return { kind: 'pdf', name, url: pathToFileURL(full).href };
     if (ext === '.xlsx' && size < 50 * 1024 * 1024) return { kind: 'sheets', name, sheets: await readXlsx(full) };
     if (size > 2 * 1024 * 1024) return { kind: 'other', name };
     const buf = fs.readFileSync(full);
     if (buf.includes(0)) return { kind: 'other', name };
+    if (ext === '.html' || ext === '.htm') return { kind: 'html', name, text: buf.toString('utf8') };
     const kind = ({ '.md': 'markdown', '.markdown': 'markdown', '.csv': 'table', '.tsv': 'table' } as Record<string, string>)[ext] || 'text';
     return { kind, name, ext, text: buf.toString('utf8') };
   },
@@ -2337,4 +2338,5 @@ app.on('before-quit', (event) => {
     }
   }
 });
+app.on('will-quit', () => { triggers.stop(); });
 app.on('window-all-closed', () => app.quit());

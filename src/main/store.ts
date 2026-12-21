@@ -36,6 +36,7 @@ function defaultState(): State {
       chatgpt: false, // ChatGPT subscription added (image generation)
       imageModel: 'auto',
       hardwareAcceleration: true,
+      language: 'auto',
       theme: 'system',
       accent: 'bot',
       spellcheck: true,

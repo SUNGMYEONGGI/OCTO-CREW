@@ -1,67 +1,66 @@
 import type { SharedTemplate } from '../shared/types';
+import { t } from './i18n';
 import { h, act, icon, openModal, closeModal, dialog, skillDetail, toast } from './ui';
 
-export function templateDetails(t: SharedTemplate) {
-  const skills = t.skills.map(s => skillDetail(s, '템플릿 스킬'));
+export function templateDetails(tData: SharedTemplate) {
+  const skills = tData.skills.map(s => skillDetail(s, t('share.templateSkill')));
   return [
-    h('div', { class: 'row' }, h('strong', { class: 'grow' }, t.name),
-      skills.length ? h('button', { class: 'btn', onclick: () => skills[0].scrollIntoView({ block: 'start' }) }, `스킬 ${skills.length}개 보기`) : h('span', { class: 'muted small' }, '스킬 없음')),
-    h('div', { class: 'muted small' }, [t.label, t.model || '기본 모델'].filter(Boolean).join(' · ')),
-    h('div', { class: 'label' }, '지시문'),
-    h('div', { class: 'skill-body template-prompt' }, t.systemPrompt || '지시문 없음'),
+    h('div', { class: 'row' }, h('strong', { class: 'grow' }, tData.name),
+      skills.length ? h('button', { class: 'btn', onclick: () => skills[0].scrollIntoView({ block: 'start' }) }, t('share.viewSkills', { count: skills.length })) : h('span', { class: 'muted small' }, t('share.noSkills'))),
+    h('div', { class: 'muted small' }, [tData.label, tData.model || t('share.defaultModel')].filter(Boolean).join(' · ')),
+    h('div', { class: 'label' }, t('share.instructions')),
+    h('div', { class: 'skill-body template-prompt' }, tData.systemPrompt || t('share.noInstructions')),
     ...skills,
   ];
 }
 
-export function createTemplateButton(t: SharedTemplate) {
+export function createTemplateButton(tpl: SharedTemplate) {
   const create = h('button', { class: 'btn primary', onclick: async () => {
     create.disabled = true;
-    const id = await act('createTemplateBot', t);
+    const id = await act('createTemplateBot', tpl);
     if (id) { closeModal(); window.app.select(id); }
     else create.disabled = false;
-  } }, '이 템플릿으로 만들기');
+  } }, t('share.createFrom'));
   return create;
 }
 
-export function shareButtons(t: SharedTemplate) {
+export function shareButtons(tpl: SharedTemplate) {
   return [
     h('button', { class: 'btn', onclick: async () => {
-      if (await act('shareTemplate', t, 'copy')) toast('템플릿 코드를 복사했어요');
-    } }, icon('copy', 14), ' 코드 복사'),
-    h('button', { class: 'btn', onclick: () => act('shareTemplate', t, 'file') }, '파일로 저장'),
+      if (await act('shareTemplate', tpl, 'copy')) toast(t('share.copied'));
+    } }, icon('copy', 14), t('share.copyCode')),
+    h('button', { class: 'btn', onclick: () => act('shareTemplate', tpl, 'file') }, t('share.saveFile')),
   ];
 }
 
-function preview(t: SharedTemplate, sharing: boolean) {
-  openModal(dialog(sharing ? '템플릿 공유' : '템플릿 미리보기', [
-    h('div', { class: 'muted small' }, sharing
-      ? '지시문과 사용 중인 스킬 전문을 공유합니다. 민감한 내용이 없는지 확인하세요. 대화, 기억, 앱 연결과 루틴은 제외됩니다.'
-      : '아래 지시문과 스킬을 새 Bot에만 추가합니다. 출처를 신뢰할 수 있을 때만 만드세요. 앱은 별도로 연결하세요.'),
-    ...templateDetails(t),
+function preview(tpl: SharedTemplate, sharing: boolean) {
+  openModal(dialog(sharing ? t('share.shareTitle') : t('share.previewTitle'), [
+    h('div', { class: 'muted small' }, sharing ? t('share.shareWarn') : t('share.importWarn')),
+    ...templateDetails(tpl),
   ], [
-    h('button', { class: 'btn ghost', onclick: closeModal }, '취소'),
+    h('button', { class: 'btn ghost', onclick: closeModal }, t('ui.cancel')),
     h('button', { class: 'btn', onclick: async () => {
-      if (await act('saveTemplate', t)) { closeModal(); toast('갤러리의 내 템플릿에 저장했어요'); }
-    } }, '내 템플릿에 저장'),
-    sharing ? shareButtons(t) : createTemplateButton(t),
+      if (await act('saveTemplate', tpl)) { closeModal(); toast(t('share.savedToast')); }
+    } }, t('share.saveMyTemplate')),
+    sharing ? shareButtons(tpl) : createTemplateButton(tpl),
   ], 'wide template-preview'));
 }
 
 export async function shareBot(id: string) {
-  const t = await act('botTemplate', id);
-  if (t) preview(t, true);
+  const tpl = await act('botTemplate', id);
+  if (tpl) preview(tpl, true);
 }
 
 export async function importTemplate(text?: string) {
-  const t = await act('previewTemplate', text);
-  if (t) preview(t, false);
+  const tpl = await act('previewTemplate', text);
+  if (tpl) preview(tpl, false);
 }
 
 export function pasteTemplate() {
-  const input = h('textarea', { class: 'field', rows: 10, 'aria-label': '템플릿 코드', placeholder: '복사한 템플릿 코드를 여기에 붙여넣으세요', spellcheck: 'false' });
-  openModal(dialog('템플릿 코드 붙여넣기', input, [
-    h('button', { class: 'btn', onclick: closeModal }, '취소'),
-    h('button', { class: 'btn primary', onclick: () => importTemplate(input.value) }, '미리보기'),
+  const input = h('textarea', { class: 'field', rows: 10, 'aria-label': t('share.pasteLabel'), placeholder: t('share.pastePlaceholder'), spellcheck: 'false' });
+  openModal(dialog(t('share.pasteTitle'), input, [
+    h('button', { class: 'btn', onclick: closeModal }, t('ui.cancel')),
+    h('button', { class: 'btn primary', onclick: () => importTemplate(input.value) }, t('share.preview')),
   ], 'wide'));
   input.focus();
 }

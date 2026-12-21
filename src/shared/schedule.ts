@@ -10,6 +10,8 @@ export interface TimeInput {
 }
 
 export const DAYS = [...'일월화수목금토'];
+export const DAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export const daysOf = (locale: 'ko' | 'en' = 'ko') => (locale === 'en' ? DAYS_EN : DAYS);
 const MIN_INTERVAL = 15;
 export const isEvent = (s: Schedule): s is Exclude<Schedule, TimeSchedule> =>
   s.type === 'webhook' || s.type === 'file' || s.type === 'github';
@@ -118,7 +120,19 @@ export function nextRun(r: Pick<Routine, 'schedule' | 'lastRun' | 'createdAt' | 
 
 export const isWeekdays = (s: TimeSchedule) => s.type === 'weekly' && s.days.join() === '1,2,3,4,5';
 
-export function describe(s: Schedule): string {
+export function describe(s: Schedule, locale: 'ko' | 'en' = 'ko'): string {
+  if (locale === 'en') {
+    switch (s.type) {
+      case 'daily': return `Daily ${s.time}`;
+      case 'interval': return `Every ${s.minutes} min`;
+      case 'weekly': return isWeekdays(s) ? `Weekdays ${s.time}` : `Weekly ${s.days.map(d => DAYS_EN[d]).join('·')} ${s.time}`;
+      case 'monthly': return `Monthly day ${s.day} ${s.time}`;
+      case 'cron': return `Custom ${s.expression}`;
+      case 'webhook': return 'On webhook';
+      case 'file': return `When ${s.path} changes`;
+      case 'github': return `When PRs open or update in ${s.repo}`;
+    }
+  }
   switch (s.type) {
     case 'daily': return `매일 ${s.time}`;
     case 'interval': return `${s.minutes}분마다`;
