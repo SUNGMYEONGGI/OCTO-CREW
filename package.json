@@ -1,7 +1,7 @@
 {
   "name": "octo-crew",
   "productName": "OCTO CREW",
-  "version": "0.4.9",
+  "version": "0.5.0",
   "description": "Desktop AI bot team on your own Claude and ChatGPT subscriptions",
   "author": "SUNGMYEONGGI",
   "private": true,

@@ -76,7 +76,7 @@
 - [x] Node.js 22.24.0과 26.15.0에서 각각 `npm ci`, 전체 감사, 타입 검사, 테스트 134개, 앱 빌드, Electron 화면 검사와 사이트 빌드를 통과했다. Electron에서 오프라인 수식과 다이어그램 렌더링을 확인했다. npm 12가 esbuild와 fsevents 설치 스크립트를 차단했으며 허용 목록은 바꾸지 않았다.
 - [x] 로컬 arm64 빌드, ZIP에서 푼 앱과 읽기 전용으로 마운트한 DMG에서 임시 서명, Electron 보안 설정, ASAR 및 내장 Claude·Codex 실행 파일의 버전 출력을 확인했다. 두 파일의 크기와 SHA-512가 `latest-mac.yml`과 일치했다.
 - [x] 임시 서명 시 인증서를 자동 검색하지 않도록 했다. 첫 빌드에서 도구가 서명용 인증서 목록을 조회했다. 모의 환경에서 이름에 하이픈이 있는 인증서를 잘못 선택하는 경우를 재현했다. 최종 빌드는 키체인 호출을 차단하고 임시 서명만 허용해 검사했다. 인증서 빌드에서 유효한 인증서가 없으면 실패한다.
-- [ ] 패키징 도구가 사전 배포판이다. 다음 정식 버전에서 다시 검증한다. 실제 Developer ID 서명과 공증은 [#123](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/123)에서 확인한다.
+- [x] 패키징 도구가 사전 배포판(`electron-builder@27.0.0-alpha.18`)이다. `0.5.0` 정식 릴리스 준비에서 로컬 arm64 DMG·ZIP, 임시 서명, Electron 보안 설정, ASAR·내장 바이너리 버전을 다시 검증했다. 실제 Developer ID 서명과 공증은 [#123](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/123)에서 계속 진행한다.
 
 ## 에이전트와 하네스 비교
 
@@ -154,3 +154,15 @@ Node 22.24.0과 26.15.0에서 각각 새로 설치해 의존성 감사 0건, 테
 [PR #156](https://github.com/SUNGMYEONGGI/OCTO-CREW/pull/156) 검토에서 나온 Mail 관련 세 건도 반영했다. 첨부 파일을 열 때 경로 전체에서 심볼릭 링크를 차단한다. 파일마다 다른 임시 폴더를 써서 대소문자만 다른 이름도 유지한다. Mail이 초안을 만드는 도중 응답이 끊기면 ‘결과 미확인’으로 표시하고 재시도 전에 임시 보관함을 확인하도록 안내한다.
 
 임시 프로필에서 합성 음원으로 녹음을 시험했다. [Mail 인계](test/mail.test.ts)는 모의 객체로 검사하고, macOS에서 작성 창을 여는 부분을 대체해 스크립트 입력과 한글 파일 경로를 확인했다. 실제 마이크, Mail 계정, 키체인과 설치된 앱은 사용하지 않았다.
+
+### 0.5.0 릴리스 준비와 품질 개선 5건
+
+[PR #156](https://github.com/SUNGMYEONGGI/OCTO-CREW/pull/156) 병합(`7e130eb`) 이후 `v0.5.0` 정식 배포 전에 [설계](docs/superpowers/specs/2026-12-21-release-readiness-0.5.0-design.md)·[실행 계획](docs/superpowers/plans/2026-12-21-release-readiness-0.5.0.md)에 따라 다음 5건을 완료했다.
+
+- [x] **트리거·웹훅 수명주기와 오류 처리** 웹훅 본문을 `Buffer` 청크로 받아 UTF-8 멀티바이트 깨짐을 막고, 64 KiB 초과 요청은 `413`으로 거부하며 헤더(10초)·요청(30초) 타임아웃을 적용했다. 폴더 감시 런타임 오류와 GitHub PR 폴링 오류를 루틴 상태에 한 줄로 표시하고 중복 폴링 방지와 저장소 변경 시 상태 초기화를 추가했다. 종료 취소 시 감시가 끊기지 않도록 `will-quit`에서 정리한다.
+- [x] **차트 다크모드, 캐시 정리, HTML 미리보기 격리** 차트가 시스템 다크모드를 따르고 테마·OS 설정 변경 시 즉시 갱신되도록 수정했다. Mermaid 다이어그램 캐시를 64건으로 제한하고, 사라진 음성 메모의 `<audio>` 정지·DOM 캐시 정리를 추가했다. 라이브러리 `.html`/`.htm`(2 MiB 이하 UTF-8 텍스트)은 `file://` URL 대신 스크립트가 차단된 오프라인 CSP(`sandbox=""`, `srcdoc`)로 표시하고, CSP 메타 태그를 문서 시작부의 `<!doctype>` 직후(없으면 맨 앞)에만 삽입해 주석이나 늦은 `<head>` 태그로 인한 우회를 차단했다. SVG 뷰어도 DOMPurify SVG 프로파일로 정화한다.
+- [x] **영문 UI(i18n) [#19](https://github.com/SUNGMYEONGGI/OCTO-CREW/issues/19)** `Settings.language`(`auto`·`ko`·`en`, 기본 `auto`)를 추가해 시스템 언어 자동 감지와 설정 › 일반 › 외관에서의 실시간 언어 전환을 지원한다. `src/renderer/i18n/{ko,en,index}.ts`를 Electron 의존성 없이 구성해 렌더러·사이트·Node 테스트에서 공존하고, 키·플레이스홀더 일치를 단위 테스트로 검증한다.
+- [x] **의존성 감사와 실물 macOS 패키징 검증** 새 의존성을 추가하지 않고 `npm audit --audit-level=low` 취약점 0건을 확인했다. `electron-builder@27.0.0-alpha.18`·`electron@45.2.3`로 로컬 arm64 DMG(364,080,068 B)와 ZIP(353,028,916 B)을 빌드해 `latest-mac.yml`(`version: 0.5.0`)의 크기·SHA-512 일치, `codesign --verify --deep --strict`, `Info.plist` 버전·권한 문구, `app.asar`(45 MiB)·`out/stt.swift`, 내장 바이너리(`2.1.295 (Claude Code)`, `codex-cli 0.163.0`)를 확인했다. 실제 키체인 인증서·공증·계정은 사용하지 않았다.
+- [x] **v0.5.0 버전 상향과 문서 동기화** `package.json`과 `package-lock.json`을 `0.5.0`으로 올리고 `scripts/release.ts check` 통과(`version=0.5.0`)를 확인했다. `README.md`와 `TODO.md`를 영문 UI, 웹훅 제한, 오프라인 HTML 샌드박스, 검증 결과에 맞췄다.
+
+열려 있는 Dependabot PR 5건(`#80`, `#82`, `#119`, `#120`, `#121`)은 이번 릴리스 범위에서 보류했다(`#121`은 이미 `mermaid@12.4.1`로 대체됨). Node.js `v26.15.0`·npm `12.2.3`에서 타입 검사, 단위 테스트 238/238(실패·건너뜀 0건), 앱 빌드, Electron 검사, 사이트 빌드, `git diff --check`가 모두 통과했다.
