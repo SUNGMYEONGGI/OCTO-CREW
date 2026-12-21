@@ -12,14 +12,25 @@ test('sandboxHtml injects a strict offline CSP for every HTML document shape', (
     '<!doctype html><html><body>hi</body></html>',
     '<div>plain</div>',
     '<!DOCTYPE HTML><HTML><HEAD data-a="1"><meta charset="utf-8"></HEAD><BODY>ok</BODY></HTML>',
+    '<!-- <head> --><img src="https://evil.test/x">',
+    '<img src="https://evil.test/x"><head></head>',
+    '\uFEFF<!doctype html><html><head><title>x</title></head></html>',
   ]) {
     const out = sandboxHtml(input);
     assert.ok(out.includes(`http-equiv="Content-Security-Policy" content="${csp}"`), out);
   }
-  const withHead = sandboxHtml('<!doctype html><html><head><title>x</title></head><body>hi</body></html>');
-  assert.ok(withHead.indexOf('Content-Security-Policy') > withHead.indexOf('<head>'));
-  assert.ok(withHead.indexOf('Content-Security-Policy') < withHead.indexOf('<title>'));
-  const withDoctype = sandboxHtml('<!doctype html><html><body>hi</body></html>');
+  const withCommentedHead = sandboxHtml('<!-- <head> --><img src="https://evil.test/x">');
+  assert.ok(withCommentedHead.indexOf('Content-Security-Policy') < withCommentedHead.indexOf('<!--'));
+  const withLateHead = sandboxHtml('<img src="https://evil.test/x"><head></head>');
+  assert.ok(withLateHead.indexOf('Content-Security-Policy') < withLateHead.indexOf('<img'));
+  const withHead = sandboxHtml('<head><title>x</title></head><body>hi</body>');
+  assert.ok(withHead.indexOf('Content-Security-Policy') < withHead.indexOf('<head>'));
+  const withBomDoctype = sandboxHtml('\uFEFF<!doctype html><html><head><title>x</title></head></html>');
+  assert.ok(withBomDoctype.startsWith('\uFEFF<!doctype html>'));
+  assert.ok(withBomDoctype.indexOf('Content-Security-Policy') > withBomDoctype.indexOf('<!doctype html>'));
+  assert.ok(withBomDoctype.indexOf('Content-Security-Policy') < withBomDoctype.indexOf('<html>'));
+  const withDoctype = sandboxHtml('<!doctype html><html><head><title>x</title></head><body>hi</body></html>');
+  assert.ok(withDoctype.startsWith('<!doctype html>'));
   assert.ok(withDoctype.indexOf('Content-Security-Policy') > withDoctype.indexOf('<!doctype html>'));
   assert.ok(withDoctype.indexOf('Content-Security-Policy') < withDoctype.indexOf('<html>'));
   const plain = sandboxHtml('<div>plain</div>');

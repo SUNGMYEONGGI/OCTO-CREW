@@ -2,9 +2,7 @@ const HTML_CSP = '<meta http-equiv="Content-Security-Policy" content="default-sr
 
 // Inject an offline CSP into workspace HTML previews rendered inside a srcdoc sandbox.
 export function sandboxHtml(raw: string): string {
-  const head = /<head\b[^>]*>/i.exec(raw);
-  if (head) return raw.slice(0, head.index + head[0].length) + HTML_CSP + raw.slice(head.index + head[0].length);
-  const doctype = /<!doctype\b[^>]*>/i.exec(raw);
-  if (doctype) return raw.slice(0, doctype.index + doctype[0].length) + HTML_CSP + raw.slice(doctype.index + doctype[0].length);
+  const doctype = /^\uFEFF?\s*<!doctype\b[^>]*>/i.exec(raw);
+  if (doctype) return raw.slice(0, doctype[0].length) + HTML_CSP + raw.slice(doctype[0].length);
   return HTML_CSP + raw;
 }
