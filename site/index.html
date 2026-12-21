@@ -99,8 +99,8 @@
     <div class="sdk-grid">
       <dl class="sdk-points">
         <div><dt>Real agents, not a chat wrapper</dt><dd>Every bot gets the SDK's full loop: it plans, calls tools, reads results and keeps going until the job is done.</dd></div>
-        <div><dt>Your tools, as an MCP server</dt><dd>The app gives each bot its own in-process MCP server for routines, memory, questions and approval cards, next to any apps you connect.</dd></div>
-        <div><dt>Permission hooks you control</dt><dd>Every tool call passes through a PreToolUse hook in the app. Writes to your accounts are blocked by default, and drafts wait for your approval.</dd></div>
+        <div><dt>Your tools, over MCP</dt><dd>Claude bots get an in-process MCP server and Codex bots share a loopback HTTP listener for routines, memory, documents, questions and approval cards, alongside the apps you connect.</dd></div>
+        <div><dt>Permission checks you control</dt><dd>Claude tool calls pass through a PreToolUse hook, while Codex runs in its own sandbox with app-tool review. Account writes are blocked by default, and drafts wait for your approval.</dd></div>
       </dl>
       <div class="log" aria-label="Activity log">
         <div class="log-head"><b>Activity log</b><span class="live"><i></i>live</span></div>
@@ -122,7 +122,7 @@
           </div>
         </div>
         <h3>Work as a team</h3>
-        <p>Your main bot knows everyone's role and hands work to the others. In a thread, anyone can pull another bot in with @name.</p>
+        <p>Your main bot knows everyone's role and hands work to the others. Pull another bot into any thread with @name, or share and import bot templates.</p>
       </article>
       <article class="cell">
         <div class="mini mini-approve">
@@ -131,7 +131,7 @@
           <div class="ma-btns"><span class="b ok">Approve</span><span class="b">Edit</span><span class="b">Never</span></div>
         </div>
         <h3>Ask before it acts</h3>
-        <p>Messages and emails arrive as editable drafts. Approve once, always or never.</p>
+        <p>External actions and macOS Mail drafts wait for your review. Edit before approving once, always or never.</p>
       </article>
       <article class="cell">
         <div class="mini mini-routines">
@@ -140,7 +140,7 @@
           <div><i></i><b>On pull request</b><span>Review and summarize</span></div>
         </div>
         <h3>Run on a schedule</h3>
-        <p>Routines fire on a timer, on webhooks, on folder changes or on GitHub pull requests.</p>
+        <p>Schedule daily, weekday, weekly, monthly or cron runs—or trigger on webhooks, folder changes and GitHub PRs, with optional idle pause.</p>
       </article>
       <article class="cell">
         <div class="mini mini-files">
@@ -150,14 +150,14 @@
           <div class="in">notes/</div>
         </div>
         <h3>Use your computer</h3>
-        <p>Each bot gets its own folder to read, write and run things in. What it makes lands in the Library panel.</p>
+        <p>Each bot gets its own folder. Preview charts (.viz.json), PDFs, spreadsheets and offline sandboxed HTML right in the Library panel.</p>
       </article>
       <article class="cell">
         <div class="mini mini-memory">
           <span>Prefers short answers</span><span>Works in KST</span><span>Launch is Friday</span><span>Mina writes the emails</span>
         </div>
         <h3>Remember you</h3>
-        <p>Bots keep a short memory of facts about you that you can edit, or import from another assistant.</p>
+        <p>Edit or import each bot's memory, and attach reference documents (PDF, DOCX, XLSX, Markdown or text) it can look up on demand.</p>
       </article>
       <article class="cell">
         <div class="mini mini-voice" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
@@ -240,7 +240,7 @@
         <div class="block">
           <h3>Install with Terminal</h3>
           <div class="cmd"><code>curl -fsSL https://sungmyeonggi.github.io/OCTO-CREW/install.sh | sh</code><button type="button" class="copy">Copy</button></div>
-          <p>It checks the download against the release's checksum, puts the app in Applications and opens it. Files downloaded this way carry no download flag, so no warning appears on first launch. Run it again to update.</p>
+          <p>It checks the release's SHA-256 checksum—and verifies the Sigstore build provenance when <code>gh</code> is signed in—then puts the app in Applications and opens it with no quarantine warning. Run it again to update.</p>
         </div>
         <div class="block">
           <h3>Install with the disk image</h3>
@@ -272,11 +272,11 @@
   <section class="faq" id="faq">
     <div class="head"><h2>Questions</h2></div>
     <div class="qs">
-      <details><summary>What does it cost?</summary><p>The app is free. Bots use your own Claude subscription (Pro or Max) or an Anthropic API key, and optionally your ChatGPT subscription, so usage counts against those plans.</p></details>
+      <details><summary>What does it cost?</summary><p>The app is free. Bots use your own Claude subscription (Pro or Max) or an Anthropic API key, and optionally your ChatGPT subscription, so usage counts against those plans. If you use an API key, you can set a monthly USD budget in Settings › Usage &amp; Billing (warns at 80% and pauses new API turns at 100%).</p></details>
       <details><summary>Why build on the SDKs instead of calling the API?</summary><p>The Claude Agent SDK and the Codex SDK already handle the agent loop, tool calls, MCP servers, permissions and subscription login. OCTO CREW adds the team, threads, routines and the Mac app around them.</p></details>
       <details><summary>Which Macs does it run on?</summary><p>Macs with Apple silicon. Intel Macs, Windows and Linux aren't supported yet, though you can try building from source.</p></details>
-      <details><summary>Is the interface in English?</summary><p>Not yet. Labels are in Korean. Bots answer in whatever language you write to them.</p></details>
-      <details><summary>Can a bot send email or post to Slack as me?</summary><p>Not by default. "Block writes to my account apps" is on, so bots can only read from apps signed in as you. Turn it off in Settings › Computer if you want drafts you approve to go out.</p></details>
+      <details><summary>Is the interface in English?</summary><p>Yes. The app supports English and Korean, follows your system language automatically, and switches live in Settings › General › Language. Default bot prompts and built-in templates remain in Korean, and bots answer in whatever language you write to them.</p></details>
+      <details><summary>Can a bot send email or post to Slack as me?</summary><p>Not by default. "Block writes to my account apps" is on, so bots can only read from apps signed in as you. Turn it off in Settings › Computer if you want approved drafts to go out or to open reviewed drafts in macOS Mail (where you still press Send yourself).</p></details>
       <details><summary>How do updates work?</summary><p>OCTO CREW checks for new releases on startup and once a day. Use the download button on this page to install the latest version.</p></details>
       <details><summary>Is this affiliated with Anthropic or OpenAI?</summary><p>No. OCTO CREW is an independent open-source project.</p></details>
     </div>
