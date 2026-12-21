@@ -1416,7 +1416,7 @@ async function syncTriggers(rotate?: string) {
 }
 
 function registerTriggers() {
-  if (!routinesPaused()) triggers.sync(state.routines, fireEvent, readSecrets().__webhooks);
+  if (!routinesPaused()) triggers.sync(state.routines, fireEvent, readSecrets().__webhooks, triggers.PORT, () => sync.refresh());
 }
 
 async function runRoutine(routine: Routine, conv: Conv, event: string | null = null): Promise<void> {
@@ -2337,4 +2337,5 @@ app.on('before-quit', (event) => {
     }
   }
 });
+app.on('will-quit', () => { triggers.stop(); });
 app.on('window-all-closed', () => app.quit());
