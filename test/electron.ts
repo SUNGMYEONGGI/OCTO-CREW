@@ -21,6 +21,7 @@ async function smoke() {
   const file = path.join(app.getPath('userData'), 'smoke-state.json');
   const initial = store.defaultState();
   initial.settings.onboarded = true;
+  initial.settings.language = 'ko';
   initial.bots[0].name = 'Demo';
   initial.plugins.push({ id: 'kit', name: 'Demo kit', description: '', path: '', version: '', enabled: false });
   initial.skills.push({ id: 'preview', name: 'Review', description: '요약', body: 'abc '.repeat(120) + '\n<img src=x>끝', source: 'kit', disabled: true });
@@ -65,7 +66,8 @@ async function smoke() {
         image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' };
     }
     if (name === 'updateSettings') {
-      if ('linkPreviews' in id) assert.equal(typeof id.linkPreviews, 'boolean');
+      if ('language' in id) assert.ok(['auto', 'ko', 'en'].includes(id.language));
+      else if ('linkPreviews' in id) assert.equal(typeof id.linkPreviews, 'boolean');
       else if ('monthlyLimitUsd' in id) assert.ok(id.monthlyLimitUsd === 10 || id.monthlyLimitUsd === 20);
       else assert.deepEqual(id, 'routineIdleHours' in id ? { routineIdleHours: 2 } : { pauseRoutinesWhenIdle: true });
       Object.assign(state.settings, id);
@@ -618,6 +620,17 @@ async function smoke() {
   })()`, 'Mail handoffs need a check-before-retry warning separate from a refusal');
   await page.executeJavaScript(`[...document.querySelectorAll('#panel .tab')].find(b => b.innerText === '컴퓨터').click()`);
   await expectPage(`document.querySelector('#panel .badge.interrupted')?.innerText.includes('중단')`, 'Expected interrupted audit entry');
+  await page.executeJavaScript("document.querySelector('.user-chip').click()");
+  await clickButton('.popover button', '설정');
+  await page.executeJavaScript("(() => { const el = document.querySelector('.settings [name=language]'); el.value = 'en'; el.dispatchEvent(new Event('change')); })()");
+  await expectPage(`document.documentElement.lang === 'en' && [...document.querySelectorAll('.settings nav button')].map(b => b.innerText.trim()).join(',') === 'General,Computer,Usage & Billing,Updates,Skills,Routines'`, 'Expected live English settings UI');
+  await page.executeJavaScript("document.querySelector('.settings .close').click()");
+  await expectPage(`[...document.querySelectorAll('#panel .tab')].map(b => b.innerText.trim()).join(',') === 'Details,Library,Computer' && document.querySelector('#chat .composer textarea').placeholder === 'Reply or start another topic'`, 'Expected English panel and composer');
+  await page.executeJavaScript("document.querySelector('.user-chip').click()");
+  await clickButton('.popover button', 'Settings');
+  await page.executeJavaScript("(() => { const el = document.querySelector('.settings [name=language]'); el.value = 'ko'; el.dispatchEvent(new Event('change')); })()");
+  await expectPage(`document.documentElement.lang === 'ko' && [...document.querySelectorAll('.settings nav button')].some(b => b.innerText.trim() === '일반')`, 'Expected switch back to Korean UI');
+  await page.executeJavaScript("document.querySelector('.settings .close').click()");
   assert.deepEqual(errors, []);
   assert.ok(sync.flush());
   assert.deepEqual(store.load(file), state);

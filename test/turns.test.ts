@@ -1705,3 +1705,15 @@ test('voice chat returns the saved message id even for an instant turn', async (
   await setImmediate();
   assert.equal(id, chat.messages.find(m => m.voiceChat)?.id);
 });
+
+test('updateSettings accepts auto/ko/en languages and ignores invalid values (#19)', async (t) => {
+  const { actions, state } = setup(t);
+  await actions.updateSettings({ language: 'en' });
+  assert.equal(state.settings.language, 'en');
+  await actions.updateSettings({ language: 'fr' as unknown as 'en' });
+  assert.equal(state.settings.language, 'en');
+  await actions.updateSettings({ language: 'ko' });
+  assert.equal(state.settings.language, 'ko');
+  await actions.updateSettings({ language: 'auto' });
+  assert.equal(state.settings.language, 'auto');
+});

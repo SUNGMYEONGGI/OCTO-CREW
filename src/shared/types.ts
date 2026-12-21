@@ -294,6 +294,8 @@ export interface Provider {
   baseUrl?: string;
 }
 
+export type Language = 'auto' | 'ko' | 'en';
+
 export interface Settings {
   userName: string;
   providers: Provider[];
@@ -302,6 +304,7 @@ export interface Settings {
   chatgpt: boolean;
   imageModel: string;
   hardwareAcceleration: boolean;
+  language: Language;
   theme: 'system' | 'light' | 'dark';
   accent: string;
   spellcheck: boolean;

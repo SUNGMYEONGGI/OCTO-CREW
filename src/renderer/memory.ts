@@ -1,5 +1,6 @@
 import { MEMORY_LIMITS, type Bot, type Memory } from '../shared/types';
 import { previewMemories } from '../shared/memory';
+import { getLocale, intlLocale, t } from './i18n';
 import { act, closeModal, dialog, fill, h, icon, openModal, toast } from './ui';
 
 const { count, chars, batch } = MEMORY_LIMITS;
@@ -7,12 +8,12 @@ const { count, chars, batch } = MEMORY_LIMITS;
 export function knowledgeSection(bot: Bot) {
   const docs = bot.knowledge ?? [];
   return [
-    h('div', { class: 'section-title' }, '지식 문서', h('button', { class: 'btn ghost', onclick: () => act('addKnowledge', bot.id) }, '문서 추가')),
+    h('div', { class: 'section-title' }, t('knowledge.title'), h('button', { class: 'btn ghost', onclick: () => act('addKnowledge', bot.id) }, t('knowledge.add'))),
     docs.length ? h('div', { class: 'list knowledge-list' }, docs.map(doc =>
       h('div', { class: 'row small' }, h('span', { class: 'grow ellipsis', title: doc.name }, doc.name),
         h('span', { class: 'muted' }, `${(doc.bytes / 1024).toFixed(1)} KB`),
-        h('button', { class: 'x', title: '이 Bot에서 문서 제거', 'aria-label': doc.name + ' 제거', onclick: () => act('removeKnowledge', bot.id, doc.id) }, '×')))) : null,
-    h('div', { class: 'hint' }, 'PDF, DOCX, XLSX, MD, TXT · 파일당 8 MiB까지. 이 Bot이 필요할 때 본문 일부를 모델에 보냅니다.'),
+        h('button', { class: 'x', title: t('knowledge.removeTitle'), 'aria-label': t('knowledge.removeLabel', { name: doc.name }), onclick: () => act('removeKnowledge', bot.id, doc.id) }, '×')))) : null,
+    h('div', { class: 'hint' }, t('knowledge.hint')),
   ];
 }
 
@@ -22,7 +23,7 @@ function memoryRow(bot: Bot, m: Memory) {
   // A single-line input would silently strip line breaks in existing facts.
   const multiline = /[\r\n]/.test(m.text) || m.text.length > chars;
   const field = h(multiline ? 'textarea' : 'input', {
-    class: 'field grow memory-text', value: m.text, title: new Date(m.ts).toLocaleString('ko-KR'), 'aria-label': '메모리 수정',
+    class: 'field grow memory-text', value: m.text, title: new Date(m.ts).toLocaleString(intlLocale()), 'aria-label': t('memory.editLabel'),
     ...(multiline ? { rows: 3, style: 'min-height:0' } : {}),
     onkeydown: (e) => {
       if (e.isComposing) return;
@@ -38,16 +39,16 @@ function memoryRow(bot: Bot, m: Memory) {
     },
   });
   return h('div', { class: 'row small' }, field,
-    h('button', { class: 'x', title: '메모리 삭제', onclick: () => act('deleteMemory', bot.id, m.id, original) }, '×'));
+    h('button', { class: 'x', title: t('memory.deleteTitle'), onclick: () => act('deleteMemory', bot.id, m.id, original) }, '×'));
 }
 
 export function memorySection(bot: Bot, bots: Bot[]) {
   return [
-    h('div', { class: 'section-title' }, '기억', h('span', {}, `${bot.memories.length} / ${count}`)),
+    h('div', { class: 'section-title' }, t('memory.title'), h('span', {}, `${bot.memories.length} / ${count}`)),
     h('div', { class: 'list' },
       bot.memories.map((m) => memoryRow(bot, m)),
-      h('button', { class: 'btn ghost', style: 'margin:4px 8px', onclick: () => openMemoryImport(bots, bot) }, icon('download', 14), ' 다른 AI에서 가져오기'),
-      h('input', { class: 'field', style: 'border:0;padding:10px 14px', placeholder: '메모리 추가 (Enter)', onkeydown: async (e) => {
+      h('button', { class: 'btn ghost', style: 'margin:4px 8px', onclick: () => openMemoryImport(bots, bot) }, icon('download', 14), t('memory.importFromOther')),
+      h('input', { class: 'field', style: 'border:0;padding:10px 14px', placeholder: t('memory.addPlaceholder'), onkeydown: async (e) => {
         if (e.key !== 'Enter' || e.isComposing || e.repeat) return;
         const value = e.target.value;
         if (await act('addMemory', bot.id, value) && e.target.value === value) {
@@ -59,19 +60,19 @@ export function memorySection(bot: Bot, bots: Bot[]) {
 }
 
 // Memory import: copy a prompt into the other assistant, paste its answer back.
-const MEMORY_EXPORT_PROMPT = '지금까지 나에 대해 기억하거나 알고 있는 사실(이름, 직업, 프로젝트, 선호, 자주 쓰는 도구, 진행 중인 일 등)을 빠짐없이 한 줄에 하나씩 "- "로 시작하는 목록으로만 출력해 줘. 설명이나 머리말은 쓰지 마.';
 export function openMemoryImport(bots: Bot[], bot?: Bot) {
-  const pick = h('select', { class: 'select', 'aria-label': '받을 Bot' }, bots.map((b) => h('option', { value: b.id, selected: b.id === bot?.id }, b.name)));
-  const pasted = h('textarea', { class: 'field', style: 'min-height:86px', 'aria-label': '가져올 기억', placeholder: '다른 AI가 출력한 목록을 여기에 붙여 넣으세요' });
+  const prompt = t('memory.exportPrompt');
+  const pick = h('select', { class: 'select', 'aria-label': t('memory.recipient') }, bots.map((b) => h('option', { value: b.id, selected: b.id === bot?.id }, b.name)));
+  const pasted = h('textarea', { class: 'field', style: 'min-height:86px', 'aria-label': t('memory.pasteLabel'), placeholder: t('memory.pastePlaceholder') });
   const preview = h('div', { class: 'memory-preview' });
-  const go = h('button', { class: 'btn primary', disabled: true }, '가져오기');
+  const go = h('button', { class: 'btn primary', disabled: true }, t('memory.import'));
   const draw = () => {
     const target = window.app.getState()?.bots.find(b => b.id === pick.value);
     fill(preview);
     go.disabled = true;
-    go.textContent = '가져오기';
+    go.textContent = t('memory.import');
     if (!target) return;
-    const { entries, limit } = previewMemories(pasted.value, target);
+    const { entries, limit } = previewMemories(pasted.value, target, getLocale());
     if (!entries.length) return;
     const choices: { box: HTMLInputElement; text: string }[] = [];
     const bulk = h('button', { class: 'btn ghost' });
@@ -86,10 +87,10 @@ export function openMemoryImport(bots: Bot[], bot?: Bot) {
     const update = () => {
       const n = selected().length;
       for (const { box } of choices) box.disabled = !box.checked && n >= limit;
-      status.textContent = limit ? `${n}개 선택 · 최대 ${Math.min(choices.length, limit)}개` : '저장 공간이 가득 찼어요';
+      status.textContent = limit ? t('memory.selectedMax', { n, max: Math.min(choices.length, limit) }) : t('memory.spaceFull');
       bulk.disabled = !limit || !choices.length;
-      bulk.textContent = n ? '선택 해제' : choices.length > limit ? `앞 ${limit}개 선택` : '전체 선택';
-      go.textContent = `${n}개 가져오기`;
+      bulk.textContent = n ? t('memory.clearSelection') : choices.length > limit ? t('memory.selectFirst', { limit }) : t('memory.selectAll');
+      go.textContent = t('memory.importCount', { n });
       go.disabled = !n;
     };
     bulk.onclick = () => {
@@ -107,21 +108,21 @@ export function openMemoryImport(bots: Bot[], bot?: Bot) {
       preview.inert = pick.disabled = pasted.disabled = false;
       if (n === undefined) return update();
       if (n && go.isConnected) closeModal();
-      toast(n ? `${target.name}의 메모리에 선택한 ${items.length}개 중 ${n}개를 저장했어요`
-        : '저장한 메모리가 없어요. 중복 여부와 남은 공간을 확인해 주세요');
+      toast(n ? t('memory.importedToast', { bot: target.name, total: items.length, saved: n })
+        : t('memory.noneImportedToast'));
       if (!n) draw();
     };
   };
   pasted.oninput = pick.onchange = draw;
-  openModal(dialog('메모리 가져오기', [
-    h('div', { class: 'muted small' }, '1. 아래 프롬프트를 복사해 ChatGPT·Claude 같은 다른 AI에 보내세요.'),
-    h('div', { class: 'row' }, h('div', { class: 'field grow small', style: 'white-space:normal' }, MEMORY_EXPORT_PROMPT),
+  openModal(dialog(t('memory.importTitle'), [
+    h('div', { class: 'muted small' }, t('memory.step1')),
+    h('div', { class: 'row' }, h('div', { class: 'field grow small', style: 'white-space:normal' }, prompt),
       h('button', { class: 'btn ghost', onclick: async () => {
-        try { await navigator.clipboard.writeText(MEMORY_EXPORT_PROMPT); toast('프롬프트를 복사했어요'); }
-        catch { toast('복사하지 못했어요. 프롬프트를 직접 선택해 복사해 주세요'); }
-      } }, icon('copy', 14), ' 복사')),
-    h('div', { class: 'muted small' }, `2. 답변을 붙여 넣고 저장할 기억을 고르세요. 한 번에 최대 ${batch}개까지 가져올 수 있어요.`), pasted,
-    h('div', { class: 'row' }, h('span', { class: 'grow' }, '받을 Bot'), pick),
+        try { await navigator.clipboard.writeText(prompt); toast(t('memory.promptCopied')); }
+        catch { toast(t('memory.promptCopyFailed')); }
+      } }, icon('copy', 14), ' ' + t('ui.copy'))),
+    h('div', { class: 'muted small' }, t('memory.step2', { batch })), pasted,
+    h('div', { class: 'row' }, h('span', { class: 'grow' }, t('memory.recipient')), pick),
     preview,
-  ], [h('button', { class: 'btn', onclick: closeModal }, '취소'), go], 'memory-import'));
+  ], [h('button', { class: 'btn', onclick: closeModal }, t('ui.cancel')), go], 'memory-import'));
 }

@@ -1,10 +1,9 @@
 // DOM helpers, icons and bot avatars shared by every view.
 import type { Actions } from '../main/main';
 import type { AuditEntry, Bot, ModelInfo, Skill } from '../shared/types';
+import { intlLocale, t } from './i18n';
 
-export const outcomeLabel: Record<AuditEntry['outcome'], string> = {
-  ok: '완료', refused: '거부됨', error: '오류', interrupted: '응답 중단 · 결과 미확인', unknown: '결과 미확인',
-};
+export const outcomeLabel = (outcome: AuditEntry['outcome']): string => t(`outcome.${outcome}`);
 
 // The app's own markup (index.html) always has these nodes.
 export const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => document.querySelector(sel) as T;
@@ -241,7 +240,7 @@ document.addEventListener('mousemove', (e) => {
   });
 });
 
-export const initials = (name = ''): string => name.split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '나';
+export const initials = (name = ''): string => name.split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || t('ui.me');
 
 export function userAvatar(name: string, size: number): HTMLElement {
   return h('span', { class: 'user-avatar', style: `width:${size}px;height:${size}px;font-size:${Math.max(8, size * 0.36)}px` }, initials(name));
@@ -252,7 +251,7 @@ export function userAvatar(name: string, size: number): HTMLElement {
 // Versioned name of a model value ("opus" -> "Opus 5.5"); '' is the provider default.
 export function modelName(models: ModelInfo[] | undefined, value: string): string {
   const m = models?.find((x) => x.value === value);
-  return m ? m.name : value ? value[0].toUpperCase() + value.slice(1) : '기본값';
+  return m ? m.name : value ? value[0].toUpperCase() + value.slice(1) : t('ui.default');
 }
 
 // [value, label] pairs for a model <select>. `inherit` labels the '' option.
@@ -288,7 +287,7 @@ export function skillDetail(skill: Pick<Skill, 'name' | 'description' | 'body'>,
   return h('section', { class: 'skill-detail' },
     h('strong', {}, skill.name), h('div', { class: 'muted small' }, source),
     skill.description && h('div', {}, skill.description),
-    h('div', { class: 'skill-body' }, skill.body || '본문 없음'));
+    h('div', { class: 'skill-body' }, skill.body || t('ui.noContent')));
 }
 
 export function dialog(title: string, body: Child, foot?: Child, cls = ''): HTMLElement {
@@ -356,8 +355,8 @@ export function relativeDay(ts: number): string {
   const d = new Date(ts);
   const today = new Date();
   const days = Math.round((new Date(today.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 86400000);
-  const time = d.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
-  if (days === 0) return `오늘 ${time}`;
-  if (days === 1) return `어제 ${time}`;
-  return `${d.toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })} ${time}`;
+  const time = d.toLocaleTimeString(intlLocale(), { hour: 'numeric', minute: '2-digit' });
+  if (days === 0) return t('ui.today', { time });
+  if (days === 1) return t('ui.yesterday', { time });
+  return `${d.toLocaleDateString(intlLocale(), { month: 'long', day: 'numeric' })} ${time}`;
 }

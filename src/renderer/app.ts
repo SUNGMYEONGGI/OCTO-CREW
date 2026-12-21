@@ -1,6 +1,7 @@
 import type { FileEntry } from '../main/tools';
-import { ASSISTANT_RULES, CATEGORIES, TEMPLATES, type BotTemplate } from './templates';
-import { APP_SERVER, APP_TOOLS, MAIL_DRAFT, MAIL_UNCONFIRMED, mcpSlug } from '../shared/types';
+import { ASSISTANT_RULES, CATEGORIES, TEMPLATES, templateCategoryLabel, templateDescription, type BotTemplate, type TemplateCategory } from './templates';
+import { APP_SERVER, APP_TOOLS, MAIL_DRAFT, mcpSlug } from '../shared/types';
+import { getLocale, intlLocale, setLocale, t } from './i18n';
 import type { ActiveRun, Approval, Attachment, AuditEntry, Bot, Broadcast, Conv, Handoff, LinkPreview, MeetingCard, Message, QuestionCard, Routine, Section, Skill, SkillCard, StreamChunk } from '../shared/types';
 import { openSettings, renderSettings, planUsage, refreshUsage, confirmLogout, SETTINGS_TABS } from './settings';
 import { openApps, renderApps, serverTile } from './apps';
@@ -53,7 +54,7 @@ const shortTool = (name: string) => (name.startsWith(APP_TOOLS) ? name.slice(APP
 
 const isMain = (id: string | undefined) => id === (S.settings.mainBotId && botById(S.settings.mainBotId) ? S.settings.mainBotId : S.bots[0]?.id);
 // A ★ on the main bot's avatar.
-const withStar = (el: HTMLElement, botId: string, size: number) => (isMain(botId) ? h('span', { class: 'main-star-wrap', style: `width:${size}px;height:${size}px` }, el, h('span', { class: 'main-star', title: '메인 Bot' }, '★')) : el);
+const withStar = (el: HTMLElement, botId: string, size: number) => (isMain(botId) ? h('span', { class: 'main-star-wrap', style: `width:${size}px;height:${size}px` }, el, h('span', { class: 'main-star', title: t('app.mainBot') }, '★')) : el);
 
 function convAvatar(c: Conv, size: number): HTMLElement {
   if (c.kind === 'dm') return withStar(avatar(botById(c.botIds[0]), size), c.botIds[0], size);
@@ -64,9 +65,9 @@ function convAvatar(c: Conv, size: number): HTMLElement {
 
 function preview(c: Conv): string {
   const pending = drafts.get(c.id);
-  if (c.id !== ui.convId && pending && (pending.text.trim() || pending.attachments.length || pending.skillId)) return '작성 중';
+  if (c.id !== ui.convId && pending && (pending.text.trim() || pending.attachments.length || pending.skillId)) return t('app.drafting');
   const last = c.messages.findLast((m) => (m.role === 'user' || m.role === 'assistant') && m.content && !m.threadOf);
-  if (!last) return '새 대화';
+  if (!last) return t('app.newChat');
   const who = last.role === 'assistant' && c.kind === 'group' ? `[${botById(last.botId)?.name?.split(' ')[0] || ''}] ` : '';
   return who + last.content.replace(/[*_`#>]/g, '').replace(/\s+/g, ' ');
 }
@@ -76,26 +77,26 @@ function preview(c: Conv): string {
 function renderSidebar() {
   const el = $('#sidebar');
   if (editing(el)) return renderConvList();
-  const plus: HTMLElement = h('button', { class: 'circle-btn', title: '새로 만들기', onclick: () => popover(plus, [
-    { icon: 'message', label: '새 메시지', onclick: openNewMessage },
-    { icon: 'plus', label: '새 Bot 만들기', onclick: openNewBot },
-    { icon: 'sparkle', label: '템플릿 갤러리', onclick: openGallery },
-    { icon: 'download', label: '가져오기', chevron: true, onclick: () => popover(plus, [
-      { icon: 'download', label: 'Bot 템플릿 가져오기', onclick: () => importTemplate() },
-      { icon: 'copy', label: '템플릿 코드 붙여넣기', onclick: pasteTemplate },
-      { icon: 'file', label: 'CSV에서 Bot 가져오기', onclick: importBotsCsv },
-      { icon: 'list', label: '메모리 가져오기', onclick: () => openMemoryImport(S.bots, botById(conv()?.botIds[0]) || S.bots[0]) },
+  const plus: HTMLElement = h('button', { class: 'circle-btn', title: t('app.createNew'), onclick: () => popover(plus, [
+    { icon: 'message', label: t('app.newMessage'), onclick: openNewMessage },
+    { icon: 'plus', label: t('app.newBot'), onclick: openNewBot },
+    { icon: 'sparkle', label: t('app.templateGallery'), onclick: openGallery },
+    { icon: 'download', label: t('app.import'), chevron: true, onclick: () => popover(plus, [
+      { icon: 'download', label: t('app.importBotTemplate'), onclick: () => importTemplate() },
+      { icon: 'copy', label: t('app.pasteTemplateCode'), onclick: pasteTemplate },
+      { icon: 'file', label: t('app.importBotsCsv'), onclick: importBotsCsv },
+      { icon: 'list', label: t('app.importMemory'), onclick: () => openMemoryImport(S.bots, botById(conv()?.botIds[0]) || S.bots[0]) },
     ]) },
   ]) }, icon('plus', 20));
   const busy = S.runtime.running.length + S.runtime.pending.length;
-  const tasks = h('button', { class: 'circle-btn tasks-btn', title: '백그라운드 작업', onclick: openTasks }, icon('clock', 19), busy ? h('span', { class: 'count' }, busy) : null);
+  const tasks = h('button', { class: 'circle-btn tasks-btn', title: t('app.backgroundTasks'), onclick: openTasks }, icon('clock', 19), busy ? h('span', { class: 'count' }, busy) : null);
   const chip: HTMLElement = h('button', { class: 'user-chip', onclick: () => openUserMenu(chip) }, userAvatar(S.settings.userName, 36), h('span', { class: 'ellipsis' }, S.settings.userName));
   fill(el,
     h('div', { class: 'side-top' },
-      h('button', { class: 'circle-btn', title: '검색 (⌘K)', onclick: () => openPalette() }, icon('search', 19)),
+      h('button', { class: 'circle-btn', title: t('app.searchShortcut'), onclick: () => openPalette() }, icon('search', 19)),
       tasks, plus),
     h('div', { class: 'conv-list' }),
-    h('div', { class: 'side-bottom' }, chip, h('button', { class: 'circle-btn', title: '앱 연결', onclick: () => openApps() }, icon('apps', 19))),
+    h('div', { class: 'side-bottom' }, chip, h('button', { class: 'circle-btn', title: t('apps.title'), onclick: () => openApps() }, icon('apps', 19))),
   );
   renderConvList();
 }
@@ -103,19 +104,19 @@ function renderSidebar() {
 // Account menu. Plan row: Claude plan and its weekly use.
 function openUserMenu(anchor: Element): void {
   const u = planUsage();
-  const pct = u?.available && u.sevenDay ? `${Math.round(u.sevenDay.utilization ?? 0)}% 사용` : '';
+  const pct = u?.available && u.sevenDay ? t('app.usagePct', { pct: Math.round(u.sevenDay.utilization ?? 0) }) : '';
   const plan = u?.plan || S.claude?.plan;
   popover(anchor, [
-    { icon: 'gauge', label: plan ? `${plan[0].toUpperCase()}${plan.slice(1)}` : '사용량', hint: pct, chevron: true, onclick: () => openSettings('usage') },
-    { icon: 'book', label: '지원', chevron: true, onclick: () => popover(anchor, [
-      { icon: 'keyboard', label: '키보드 단축키', onclick: openShortcuts },
-      { icon: 'list', label: '활동 기록', onclick: () => openSettings('activity') },
-      { icon: 'external', label: 'Claude 도움말', onclick: () => window.open('https://support.claude.com') },
+    { icon: 'gauge', label: plan ? `${plan[0].toUpperCase()}${plan.slice(1)}` : t('app.usage'), hint: pct, chevron: true, onclick: () => openSettings('usage') },
+    { icon: 'book', label: t('app.support'), chevron: true, onclick: () => popover(anchor, [
+      { icon: 'keyboard', label: t('app.shortcuts'), onclick: openShortcuts },
+      { icon: 'list', label: t('settings.tab.activity'), onclick: () => openSettings('activity') },
+      { icon: 'external', label: t('app.claudeHelp'), onclick: () => window.open('https://support.claude.com') },
     ], { place: 'above' }) },
-    { icon: 'gear', label: '설정', onclick: () => openSettings() },
+    { icon: 'gear', label: t('app.settings'), onclick: () => openSettings() },
     '-',
-    { icon: 'userPlus', label: '계정 추가', onclick: () => openSettings('general') },
-    S.claude?.loggedIn ? { icon: 'logout', label: '로그아웃', onclick: confirmLogout } : null,
+    { icon: 'userPlus', label: t('settings.addAccount'), onclick: () => openSettings('general') },
+    S.claude?.loggedIn ? { icon: 'logout', label: t('settings.logout'), onclick: confirmLogout } : null,
   ], { place: 'above' });
 }
 
@@ -143,8 +144,8 @@ function renderConvList() {
 
 function sectionMenu(anchor: Element, sec: Section): void {
   popover(anchor, [
-    { icon: 'pencil', label: '섹션 이름 변경', onclick: () => askName('섹션 이름 변경', sec.name, (v) => act('updateSection', sec.id, { name: v })) },
-    { icon: 'trash', label: '섹션 삭제', class: 'danger', onclick: () => act('deleteSection', sec.id) },
+    { icon: 'pencil', label: t('app.renameSection'), onclick: () => askName(t('app.renameSection'), sec.name, (v) => act('updateSection', sec.id, { name: v })) },
+    { icon: 'trash', label: t('app.deleteSection'), class: 'danger', onclick: () => act('deleteSection', sec.id) },
   ]);
 }
 
@@ -153,7 +154,7 @@ function askName(title: string, value: string, onSave: (v: string) => void): voi
   const input = h('input', { class: 'field', value });
   const save = () => { const v = input.value.trim(); if (v) onSave(v); closeModal(); };
   input.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) save(); };
-  openModal(dialog(title, [input], [h('button', { class: 'btn', onclick: closeModal }, '취소'), h('button', { class: 'btn primary', onclick: save }, '저장')]));
+  openModal(dialog(title, [input], [h('button', { class: 'btn', onclick: closeModal }, t('ui.cancel')), h('button', { class: 'btn primary', onclick: save }, t('ui.save'))]));
   input.focus();
   input.select();
 }
@@ -171,25 +172,25 @@ function convRow(c: Conv): HTMLElement {
 // Right-click menu on a sidebar chat.
 function convMenu(anchor: Element, c: Conv): void {
   const bot = c.kind === 'dm' ? botById(c.botIds[0]) : null;
-  const rename = () => askName(bot ? 'Bot 이름 변경' : '그룹 이름 변경', bot ? bot.name : convTitle(c), (v) => act(bot ? 'updateBot' : 'updateConv', bot ? bot.id : c.id, { name: v }));
+  const rename = () => askName(bot ? t('app.renameBot') : t('app.renameGroup'), bot ? bot.name : convTitle(c), (v) => act(bot ? 'updateBot' : 'updateConv', bot ? bot.id : c.id, { name: v }));
   const sections = (S.sections || []).filter((x) => x.id !== c.sectionId);
   const remove = () => {
-    if (bot && isMain(bot.id)) return toast('메인 Bot은 삭제할 수 없어요. 먼저 다른 Bot을 메인으로 지정하세요');
-    if (bot) confirmThen(`${bot.name}을(를) 삭제할까요?`, '이 Bot과의 대화와 루틴이 지워져요.', () => act('deleteBot', bot.id));
-    else confirmThen('그룹 채팅을 삭제할까요?', '대화 기록이 지워져요. Bot들은 그대로 남아요.', () => act('deleteConv', c.id));
+    if (bot && isMain(bot.id)) return toast(t('app.cannotDeleteMain'));
+    if (bot) confirmThen(t('app.deleteBotConfirm', { name: bot.name }), t('app.deleteBotDesc'), () => act('deleteBot', bot.id));
+    else confirmThen(t('app.deleteGroupConfirm'), t('app.deleteGroupDesc'), () => act('deleteConv', c.id));
   };
   popover(anchor, [
-    { icon: 'pin', label: c.pinned ? '고정 해제' : '고정', onclick: () => act('updateConv', c.id, { pinned: !c.pinned }) },
-    { icon: 'folder', label: '새 섹션으로 이동', onclick: () => askName('새 섹션', '', (v) => act('createSection', v, c.id)) },
-    ...sections.map((x) => ({ icon: 'folder', label: `${x.name}(으)로 이동`, onclick: () => act('updateConv', c.id, { sectionId: x.id }) })),
-    c.sectionId ? { icon: 'close', label: '섹션에서 빼기', onclick: () => act('updateConv', c.id, { sectionId: undefined }) } : null,
-    { icon: 'bell', label: c.unread ? '읽음으로 표시' : '읽지 않음으로 표시', onclick: () => { if (c.id === ui.convId && !c.unread) ui.keepUnread = c.id; act('updateConv', c.id, { unread: !c.unread }); } },
+    { icon: 'pin', label: c.pinned ? t('app.unpin') : t('app.pin'), onclick: () => act('updateConv', c.id, { pinned: !c.pinned }) },
+    { icon: 'folder', label: t('app.moveNewSection'), onclick: () => askName(t('app.newSection'), '', (v) => act('createSection', v, c.id)) },
+    ...sections.map((x) => ({ icon: 'folder', label: t('app.moveToSection', { name: x.name }), onclick: () => act('updateConv', c.id, { sectionId: x.id }) })),
+    c.sectionId ? { icon: 'close', label: t('app.removeFromSection'), onclick: () => act('updateConv', c.id, { sectionId: undefined }) } : null,
+    { icon: 'bell', label: c.unread ? t('app.markRead') : t('app.markUnread'), onclick: () => { if (c.id === ui.convId && !c.unread) ui.keepUnread = c.id; act('updateConv', c.id, { unread: !c.unread }); } },
     '-',
-    { icon: 'pencil', label: bot ? 'Bot 이름 변경' : '그룹 이름 변경', onclick: rename },
-    bot && !isMain(bot.id) ? { icon: 'star', label: '메인 Bot으로 지정', onclick: () => act('setMainBot', bot.id) } : null,
+    { icon: 'pencil', label: bot ? t('app.renameBot') : t('app.renameGroup'), onclick: rename },
+    bot && !isMain(bot.id) ? { icon: 'star', label: t('app.setMainBot'), onclick: () => act('setMainBot', bot.id) } : null,
     '-',
-    { icon: 'eyeOff', label: '사이드바에서 숨기기', onclick: () => { act('updateConv', c.id, { hidden: true }); if (c.id === ui.convId) select(recentConvs().find((x) => x.id !== c.id && !x.hidden)?.id); } },
-    { icon: 'trash', label: '삭제', class: 'danger', onclick: remove },
+    { icon: 'eyeOff', label: t('app.hideFromSidebar'), onclick: () => { act('updateConv', c.id, { hidden: true }); if (c.id === ui.convId) select(recentConvs().find((x) => x.id !== c.id && !x.hidden)?.id); } },
+    { icon: 'trash', label: t('ui.delete'), class: 'danger', onclick: remove },
   ]);
 }
 const recentConvs = () => [...S.convs].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -210,7 +211,7 @@ function requester(botId: string | undefined, kind: string) {
 function questionCard(c: Conv, m: Message & { card: QuestionCard }): HTMLElement {
   const { question, options, answer } = m.card;
   // Once answered, only the chosen option stays, its key in the bot's color.
-  return h('div', { class: 'card question', style: `--bot:${botById(m.botId)?.color || 'var(--base)'}` }, requester(m.botId, '질문'), h('div', { class: 'q' }, question),
+  return h('div', { class: 'card question', style: `--bot:${botById(m.botId)?.color || 'var(--base)'}` }, requester(m.botId, t('app.question')), h('div', { class: 'q' }, question),
     options.map((opt, i) => (answer && answer !== opt ? null : h('button', {
       class: `option${answer === opt ? ' chosen' : ''}`,
       disabled: Boolean(answer) || isRunning(c.id),
@@ -221,10 +222,10 @@ function questionCard(c: Conv, m: Message & { card: QuestionCard }): HTMLElement
 function skillCard(c: Conv, m: Message & { card: SkillCard }): HTMLElement {
   const { name, description, body, saved } = m.card;
   return h('div', { class: 'card' },
-    h('h4', {}, `새 스킬: ${name}`),
+    h('h4', {}, t('app.newSkill', { name })),
     h('div', { class: 'muted small', style: 'margin:-4px 2px 10px' }, description),
     h('pre', {}, body),
-    h('div', { class: 'btns' }, saved ? h('span', { class: 'added' }, icon('check', 14), '저장됨') : h('button', { class: 'btn primary', onclick: () => act('acceptSkill', c.id, m.id) }, '스킬 저장')));
+    h('div', { class: 'btns' }, saved ? h('span', { class: 'added' }, icon('check', 14), t('app.saved')) : h('button', { class: 'btn primary', onclick: () => act('acceptSkill', c.id, m.id) }, t('settings.saveSkill'))));
 }
 
 // Approvals. Writes to an external app arrive as an editable draft; anything else is a plain allow/deny question. Cards are cached so edits
@@ -245,24 +246,24 @@ function approvalCard(p: Approval): HTMLElement {
     card.inert = true;
     if (!await act('resolveApproval', p.id, decision, args)) card.inert = false;
   };
-  const always = (args?: Record<string, unknown>) => confirmThen('항상 허용할까요?',
-    `이번 요청을 실행하고 ${botById(p.botId)?.name || '이 Bot'}에게 ${p.tool} 도구를 계속 허용해요. 다른 대화에서 대상이나 내용이 바뀌어도 다시 묻지 않을 수 있어요.`,
-    () => decide('always', args), args ? '보내고 항상 허용' : '실행하고 항상 허용');
+  const always = (args?: Record<string, unknown>) => confirmThen(t('app.alwaysConfirmTitle'),
+    t('app.alwaysConfirmDesc', { bot: botById(p.botId)?.name || 'Bot', tool: p.tool }),
+    () => decide('always', args), args ? t('app.sendAndAlways') : t('app.runAndAlways'));
   if (!parts || (parts[1] === APP_SERVER && !mail)) {
     card = h('div', { class: 'card' },
-      requester(p.botId, '작업 승인'),
-      h('h4', {}, '이 작업을 허용할까요?'),
+      requester(p.botId, t('app.workApproval')),
+      h('h4', {}, t('app.allowActionTitle')),
       h('div', { class: 'muted small', style: 'margin:-4px 2px 10px' }, shortTool(p.tool)),
       h('pre', {}, typeof p.args.command === 'string' ? p.args.command : JSON.stringify(p.args, null, 2)),
       h('div', { class: 'btns' },
-        h('button', { class: 'btn primary', onclick: () => decide('allow') }, '한 번만 허용'),
-        p.once ? null : h('button', { class: 'btn', onclick: () => always() }, '항상 허용'),
-        h('button', { class: 'btn ghost danger', onclick: () => decide('deny') }, '거부')));
+        h('button', { class: 'btn primary', onclick: () => decide('allow') }, t('app.allowOnce')),
+        p.once ? null : h('button', { class: 'btn', onclick: () => always() }, t('app.alwaysAllow')),
+        h('button', { class: 'btn ghost danger', onclick: () => decide('deny') }, t('app.deny'))));
   } else {
-    const labels: Record<string, string> = { to: '받는 사람', subject: '제목', body: '본문' };
+    const labels: Record<string, string> = { to: t('app.fieldTo'), subject: t('app.fieldSubject'), body: t('app.fieldBody') };
     const fields = Object.entries(p.args).map(([key, v]) => {
       if (mail && key === 'attachments') return Array.isArray(v) && v.length ? h('div', { class: 'draft-field' },
-        h('span', { class: 'muted small' }, '첨부 파일'), v.map(name => h('div', { class: 'row', style: 'overflow-wrap:anywhere' }, icon('file', 14), name))) : null;
+        h('span', { class: 'muted small' }, t('app.fieldAttachments')), v.map(name => h('div', { class: 'row', style: 'overflow-wrap:anywhere' }, icon('file', 14), name))) : null;
       const plain = typeof v === 'string';
       const value = plain ? v : JSON.stringify(v, null, 2);
       const long = !plain || value.length > 60 || value.includes('\n') || /text|body|message|content|description|markdown/i.test(key);
@@ -281,19 +282,19 @@ function approvalCard(p: Approval): HTMLElement {
           args[el.dataset.key || ''] = el.dataset.json ? JSON.parse(el.value) : el.value;
         }
       } catch {
-        return toast('JSON 형식이 올바르지 않아요');
+        return toast(t('app.invalidJson'));
       }
       if (decision === 'always') always(args);
       else decide('allow', args);
     };
     card = h('div', { class: 'card draft' },
-      h('div', { class: 'draft-head row' }, requester(p.botId, mail ? 'Mail 초안' : '전송 승인'),
-        h('span', { class: 'grow muted ellipsis' }, mail ? '발송은 Mail에서 직접 해 주세요.' : `초안 · ${appLabel(parts[1])} · ${parts[2]}`)),
+      h('div', { class: 'draft-head row' }, requester(p.botId, mail ? t('app.mailDraft') : t('app.sendApproval')),
+        h('span', { class: 'grow muted ellipsis' }, mail ? t('app.mailSendHint') : t('app.draftHeader', { app: appLabel(parts[1]), tool: parts[2] }))),
       fields,
       h('div', { class: 'btns' },
-        h('button', { class: 'btn primary', onclick: () => send('allow') }, mail ? 'Mail에서 초안 열기' : '보내기'),
-        mail || p.once ? null : h('button', { class: 'btn', onclick: () => send('always') }, '항상 허용'),
-        h('button', { class: 'btn ghost danger', onclick: () => decide('deny') }, '버리기')));
+        h('button', { class: 'btn primary', onclick: () => send('allow') }, mail ? t('app.openMailDraft') : t('app.sendBtn')),
+        mail || p.once ? null : h('button', { class: 'btn', onclick: () => send('always') }, t('app.alwaysAllow')),
+        h('button', { class: 'btn ghost danger', onclick: () => decide('deny') }, t('app.discard'))));
   }
   approvalEls.set(p.id, card);
   return card;
@@ -302,20 +303,20 @@ function approvalCard(p: Approval): HTMLElement {
 // An unrequested meeting invite the bot found: accept / decline / decide later.
 function meetingCard(c: Conv, m: Message & { card: MeetingCard }): HTMLElement {
   const { title, start, end, organizer, location, answer } = m.card;
-  const done = answer ? ({ accept: '수락함', decline: '거절함', later: '나중에 정하기로 함' } as Record<string, string>)[answer] : null;
+  const done = answer ? ({ accept: t('app.meetingAccepted'), decline: t('app.meetingDeclined'), later: t('app.meetingLater') } as Record<string, string>)[answer] : null;
   const choose = (choice: 'accept' | 'decline' | 'later') => act('answerMeeting', c.id, m.id, choice);
   return h('div', { class: 'card meeting' },
-    requester(m.botId, '회의 참석 승인'),
+    requester(m.botId, t('app.meetingApproval')),
     h('div', { class: 'meeting-body row' }, h('span', { class: 'meeting-icon' }, icon('calendar', 20)),
       h('div', { class: 'grow' },
         h('div', { class: 'meeting-title' }, title),
         h('div', { class: 'muted small' }, [start, end].filter(Boolean).join(' – ')),
-        organizer ? h('div', { class: 'muted small' }, `주최 · ${organizer}`) : null,
-        location ? h('div', { class: 'muted small' }, `장소 · ${location}`) : null)),
+        organizer ? h('div', { class: 'muted small' }, t('app.organizer', { name: organizer })) : null,
+        location ? h('div', { class: 'muted small' }, t('app.location', { name: String(location) })) : null)),
     h('div', { class: 'btns' }, done ? h('span', { class: 'added' }, icon('check', 14), done) : [
-      h('button', { class: 'btn primary', disabled: isRunning(c.id), onclick: () => choose('accept') }, '수락'),
-      h('button', { class: 'btn', disabled: isRunning(c.id), onclick: () => choose('decline') }, '거절'),
-      h('button', { class: 'btn ghost', onclick: () => choose('later') }, '나중에')]));
+      h('button', { class: 'btn primary', disabled: isRunning(c.id), onclick: () => choose('accept') }, t('app.accept')),
+      h('button', { class: 'btn', disabled: isRunning(c.id), onclick: () => choose('decline') }, t('app.decline')),
+      h('button', { class: 'btn ghost', onclick: () => choose('later') }, t('app.later'))]));
 }
 
 // "Slack(으)로 보냄 — “…”" under an approved draft.
@@ -323,18 +324,18 @@ function sentLine(m: Message): HTMLElement {
   const parts = appOf(m.name || '') || ['', '', ''];
   const a = (m.args || {}) as Record<string, unknown>;
   const gist = String(a.text || a.message || a.body || a.content || a.title || a.subject || a.summary || '').replace(/\s+/g, ' ').slice(0, 80);
-  if (m.outcome === 'error' || (!m.outcome && m.content.startsWith('Error'))) return h('div', { class: 'sent-line danger' }, `${appLabel(parts[1])}에 보내지 못했어요`);
-  if (!m.outcome && !m.content) return h('div', { class: 'sent-line' }, '보내는 중…');
-  return h('div', { class: 'sent-line' }, icon('check', 14), `${appLabel(parts[1])}(으)로 보냄${gist ? ` — “${gist}”` : ''}`);
+  if (m.outcome === 'error' || (!m.outcome && m.content.startsWith('Error'))) return h('div', { class: 'sent-line danger' }, t('app.sendFailed', { app: appLabel(parts[1]) }));
+  if (!m.outcome && !m.content) return h('div', { class: 'sent-line' }, t('app.sending'));
+  return h('div', { class: 'sent-line' }, icon('check', 14), t('app.sentTo', { app: appLabel(parts[1]), gist: gist ? ` — “${gist}”` : '' }));
 }
 
 function toolItem(c: Conv, m: Message): HTMLElement | null {
-  if (m.name === MAIL_DRAFT && m.outcome === 'refused') return h('div', { class: 'sent-line' }, 'Mail 초안 · 거부됨');
+  if (m.name === MAIL_DRAFT && m.outcome === 'refused') return h('div', { class: 'sent-line' }, t('app.mailRefused'));
   if (m.outcome === 'interrupted' || m.outcome === 'unknown') {
-    if (m.name === MAIL_DRAFT) return h('div', { class: 'sent-line unconfirmed' }, `${outcomeLabel[m.outcome]} · ${MAIL_UNCONFIRMED}`);
+    if (m.name === MAIL_DRAFT) return h('div', { class: 'sent-line unconfirmed' }, `${outcomeLabel(m.outcome)} · ${t('mail.unconfirmed')}`);
     const server = m.sent && appOf(m.name || '')?.[1];
     const label = server ? appLabel(server) : shortTool(m.name || '');
-    return h('div', { class: 'sent-line unconfirmed' }, `${label} · ${outcomeLabel[m.outcome]}`);
+    return h('div', { class: 'sent-line unconfirmed' }, `${label} · ${outcomeLabel(m.outcome)}`);
   }
   if (m.effect === 'deny') return null;
   const { card } = m;
@@ -356,11 +357,11 @@ function teamLine(m: Message): HTMLElement | null {
   const stack = (bots: Bot[]) => h('span', { class: 'av-stack' }, ...bots.slice(0, 4).map((b) => avatar(b, 20)));
   if (short === 'create_bot') {
     const bot = named(a.name);
-    return h('div', { class: 'team-line' }, 'Bot 만듦', bot ? avatar(bot, 20) : null, h('b', null, String(a.name)));
+    return h('div', { class: 'team-line' }, t('app.botCreated'), bot ? avatar(bot, 20) : null, h('b', null, String(a.name)));
   }
   if (short === 'create_team' || short === 'add_to_team') {
     const bots = ((a.bots as string[]) || []).map(named).filter((b): b is Bot => Boolean(b));
-    return h('div', { class: 'team-line' }, short === 'create_team' ? '팀 만듦' : '팀원 추가', h('b', null, String(a.name || a.team)), stack(bots));
+    return h('div', { class: 'team-line' }, short === 'create_team' ? t('app.teamCreated') : t('app.memberAdded'), h('b', null, String(a.name || a.team)), stack(bots));
   }
   if (short === 'message_bot' || short === 'message_bots') {
     const names = short === 'message_bot' ? [String(a.bot_name)] : ((a.bot_names as string[]) || []);
@@ -368,14 +369,14 @@ function teamLine(m: Message): HTMLElement | null {
     const open = () => openExchange(exchangesOf(m, names), true);
     if (!bots.length) return null;
     return bots.length === 1
-      ? h('button', { class: 'team-line', title: '주고받은 메시지 열기', onclick: open }, '메시지 보냄', avatar(bots[0], 20), h('b', null, bots[0].name))
-      : h('button', { class: 'team-line', title: '주고받은 메시지 열기', onclick: open }, '메시지 보냄', stack(bots), `Bot ${bots.length}개`);
+      ? h('button', { class: 'team-line', title: t('app.openExchange'), onclick: open }, t('app.messageSent'), avatar(bots[0], 20), h('b', null, bots[0].name))
+      : h('button', { class: 'team-line', title: t('app.openExchange'), onclick: open }, t('app.messageSent'), stack(bots), t('app.botCount', { n: bots.length }));
   }
   if (short === 'message_team') {
     const team = S.convs.find((c) => c.kind === 'group' && c.name.toLowerCase() === String(a.team).toLowerCase());
     const mention = ((a.mention as string[]) || []).map(named).filter((b): b is Bot => Boolean(b));
     const bots = mention.length ? mention : (team?.botIds || []).filter((id) => id !== m.botId).map(botById).filter((b): b is Bot => Boolean(b));
-    return h('button', { class: 'team-line', title: '팀 채팅 열기', onclick: () => team && select(team.id) }, '메시지 보냄', stack(bots), `Bot ${bots.length}개`);
+    return h('button', { class: 'team-line', title: t('app.openTeamChat'), onclick: () => team && select(team.id) }, t('app.messageSent'), stack(bots), t('app.botCount', { n: bots.length }));
   }
   return null;
 }
@@ -427,17 +428,17 @@ function linkCards(m: Message, bubble: HTMLElement) {
   }
   if (!urls.size) return null;
   return h('div', { class: 'link-previews' }, [...urls].map(([href, host]) => {
-    const button = h('button', { class: 'link-preview btn soft', title: href }, host + ' 미리보기');
+    const button = h('button', { class: 'link-preview btn soft', title: href }, t('app.linkPreviewBtn', { host }));
     const show = async (request: Promise<LinkPreview | null | undefined>) => {
       button.disabled = true;
-      button.textContent = host + ' 불러오는 중…';
+      button.textContent = t('app.linkLoading', { host });
       const card = await request;
       if (!S.settings.linkPreviews || !button.isConnected) return;
       const current = linkRequests.get(href);
       if (!card || !current) {
         if (current === request) linkRequests.delete(href);
         button.disabled = false;
-        button.textContent = host + ' · 미리보기 다시 시도';
+        button.textContent = t('app.linkRetry', { host });
         return;
       }
       if (current !== request) return;
@@ -467,21 +468,21 @@ const MORE_EMOJI = ['🙏', '🔥', '💯', '😮', '😢', '🤔', '👏', '�
 function withExtras(c: Conv, m: Message, bubble: HTMLElement, side: 'bot' | 'user', { inThread = false } = {}): HTMLElement {
   const react = (e: string) => act('toggleReaction', c.id, m.id, e);
   const bar = h('div', { class: 'msg-actions' },
-    QUICK.slice(0, 3).map((e) => h('button', { class: 'emoji', title: `${e}(으)로 반응`, onclick: () => react(e) }, e)),
-    h('button', { title: '반응 추가', onclick: (ev) => emojiPicker(ev.currentTarget as Element, react) }, icon('smile', 16)),
-    inThread ? null : h('button', { title: '스레드에서 답장', onclick: () => openThread(m.id) }, icon('thread', 16)));
-  const reactions = m.reactions?.length ? h('div', { class: 'reactions' }, m.reactions.map((e) => h('button', { class: 'reaction mine', title: '반응 제거', onclick: () => react(e) }, e, h('span', {}, '1')))) : null;
+    QUICK.slice(0, 3).map((e) => h('button', { class: 'emoji', title: t('app.reactWith', { emoji: e }), onclick: () => react(e) }, e)),
+    h('button', { title: t('app.addReaction'), onclick: (ev) => emojiPicker(ev.currentTarget as Element, react) }, icon('smile', 16)),
+    inThread ? null : h('button', { title: t('app.replyInThread'), onclick: () => openThread(m.id) }, icon('thread', 16)));
+  const reactions = m.reactions?.length ? h('div', { class: 'reactions' }, m.reactions.map((e) => h('button', { class: 'reaction mine', title: t('app.removeReaction'), onclick: () => react(e) }, e, h('span', {}, '1')))) : null;
   const replies = inThread ? [] : c.messages.filter((x) => x.threadOf === m.id && (x.role === 'user' || x.content || x.error));
   const repliers = [...new Set(replies.filter((x) => x.role === 'assistant').map((x) => x.botId))].map((id) => botById(id)).filter((b): b is Bot => Boolean(b));
   const row = replies.length ? h('button', { class: 'replies', onclick: () => openThread(m.id) },
-    repliers.slice(0, 3).map((b) => avatar(b, 18)), h('b', {}, `답장 ${replies.length}개`), h('span', { class: 'muted' }, relativeDay(replies[replies.length - 1].ts))) : null;
+    repliers.slice(0, 3).map((b) => avatar(b, 18)), h('b', {}, t('app.repliesCount', { n: replies.length })), h('span', { class: 'muted' }, relativeDay(replies[replies.length - 1].ts))) : null;
   return h('div', { class: `msg-wrap ${side}${ui.flashId === m.id ? ' found' : ''}`, 'data-mid': m.id }, bubble, linkCards(m, bubble), reactions, row, bar);
 }
 
 function emojiPicker(anchor: Element, pick: (emoji: string) => void): void {
   document.querySelectorAll('.popover').forEach((x) => x.remove());
   const rect = anchor.getBoundingClientRect();
-  const menu = h('div', { class: 'popover menu emoji-grid' }, h('div', { class: 'menu-head' }, '빠른 반응'),
+  const menu = h('div', { class: 'popover menu emoji-grid' }, h('div', { class: 'menu-head' }, t('app.quickReactions')),
     h('div', { class: 'grid' }, [...QUICK, ...MORE_EMOJI].map((e) => h('button', { onclick: () => { menu.remove(); pick(e); } }, e))));
   document.body.append(menu);
   menu.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - menu.offsetWidth - 8))}px`;
@@ -499,8 +500,8 @@ function bundleItem(c: Conv, run: Message[]): HTMLElement {
   const key = run[0].id;
   const open = ui.exchange?.runs.some(([, id]) => id === key);
   return h('div', { class: `bundle${open ? ' open' : ''}` },
-    h('button', { class: 'bundle-head', title: '대화 열기', onclick: () => (open ? closeExchange() : openExchange([[c.id, key]])) },
-      `메시지 ${n}개 · `, avatar(from, 18), h('b', {}, from?.name || 'Bot')));
+    h('button', { class: 'bundle-head', title: t('app.openChat'), onclick: () => (open ? closeExchange() : openExchange([[c.id, key]])) },
+      t('app.messageCount', { n }), avatar(from, 18), h('b', {}, from?.name || 'Bot')));
 }
 
 // The messages of a bot-to-bot run, from its first message on: the whole
@@ -526,7 +527,7 @@ function exchangesOf(m: Message, names: string[]): [string, string][] {
 }
 
 function openExchange(runs: [string, string][], one = false): void {
-  if (!runs.length) return void toast('주고받은 메시지를 찾지 못했어요');
+  if (!runs.length) return void toast(t('app.exchangeNotFound'));
   ui.exchange = { runs, one };
   ui.threadId = null;
   ui.threadEls = null;
@@ -551,8 +552,8 @@ function exchangeView(): HTMLElement | null {
   const from = botById(runs[0].run[0].viaBotId);
   return h('div', { class: 'thread-view' },
     h('div', { class: 'panel-top' },
-      h('span', { class: 'grow thread-title' }, avatar(from, 20), ` ${from?.name || 'Bot'}이(가) 보낸 메시지`),
-      h('button', { class: 'circle-btn bordered', title: '닫기', onclick: closeExchange }, icon('close', 18))),
+      h('span', { class: 'grow thread-title' }, avatar(from, 20), t('app.sentByBot', { name: from?.name || 'Bot' })),
+      h('button', { class: 'circle-btn bordered', title: t('ui.close'), onclick: closeExchange }, icon('close', 18))),
     h('div', { class: 'thread-list' }, runs.map(({ c, run }) => [
       runs.length > 1 ? h('div', { class: 'thread-sep' }, h('span', {}, convTitle(c))) : null,
       messageItems(c, run.map(({ viaBotId, ...m }) => m), { inThread: true }),
@@ -565,14 +566,14 @@ function briefItem(m: Message): HTMLElement {
   const open = ui.bundles.has(m.id);
   return h('div', { class: `bundle${open ? ' open' : ''}` },
     h('button', { class: 'bundle-head', onclick: () => { if (open) ui.bundles.delete(m.id); else ui.bundles.add(m.id); renderThread(); } },
-      '보낸 사람 ', avatar(from, 18), h('b', {}, from?.name || 'Bot')),
+      t('app.senderPrefix'), avatar(from, 18), h('b', {}, from?.name || 'Bot')),
     open ? h('div', { class: 'bundle-body' }, h('div', { class: 'grouped' }, avatar(from, 22), h('div', { class: 'msg bot', html: md(m.content) }))) : null);
 }
 
 // Attached images and files; a file another Bot handed over opens from its chip.
 function attachRow(m: Message, cls = ''): HTMLElement {
-  return h('div', { class: `attach-row ${cls}` }, (m.attachments || []).map((a) => (a.dataUrl ? h('img', { class: 'thumb', src: a.dataUrl, title: '이미지 전체 화면으로 열기' })
-    : a.path && a.botId ? h('button', { class: 'chip', title: '열기', onclick: () => act('openFile', a.botId as string, a.path as string) }, icon('file', 14), a.name)
+  return h('div', { class: `attach-row ${cls}` }, (m.attachments || []).map((a) => (a.dataUrl ? h('img', { class: 'thumb', src: a.dataUrl, title: t('viewer.openImage') })
+    : a.path && a.botId ? h('button', { class: 'chip', title: t('app.open'), onclick: () => act('openFile', a.botId as string, a.path as string) }, icon('file', 14), a.name)
     : h('span', { class: 'chip' }, icon('file', 14), a.name))));
 }
 
@@ -580,11 +581,11 @@ function attachRow(m: Message, cls = ''): HTMLElement {
 function errorBubble(c: Conv, m: Message): HTMLElement {
   if (!m.modelDown) return h('div', { class: 'msg error' }, m.error);
   const bot = botById(m.botId);
-  const pick = h('select', { class: 'select' }, modelOptions(S.models, `기본값 (${modelName(S.models, S.settings.model)})`)
+  const pick = h('select', { class: 'select' }, modelOptions(S.models, t('settings.defaultWith', { name: modelName(S.models, S.settings.model) }))
     .filter(([v]) => v !== (bot?.model ?? '')).map(([v, l]) => h('option', { value: v }, l)));
   return h('div', { class: 'msg error' }, m.error,
-    h('div', { class: 'retry-row' }, h('span', { class: 'grow' }, '이 모델을 지금 쓸 수 없어요'), pick,
-      h('button', { class: 'btn soft', onclick: () => act('retryWithModel', c.id, m.id, pick.value) }, '다른 모델로 다시 시도')));
+    h('div', { class: 'retry-row' }, h('span', { class: 'grow' }, t('app.modelUnavailable')), pick,
+      h('button', { class: 'btn soft', onclick: () => act('retryWithModel', c.id, m.id, pick.value) }, t('app.retryOtherModel'))));
 }
 
 // Render items (bubbles, cards, time stamps) for a list of messages.
@@ -629,7 +630,7 @@ function messageItems(c: Conv, list: Message[], opts: { inThread?: boolean; sinc
     if (m.role === 'user') {
       lastSender = 'user';
       const skill = m.skillId && S.skills.find((s) => s.id === m.skillId);
-      if (m.routineId) { items.push(h('div', { class: `routine-tag${ui.flashId === m.id ? ' found' : ''}`, 'data-mid': m.id }, icon('clock', 14), m.content.replace(/^⏰ 루틴: /, '루틴 · '))); continue; }
+      if (m.routineId) { items.push(h('div', { class: `routine-tag${ui.flashId === m.id ? ' found' : ''}`, 'data-mid': m.id }, icon('clock', 14), m.content.replace(/^⏰ 루틴: /, t('app.routineTag')))); continue; }
       if (m.attachments?.length) items.push(attachRow(m));
       if (skill) items.push(h('div', { class: 'attach-row' }, h('span', { class: 'chip' }, icon('sparkle', 14), skill.name)));
       items.push(withExtras(c, m, m.voice ? voiceBubble({ ...m, voice: m.voice }) : h('div', { class: 'msg user' }, m.content), 'user', opts));
@@ -652,26 +653,26 @@ function messageItems(c: Conv, list: Message[], opts: { inThread?: boolean; sinc
 const typingBubble = () => h('div', { class: 'typing' }, h('span'), h('span'), h('span'));
 
 function doneFace(bot: Bot | undefined, size: number) {
-  if (!bot) return h('span', { title: '완료' }, icon('check', 14));
-  return h('span', { class: 'av-done', title: '완료' }, avatar(bot, size, 'idle'), h('span', { class: 'check' }, icon('check', 10)));
+  if (!bot) return h('span', { title: t('app.statusDone') }, icon('check', 14));
+  return h('span', { class: 'av-done', title: t('app.statusDone') }, avatar(bot, size, 'idle'), h('span', { class: 'check' }, icon('check', 10)));
 }
 
 function activityText(convId: string, botId: string): string {
-  if (S.runtime.pending.some(p => p.convId === convId && p.botId === botId)) return '승인 대기';
+  if (S.runtime.pending.some(p => p.convId === convId && p.botId === botId)) return t('app.statusWaitingApproval');
   const status = S.runtime.active[convId]?.statuses[botId];
   const subs = status?.subagents;
-  if (status?.subject || status?.verb) return [status.subject, status.verb].filter(Boolean).join(' ') + (subs ? ` · 하위 에이전트 ${subs}개 작업 중` : '');
-  if (subs) return `하위 에이전트 ${subs}개 작업 중`;
-  return status?.phase === 'working' ? '도구 실행 중' : '작업 중';
+  if (status?.subject || status?.verb) return [status.subject, status.verb].filter(Boolean).join(' ') + (subs ? ` · ${t('app.statusSubagents', { n: subs })}` : '');
+  if (subs) return t('app.statusSubagents', { n: subs });
+  return status?.phase === 'working' ? t('app.statusRunningTool') : t('app.statusWorking');
 }
 
 function handoffRows(rows?: Handoff[]) {
-  const labels = { waiting: '요청 대기', done: '완료', error: '오류', stopped: '중지됨' };
+  const labels = { waiting: t('app.statusWaitingRequest'), done: t('app.statusDone'), error: t('app.statusError'), stopped: t('app.statusStopped') };
   return rows?.map(({ botId, convId, state }) => {
     const bot = botById(botId);
     const text = state === 'running' ? activityText(convId, botId) : labels[state];
     return h('div', { class: 'activity-row handoff' }, state === 'done' ? doneFace(bot, 24) : avatar(bot, 24, 'idle'),
-      h('span', {}, `${bot?.name || '삭제된 Bot'} · ${text}`));
+      h('span', {}, `${bot?.name || t('settings.deletedBot')} · ${text}`));
   });
 }
 
@@ -681,10 +682,10 @@ function activityRow(c: Conv, threadOf?: string): HTMLElement | null {
   const line = (id: string, queued: boolean) => {
     const bot = botById(id);
     if (!bot) return null;
-    const text = queued ? '응답 대기' : activityText(c.id, id);
+    const text = queued ? t('app.statusWaitingReply') : activityText(c.id, id);
     return h('div', { class: 'activity-row' }, avatar(bot, 24),
       h('span', {}, h('span', { class: 'lead' }, bot.name), ' · ',
-        h('span', { class: a.statuses[id]?.verb && text !== '승인 대기' ? 'verb' : '' }, text)));
+        h('span', { class: a.statuses[id]?.verb && text !== t('app.statusWaitingApproval') ? 'verb' : '' }, text)));
   };
   return h('div', { class: 'crew-progress' }, [a.botId, ...(a.delegates || [])].map(id => line(id, false)),
     a.queue.map(id => line(id, true)), handoffRows(a.handoffs));
@@ -706,7 +707,7 @@ function renderThread() {
   const last = main.at(-1);
   const typing = running && !S.runtime.active?.[c.id]?.threadOf && !pending.length && !(last?.role === 'assistant' && last.content);
   const empty = !c.messages.length && h('div', { class: 'empty' }, convAvatar(c, 72),
-    h('div', {}, c.kind === 'group' ? '그룹에 메시지를 보내세요. @이름으로 특정 Bot을 부를 수 있어요.' : `${convTitle(c)}에게 무엇이든 맡겨 보세요`));
+    h('div', {}, c.kind === 'group' ? t('app.emptyGroup') : t('app.emptyDm', { name: convTitle(c) })));
   fill(thread, empty, ...messageItems(c, main), ...pending, running ? activityRow(c) : null);
   renderDiagrams(thread);
   if (stick || typing) thread.scrollTop = thread.scrollHeight;
@@ -736,21 +737,21 @@ function threadView(c: Conv): HTMLElement | null {
   let els = ui.threadEls;
   if (els?.rootId !== root.id) {
     const replyDraft = draftFor(c.id + '/' + root.id);
-    const ta: HTMLTextAreaElement = h('textarea', { rows: 1, value: replyDraft.text, placeholder: '스레드에 답장… (@이름으로 다른 Bot 부르기)',
+    const ta: HTMLTextAreaElement = h('textarea', { rows: 1, value: replyDraft.text, placeholder: t('app.threadPlaceholder'),
       oninput: () => { replyDraft.text = ta.value; replyDraft.textVersion++; resize(ta); sendBtn.classList.toggle('idle', !ta.value.trim()); renderSuggest(ta, ta.parentElement || undefined, true); },
       onkeydown: (e) => { if (suggestKeys(e)) return; if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); reply(); } },
       onblur: hideSuggest });
     const reply = async () => {
       const text = ta.value.trim();
-      if (!text || isRunning(c.id)) return text && toast('Bot이 답하는 중이에요. 끝나면 보내 주세요');
+      if (!text || isRunning(c.id)) return text && toast(t('app.botBusy'));
       await sendDraft(replyDraft, c.id, root.id);
     };
-    const sendBtn: HTMLElement = h('button', { class: 'round action send' + (replyDraft.text.trim() ? '' : ' idle'), title: '보내기', onclick: () => reply() }, icon('send', 18));
+    const sendBtn: HTMLElement = h('button', { class: 'round action send' + (replyDraft.text.trim() ? '' : ' idle'), title: t('app.sendBtn'), onclick: () => reply() }, icon('send', 18));
     els = ui.threadEls = { rootId: root.id, ta, list: h('div', { class: 'thread-list' }) };
     els.view = h('div', { class: 'thread-view' },
       h('div', { class: 'panel-top' },
-        h('span', { class: 'grow thread-title' }, '스레드'),
-        h('button', { class: 'circle-btn bordered', title: '스레드 닫기', onclick: closeThread }, icon('close', 18))),
+        h('span', { class: 'grow thread-title' }, t('app.threadTitle')),
+        h('button', { class: 'circle-btn bordered', title: t('app.closeThread'), onclick: closeThread }, icon('close', 18))),
       els.list,
       h('div', { class: 'composer thread-composer' }, ta, sendBtn));
   }
@@ -759,7 +760,7 @@ function threadView(c: Conv): HTMLElement | null {
   const typing = isRunning(c.id) && S.runtime.active?.[c.id]?.threadOf === root.id && !(lastReply?.role === 'assistant' && lastReply.content);
   const stick = els.list.scrollHeight - els.list.scrollTop - els.list.clientHeight < 80;
   fill(els.list, messageItems(c, [root], { inThread: true }),
-    h('div', { class: 'thread-sep' }, h('span', {}, replies.length ? `답장 ${replies.filter((m) => m.role !== 'tool').length}개` : '답장')),
+    h('div', { class: 'thread-sep' }, h('span', {}, replies.length ? t('app.repliesCount', { n: replies.filter((m) => m.role !== 'tool').length }) : t('app.reply'))),
     messageItems(c, replies, { inThread: true }), activityRow(c, root.id), typing ? typingBubble() : null);
   renderDiagrams(els.list);
   if (stick || typing) els.list.scrollTop = els.list.scrollHeight;
@@ -771,22 +772,22 @@ function renderChat() {
   const accent = S.settings.accent === 'bot' ? botById(c.botIds[0])?.color : null;
   document.documentElement.style.setProperty('--accent', accent || '#1f7aec');
   fill($('#chat .chat-top'),
-    h('button', { class: 'pill', title: ui.panelOpen ? '세부 정보 닫기' : '세부 정보 열기', onclick: () => { ui.panelOpen = !ui.panelOpen; render(true); } }, convAvatar(c, 24), convTitle(c)));
+    h('button', { class: 'pill', title: ui.panelOpen ? t('app.closeDetails') : t('app.openDetails'), onclick: () => { ui.panelOpen = !ui.panelOpen; render(true); } }, convAvatar(c, 24), convTitle(c)));
   const ta = input();
-  ta.placeholder = c.kind === 'group' ? `${c.name}에게 메시지 보내기` : '답변을 입력하거나 다른 이야기를 하세요';
+  ta.placeholder = c.kind === 'group' ? t('app.groupPlaceholder', { name: c.name }) : t('app.dmPlaceholder');
   ta.spellcheck = S.settings.spellcheck;
   renderThread();
   const { percent, blocked } = monthlyBudget(S);
   const notice = $('#chat .budget-notice');
-  const warning = percent >= 80 ? `이번 달 API 한도 ${percent}% 사용${blocked ? ' · 새 API 작업 중지' : ''}` : '';
+  const warning = percent >= 80 ? t('app.budgetNotice', { pct: percent }) + (blocked ? t('app.budgetPaused') : '') : '';
   if ((notice.firstChild?.textContent || '') !== warning) fill(notice, warning || null,
-    warning ? h('button', { class: 'btn soft', onclick: () => openSettings('usage') }, '한도 변경') : null);
+    warning ? h('button', { class: 'btn soft', onclick: () => openSettings('usage') }, t('app.changeLimit')) : null);
   const progress = $('#chat .codex-progress');
   const counts = Object.entries(S.runtime.active?.[c.id]?.plans || {}).map(([id, { done, total }]) => {
     const name = c.kind === 'group' || id !== c.botIds[0] ? `${botById(id)?.name || 'Bot'} ` : '';
-    return `${name}${done}/${total} 완료`;
+    return t('app.codexDone', { name, done, total });
   });
-  const text = counts.length ? `Codex 계획 · ${counts.join(' · ')}` : '';
+  const text = counts.length ? t('app.codexPlan', { items: counts.join(' · ') }) : '';
   if (progress.textContent !== text) progress.textContent = text;
   renderGoal(c);
   renderComposerState();
@@ -795,20 +796,20 @@ function renderChat() {
 // track_tasks: the chat's goal and checklist above the composer. The user can
 // tick items (the Bot sees that next turn) or clear the list.
 function renderGoal(c: Conv) {
-  const t = c.tasks;
+  const tData = c.tasks;
   const el = $('#chat .goal');
-  if (!t?.items.length) return void fill(el);
-  const done = t.items.filter((x) => x.status === 'done').length;
+  if (!tData?.items.length) return void fill(el);
+  const done = tData.items.filter((x) => x.status === 'done').length;
   fill(el,
     h('div', { class: 'goal-head row' },
-      h('button', { class: 'grow row goal-toggle', title: ui.tasksOpen ? '작업 목록 접기' : '작업 목록 펼치기', onclick: () => { ui.tasksOpen = !ui.tasksOpen; renderGoal(c); } },
+      h('button', { class: 'grow row goal-toggle', title: ui.tasksOpen ? t('app.collapseTasks') : t('app.expandTasks'), onclick: () => { ui.tasksOpen = !ui.tasksOpen; renderGoal(c); } },
         h('span', { class: `chev${ui.tasksOpen ? ' open' : ''}` }, icon('chevron', 13)),
-        h('span', { class: 'grow ellipsis' }, t.goal),
-        h('span', { class: 'muted small' }, `${done}/${t.items.length}`)),
-      h('button', { class: 'x', title: '작업 목록 지우기', onclick: () => act('clearTasks', c.id) }, icon('close', 14))),
-    ui.tasksOpen ? h('div', { class: 'goal-list' }, t.items.map((x, i) => h('label', { class: `task ${x.status}` },
+        h('span', { class: 'grow ellipsis' }, tData.goal),
+        h('span', { class: 'muted small' }, `${done}/${tData.items.length}`)),
+      h('button', { class: 'x', title: t('app.clearTasks'), onclick: () => act('clearTasks', c.id) }, icon('close', 14))),
+    ui.tasksOpen ? h('div', { class: 'goal-list' }, tData.items.map((x, i) => h('label', { class: `task ${x.status}` },
       h('input', { type: 'checkbox', checked: x.status === 'done' ? true : null, onchange: (e) => act('setTaskStatus', c.id, i, (e.target as HTMLInputElement).checked ? 'done' : 'todo') }),
-      h('span', { class: 'grow' }, x.text), x.status === 'done' ? doneFace(botById(t.botId || (c.kind === 'dm' ? c.botIds[0] : undefined)), 20) : null, x.status === 'doing' ? h('span', { class: 'muted small' }, '진행 중') : null))) : null);
+      h('span', { class: 'grow' }, x.text), x.status === 'done' ? doneFace(botById(tData.botId || (c.kind === 'dm' ? c.botIds[0] : undefined)), 20) : null, x.status === 'doing' ? h('span', { class: 'muted small' }, t('app.taskDoing')) : null))) : null);
 }
 
 // ---------- composer ----------
@@ -845,7 +846,7 @@ function renderComposerState() {
   const btn = $('#chat .composer .action');
   const idle = !input().value.trim() && !draft.attachments.length && !draft.skillId;
   btn.className = `round action ${running ? 'stop' : `send${idle && !rec ? ' idle' : ''}`}`;
-  btn.title = running ? '중지' : rec ? '음성 메모 보내기' : '보내기';
+  btn.title = running ? t('app.stop') : rec ? t('app.sendVoiceMemo') : t('app.sendBtn');
   fill(btn, icon(running ? 'stop' : 'send', running ? 16 : 18));
   $('#chat .composer .mic').classList.toggle('on', Boolean(rec));
   $<HTMLButtonElement>('#chat .composer .mic').disabled = Boolean(rec) || Boolean(ui.voiceBusy);
@@ -853,8 +854,8 @@ function renderComposerState() {
   if (rec || ui.voiceBusy) {
     const r = rec;
     return fill($('#chat .pending-attach'), h('span', { class: 'chip voice-chip' },
-      ui.voiceBusy ? [h('span', { class: 'ring spin small' }), '음성 변환 중…']
-        : [h('span', { class: 'rec-dot' }), `음성 메모 녹음 중 · ${clock((Date.now() - (r?.start ?? Date.now())) / 1000)}`, h('button', { class: 'x', title: '녹음 버리기', onclick: discardVoice }, '버리기')]));
+      ui.voiceBusy ? [h('span', { class: 'ring spin small' }), t('app.voiceTranscribing')]
+        : [h('span', { class: 'rec-dot' }), t('app.voiceRecording', { time: clock((Date.now() - (r?.start ?? Date.now())) / 1000) }), h('button', { class: 'x', title: t('app.discardVoiceTitle'), onclick: discardVoice }, t('app.discardVoice'))]));
   }
   fill($('#chat .pending-attach'),
     skill ? h('span', { class: 'chip' }, icon('sparkle', 13), skill.name, h('button', { class: 'x', onclick: () => { draft.skillId = null; renderComposerState(); } }, '×')) : null,
@@ -864,7 +865,6 @@ function renderComposerState() {
 // "/" at the start suggests skills; "@" suggests everyone and members (in a group)
 // plus connected apps. In a thread "@" offers every bot: the one
 // named joins the thread and answers there.
-const APP_STATUS: Record<string, string> = { connected: '연결됨', auth: '인증 필요', error: '오류', connecting: '연결 중' };
 function suggestions(el: HTMLTextAreaElement = input(), thread = false): Suggestion[] {
   const before = el.value.slice(0, el.selectionStart);
   const c = conv();
@@ -880,12 +880,15 @@ function suggestions(el: HTMLTextAreaElement = input(), thread = false): Suggest
     const q = at[1].toLowerCase();
     const insert = (name: string) => () => { el.value = `${before.slice(0, -at[0].length)}@${name} ${el.value.slice(before.length)}`; };
     const people: Suggestion[] = thread ? S.bots.map((b) => ({ label: b.name, bot: b, kind: 'Bot', apply: insert(b.name) })) : c.kind === 'group' ? [
-      { label: '모든 사람', icon: 'at', kind: 'Bot', apply: insert('모든 사람') },
+      { label: t('mention.everyone'), icon: 'at', kind: 'Bot', apply: insert(t('mention.everyone')) },
       ...c.botIds.map(botById).filter((b): b is Bot => Boolean(b)).map((b) => ({ label: b.name, bot: b, kind: 'Bot', apply: insert(b.name) })),
     ] : [];
-    const apps: Suggestion[] = S.mcpServers.filter((sv) => sv.enabled && S.mcpStatus[sv.id]?.status !== 'invalid').map((sv) => ({
-      label: sv.name, tile: serverTile(sv, 20), status: APP_STATUS[S.mcpStatus[sv.id]?.status || ''] || '', kind: '플러그인', apply: insert(sv.name),
-    }));
+    const apps: Suggestion[] = S.mcpServers.filter((sv) => sv.enabled && S.mcpStatus[sv.id]?.status !== 'invalid').map((sv) => {
+      const st = S.mcpStatus[sv.id]?.status;
+      return {
+        label: sv.name, tile: serverTile(sv, 20), status: st && st in { connected: 1, auth: 1, error: 1, connecting: 1 } ? t(`app.appStatus.${st}` as 'app.appStatus.connected') : '', kind: t('app.pluginKind'), apply: insert(sv.name),
+      };
+    });
     return [...people, ...apps].filter((x) => x.label.toLowerCase().includes(q));
   }
   return [];
@@ -951,7 +954,7 @@ function recordAudio(stream: MediaStream, chunks: Blob[]) {
   media.onstop = () => {
     if (rec?.media !== media && vc?.media !== media) return;
     discardVoice();
-    toast('마이크 연결이 끊겨 녹음을 종료했어요');
+    toast(t('app.micDisconnected'));
   };
   media.start(250);
   return media;
@@ -969,7 +972,7 @@ async function startVoice(chat: boolean) {
     if (mic !== owner) return;
     if (!allowed) {
       mic = null;
-      return toast('마이크 권한이 필요해요. 시스템 설정 › 개인정보 보호 및 보안 › 마이크에서 허용해 주세요');
+      return toast(t('app.micPermission'));
     }
     if (id) {
       try { stream = await navigator.mediaDevices.getUserMedia({ audio: { ...audio, deviceId: { exact: id } } }); }
@@ -986,7 +989,7 @@ async function startVoice(chat: boolean) {
     if (mic !== owner) return;
     if (stream && !vc && !rec) releaseMic(stream);
     discardVoice();
-    toast('마이크를 시작할 수 없어요');
+    toast(t('app.micStartError'));
   }
 }
 
@@ -1027,7 +1030,7 @@ async function sendVoice() {
     const dataUrl = await blobToDataUrl(blob);
     if (mic === owner) await act('send', owner.convId, text, [], null, { voice: { dataUrl, duration } });
   } catch {
-    if (mic === owner) toast('녹음 파일을 읽을 수 없어요');
+    if (mic === owner) toast(t('voice.readError'));
   } finally {
     if (mic === owner) discardVoice();
   }
@@ -1044,7 +1047,7 @@ type VoiceChat = {
   analyser: AnalyserNode;
   buf: Float32Array<ArrayBuffer>;
   level: number;
-  state: keyof typeof VC_LABEL;
+  state: keyof typeof VC_KEYS;
   media: MediaRecorder | null;
   chunks: Blob[];
   voiced: number;
@@ -1054,7 +1057,7 @@ type VoiceChat = {
   messageId?: string;
 };
 let vc: VoiceChat | null = null;
-const VC_LABEL = { listening: '듣는 중', transcribing: '받아 적는 중', thinking: '생각 중', speaking: '말하는 중' };
+const VC_KEYS = { listening: 'app.vc.listening', transcribing: 'app.vc.transcribing', thinking: 'app.vc.thinking', speaking: 'app.vc.speaking' } as const;
 
 function startVoiceChat(convId: string, stream: MediaStream) {
   const ctx = new AudioContext();
@@ -1092,7 +1095,7 @@ function vcListen() {
   try {
     media = v.media = recordAudio(v.stream, v.chunks);
   } catch {
-    toast('마이크를 시작할 수 없어요');
+    toast(t('app.micStartError'));
     return stopVoiceChat();
   }
   renderVoiceChat();
@@ -1106,7 +1109,7 @@ function vcListen() {
       v.silentSince ||= now;
       if (now - v.silentSince > 1200) return vcFinish(v, media).catch(() => {
         if (vc !== v) return;
-        toast('녹음 파일을 읽을 수 없어요');
+        toast(t('voice.readError'));
         stopVoiceChat();
       });
     }
@@ -1149,11 +1152,11 @@ function renderVoiceChat() {
     if (at >= 0) {
       let end = at + 1;
       while (end < messages.length && messages[end].role !== 'user') end++;
-      const reply = messages.slice(at + 1, end).filter((m) => m.role === 'assistant' && !m.threadOf && (m.content || m.error)).map((m) => m.content || '오류가 났어요').join(' ');
+      const reply = messages.slice(at + 1, end).filter((m) => m.role === 'assistant' && !m.threadOf && (m.content || m.error)).map((m) => m.content || t('app.vc.error')).join(' ');
       v.state = 'speaking';
-      const u = new SpeechSynthesisUtterance(reply.replace(/```[\s\S]*?```/g, ' 코드 생략 ').replace(/[#*`>_|]/g, ' ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') || '답이 없어요');
-      u.lang = 'ko-KR';
-      u.voice = speechSynthesis.getVoices().find((x) => x.lang.startsWith('ko')) || null;
+      const u = new SpeechSynthesisUtterance(reply.replace(/```[\s\S]*?```/g, ' ').replace(/[#*`>_|]/g, ' ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') || t('app.vc.noReply'));
+      u.lang = intlLocale();
+      u.voice = speechSynthesis.getVoices().find((x) => x.lang.startsWith(getLocale())) || null;
       u.onend = () => { if (vc === v && v.state === 'speaking') vcListen(); };
       speechSynthesis.speak(u);
     }
@@ -1163,16 +1166,16 @@ function renderVoiceChat() {
   if (!v) return fill(el);
   const bot = botById(S.convs.find((c) => c.id === v.convId)?.botIds[0]);
   fill(el, bot ? avatar(bot, 22) : null,
-    h('span', { class: 'grow' }, `음성 채팅 · ${VC_LABEL[v.state]}`),
+    h('span', { class: 'grow' }, t('app.vc.status', { status: t(VC_KEYS[v.state]) })),
     v.state === 'listening' ? h('span', { class: 'meter-wrap' }, h('span', { class: 'level' })) : null,
-    v.state === 'speaking' ? h('button', { class: 'btn ghost', onclick: () => { speechSynthesis.cancel(); vcListen(); } }, '건너뛰기') : null,
-    h('button', { class: 'btn ghost danger', onclick: stopVoiceChat }, '끝내기'));
+    v.state === 'speaking' ? h('button', { class: 'btn ghost', onclick: () => { speechSynthesis.cancel(); vcListen(); } }, t('app.vc.skip')) : null,
+    h('button', { class: 'btn ghost danger', onclick: stopVoiceChat }, t('app.vc.end')));
 }
 
 async function submit() {
   const convId = ui.convId;
   if (!convId) return;
-  if (isRunning(convId)) return toast('Bot이 답하는 중이에요. 끝나면 보내 주세요');
+  if (isRunning(convId)) return toast(t('app.botBusy'));
   if (ui.voiceBusy) return;
   if (rec) return sendVoice();
   await sendDraft(draft, convId);
@@ -1183,7 +1186,7 @@ async function sendDraft(owner: Draft, convId: string, threadOf?: string) {
   const files = owner.attachments.slice();
   if (owner.sending || (!text.trim() && !files.length && !skillId)) return;
   const skill = S.skills.find(s => s.id === skillId);
-  const content = text.trim() || (skill ? `/${skill.name}` : '첨부 파일을 확인해 주세요');
+  const content = text.trim() || (skill ? `/${skill.name}` : t('app.defaultAttachmentMsg'));
   owner.sending = true;
   const ok = threadOf ? await act('send', convId, content, [], null, { threadOf })
     : await act('send', convId, content, files, skillId);
@@ -1202,15 +1205,15 @@ async function sendDraft(owner: Draft, convId: string, threadOf?: string) {
 }
 
 function buildComposer() {
-  const plus: HTMLElement = h('button', { class: 'round plain', title: '추가', onclick: () => popover(plus, [
-    { icon: 'clip', label: '파일 첨부', onclick: async () => {
+  const plus: HTMLElement = h('button', { class: 'round plain', title: t('ui.add'), onclick: () => popover(plus, [
+    { icon: 'clip', label: t('app.attachFile'), onclick: async () => {
       const owner = draft;
       const files = await act('pickAttachments');
       if (files?.length) owner.attachments.push(...files);
       if (owner === draft) renderComposerState();
       else if (files?.length) renderConvList();
     } },
-    { icon: 'sparkle', label: '스킬 사용', onclick: () => { input().value = '/' + input().value; input().setSelectionRange(1, 1); input().focus(); input().dispatchEvent(new Event('input')); } },
+    { icon: 'sparkle', label: t('app.useSkill'), onclick: () => { input().value = '/' + input().value; input().setSelectionRange(1, 1); input().focus(); input().dispatchEvent(new Event('input')); } },
   ], { place: 'above' }) }, icon('plus', 18));
   const textarea: HTMLTextAreaElement = h('textarea', {
     rows: 1,
@@ -1231,8 +1234,8 @@ function buildComposer() {
       h('div', { class: 'voice-chat' }),
       h('div', { class: 'pending-attach' }),
       h('div', { class: 'composer' }, plus, textarea,
-        h('button', { class: 'round plain', title: '음성 채팅', onclick: () => startVoice(true) }, icon('wave', 18)),
-        h('button', { class: 'round plain mic', title: '음성 메모 녹음', onclick: () => startVoice(false) }, icon('mic', 18)),
+        h('button', { class: 'round plain', title: t('app.voiceChat'), onclick: () => startVoice(true) }, icon('wave', 18)),
+        h('button', { class: 'round plain mic', title: t('app.recordVoiceMemo'), onclick: () => startVoice(false) }, icon('mic', 18)),
         h('button', { class: 'round action send', onclick: () => ui.convId && isRunning(ui.convId) ? act('stop', ui.convId) : submit() }))));
 }
 
@@ -1242,21 +1245,21 @@ function routinesSection(c: Conv): Child[] {
   const url = (r: Routine) => S.routineInfo?.[r.id]?.url || '';
   const list = S.routines.filter((r) => r.convId === c.id);
   return [
-    h('div', { class: 'section-title' }, '루틴', h('button', { class: 'btn ghost', onclick: () => openRoutine(S, c.id) }, '일정 추가')),
-    !list.length ? h('div', { class: 'hint' }, '정해진 시간에 Bot이 작업해요. 웹훅, 폴더 변경, GitHub PR은 채팅으로 요청할 수 있어요.') :
+    h('div', { class: 'section-title' }, t('app.routinesLabel'), h('button', { class: 'btn ghost', onclick: () => openRoutine(S, c.id) }, t('routine.addTitle'))),
+    !list.length ? h('div', { class: 'hint' }, t('routine.emptyHint')) :
     h('div', { class: 'list routine-list' }, list.map((r) => h('div', {},
       h('div', { class: 'row' }, h('span', { class: 'grow' }, r.prompt), toggle(r.enabled, (v) => act('setRoutineEnabled', r.id, v))),
       h('div', { class: 'row small muted' },
-        h('span', { class: 'grow' }, `${routineWhen(S, r)}${c.kind === 'group' ? ` · ${botById(r.botId)?.name}` : ''}${r.failures ? ` · 실패 ${r.failures}회` : ''}`, S.routineInfo?.[r.id]?.error ? h('span', { class: 'danger' }, ` · ${S.routineInfo[r.id].error}`) : null)),
+        h('span', { class: 'grow' }, `${routineWhen(S, r)}${c.kind === 'group' ? ` · ${botById(r.botId)?.name}` : ''}${r.failures ? t('routine.failures', { n: r.failures }) : ''}`, S.routineInfo?.[r.id]?.error ? h('span', { class: 'danger' }, ` · ${S.routineInfo[r.id].error}`) : null)),
       h('div', { class: 'row routine-actions' },
-        !isEvent(r.schedule) && h('button', { class: 'btn ghost', onclick: () => openRoutine(S, c.id, r) }, '편집'),
-        url(r) ? h('button', { class: 'btn ghost', title: `${url(r)}\nAuthorization: Bearer 토큰이 필요해요`, onclick: async () => {
-          if (await act('webhookCommand', r.id)) toast('토큰이 들어간 curl 명령을 복사했어요');
-        } }, icon('copy', 14), ' 호출 명령') : null,
-        url(r) ? h('button', { class: 'btn ghost', title: '지금 토큰을 버리고 새로 만들어요', onclick: async () => {
-          if (await act('rotateWebhookToken', r.id)) toast('새 토큰을 만들었어요. 이전 토큰은 더는 쓸 수 없어요');
-        } }, '토큰 교체') : null,
-        h('button', { class: 'btn ghost', disabled: isRunning(c.id), onclick: () => act('runRoutineNow', r.id) }, '지금 실행'),
+        !isEvent(r.schedule) && h('button', { class: 'btn ghost', onclick: () => openRoutine(S, c.id, r) }, t('ui.edit')),
+        url(r) ? h('button', { class: 'btn ghost', title: t('routine.copyCurlTitle', { url: url(r) }), onclick: async () => {
+          if (await act('webhookCommand', r.id)) toast(t('routine.curlCopied'));
+        } }, icon('copy', 14), t('routine.copyCurl')) : null,
+        url(r) ? h('button', { class: 'btn ghost', title: t('routine.rotateTitle'), onclick: async () => {
+          if (await act('rotateWebhookToken', r.id)) toast(t('routine.rotated'));
+        } }, t('routine.rotate')) : null,
+        h('button', { class: 'btn ghost', disabled: isRunning(c.id), onclick: () => act('runRoutineNow', r.id) }, t('routine.runNow')),
         h('button', { class: 'x', onclick: () => act('deleteRoutine', r.id) }, '×'))))),
   ];
 }
@@ -1266,7 +1269,7 @@ function detailsTab(c: Conv, bot: Bot | null | undefined): Child[] {
     ...routinesSection(c),
     ...(bot ? memorySection(bot, S.bots) : []),
     ...(bot ? knowledgeSection(bot) : []),
-    bot ? h('div', { class: 'btns', style: 'justify-content:center;margin-top:20px' }, h('button', { class: 'btn', onclick: () => openConfigure(bot) }, icon('gear', 15), ' Bot 설정')) : null,
+    bot ? h('div', { class: 'btns', style: 'justify-content:center;margin-top:20px' }, h('button', { class: 'btn', onclick: () => openConfigure(bot) }, icon('gear', 15), ' ' + t('app.botSettings'))) : null,
   ];
 }
 
@@ -1278,18 +1281,19 @@ function libraryTab(c: Conv): Child[] {
   const bots = c.botIds.map(botById).filter((b): b is Bot => Boolean(b));
   const draw = (files: LibraryFile[]) => {
     const now = Date.now();
-    const bucket = (f: LibraryFile) => (now - f.mtime < 86400000 ? '오늘' : now - f.mtime < 7 * 86400000 ? '이번 주' : '이전');
-    const sections = ['오늘', '이번 주', '이전'].map((name): [string, LibraryFile[]] => [name, files.filter((f) => bucket(f) === name)]).filter(([, l]) => l.length);
+    const bucket = (f: LibraryFile) => (now - f.mtime < 86400000 ? 'today' : now - f.mtime < 7 * 86400000 ? 'week' : 'older');
+    const bucketTitles = { today: t('app.bucketToday'), week: t('app.bucketWeek'), older: t('app.bucketOlder') };
+    const sections = (['today', 'week', 'older'] as const).map((key): [string, LibraryFile[]] => [bucketTitles[key], files.filter((f) => bucket(f) === key)]).filter(([, l]) => l.length);
     fill(body, ...(files.length ? sections.flatMap(([name, list]) => [
       h('div', { class: 'section-title' }, name),
       h('div', { class: 'list' }, list.map((f) => h('button', { class: 'file', onclick: () => viewFile(f.botId, f.path) },
         icon('file', 18), h('span', { class: 'grow ellipsis' }, f.path), bots.length > 1 ? avatar(botById(f.botId), 18) : null))),
-    ]) : [h('div', { class: 'hint' }, 'Bot이 만든 파일이 여기에 모여요.')]),
-    h('div', { class: 'btns', style: 'justify-content:center' }, bots.length === 1 ? h('button', { class: 'btn ghost', onclick: () => act('revealWorkspace', bots[0].id) }, icon('folder', 15), ' Finder에서 열기') : null));
+    ]) : [h('div', { class: 'hint' }, t('app.noFiles'))]),
+    h('div', { class: 'btns', style: 'justify-content:center' }, bots.length === 1 ? h('button', { class: 'btn ghost', onclick: () => act('revealWorkspace', bots[0].id) }, icon('folder', 15), t('app.revealFinder')) : null));
   };
   const cached = libraryCache.get(c.id);
   if (cached) draw(cached);
-  else fill(body, h('div', { class: 'list' }, h('div', { class: 'empty-row' }, '불러오는 중…')));
+  else fill(body, h('div', { class: 'list' }, h('div', { class: 'empty-row' }, t('ui.loading'))));
   Promise.all(bots.map(async (b) => (await act('listFiles', b.id) || []).map((f) => ({ ...f, botId: b.id })))).then((lists) => {
     const files = lists.flat().sort((x, y) => y.mtime - x.mtime);
     if (cached && JSON.stringify(files) === JSON.stringify(cached)) return;
@@ -1308,8 +1312,8 @@ function computerTab(c: Conv, bot: Bot): Child[] {
   const running = isRunning(c.id);
   const lastTool = c.messages.findLast((m) => m.role === 'tool' && m.botId === bot.id);
   const screen = running && lastTool
-    ? h('div', { class: 'screen' }, h('pre', {}, `$ ${stepLabel(lastTool)}\n\n${lastTool.content.slice(-1500) || (lastTool.outcome ? outcomeLabel[lastTool.outcome] : '실행 중…')}`))
-    : h('div', { class: 'screen' }, h('div', { class: 'zz' }, 'z z'), h('span', { class: 'avatar', html: avatarSvg(0, '#8e8e8e', 34, { sleeping: true }) }), h('div', { style: 'font-weight:500;font-size:14px' }, '컴퓨터가 잠들어 있어요'));
+    ? h('div', { class: 'screen' }, h('pre', {}, `$ ${stepLabel(lastTool)}\n\n${lastTool.content.slice(-1500) || (lastTool.outcome ? outcomeLabel(lastTool.outcome) : t('app.running'))}`))
+    : h('div', { class: 'screen' }, h('div', { class: 'zz' }, 'z z'), h('span', { class: 'avatar', html: avatarSvg(0, '#8e8e8e', 34, { sleeping: true }) }), h('div', { style: 'font-weight:500;font-size:14px' }, t('app.computerSleeping')));
   const mine = S.audit.filter((a) => a.botId === bot.id);
   // A sub-agent's steps nest under the Task call that started it; while it
   // still runs (no Task entry yet) they group under "하위 에이전트".
@@ -1318,24 +1322,24 @@ function computerTab(c: Conv, bot: Bot): Child[] {
   for (const a of mine) if (a.parent) kids.set(a.parent, [...(kids.get(a.parent) || []), a]);
   const top = mine.filter((a) => !a.parent).slice(-40);
   const working = [...kids.keys()].filter((p) => !calls.has(p));
-  const time = (ts: number) => new Date(ts).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
+  const time = (ts: number) => new Date(ts).toLocaleTimeString(intlLocale(), { hour: 'numeric', minute: '2-digit' });
   const entry = (a: AuditEntry): HTMLElement => {
     const steps = (a.callId && kids.get(a.callId)) || [];
     return h('details', {},
-      h('summary', { class: 'row small' }, h('span', { class: `badge ${a.outcome}` }, outcomeLabel[a.outcome]), h('span', { class: 'grow ellipsis' }, stepLabel({ name: a.tool, args: a.args } as Message)),
-        steps.length ? h('span', { class: 'muted' }, `하위 에이전트 · ${steps.length}단계`) : null, h('span', { class: 'muted' }, time(a.ts))),
+      h('summary', { class: 'row small' }, h('span', { class: `badge ${a.outcome}` }, outcomeLabel(a.outcome)), h('span', { class: 'grow ellipsis' }, stepLabel({ name: a.tool, args: a.args } as Message)),
+        steps.length ? h('span', { class: 'muted' }, t('app.subagentSteps', { n: steps.length })) : null, h('span', { class: 'muted' }, time(a.ts))),
       steps.length ? h('div', { class: 'list activity sub' }, steps.map(entry)) : null,
       h('pre', {}, a.output));
   };
   // Steps whose Task never finished (the run stopped or failed) show as stopped.
   const live = Object.values(S.runtime.active || {}).some((r) => (r.statuses[bot.id]?.subagents || 0) > 0);
   const runningSubs = working.map((p) => h('details', { open: live },
-    h('summary', { class: 'row small' }, live ? h('span', { class: 'badge running' }, '실행 중') : h('span', { class: 'badge' }, '중단됨'), h('span', { class: 'grow ellipsis' }, '하위 에이전트'), h('span', { class: 'muted' }, `${kids.get(p)?.length}단계`)),
+    h('summary', { class: 'row small' }, live ? h('span', { class: 'badge running' }, t('app.runningBadge')) : h('span', { class: 'badge' }, t('app.stoppedBadge')), h('span', { class: 'grow ellipsis' }, t('app.subagent')), h('span', { class: 'muted' }, t('app.stepsCount', { n: kids.get(p)?.length || 0 }))),
     h('div', { class: 'list activity sub' }, (kids.get(p) || []).map(entry))));
   return [
     screen,
-    h('div', { class: 'caption' }, `${bot.name}의 화면`),
-    top.length || runningSubs.length ? [h('div', { class: 'section-title' }, '최근 활동'),
+    h('div', { class: 'caption' }, t('app.botScreen', { name: bot.name })),
+    top.length || runningSubs.length ? [h('div', { class: 'section-title' }, t('app.recentActivity')),
       h('div', { class: 'list activity' }, runningSubs, [...top].reverse().map(entry))] : null,
   ];
 }
@@ -1344,10 +1348,10 @@ function membersTab(c: Conv): Child[] {
   return [
     h('div', { class: 'list' }, S.bots.map((b) => h('label', { class: 'row' }, avatar(b, 28), h('span', { class: 'grow' }, b.name), toggle(c.botIds.includes(b.id), (v) => {
       const botIds = v ? [...c.botIds, b.id] : c.botIds.filter((x) => x !== b.id);
-      if (botIds.length < 2) { toast('그룹에는 Bot이 2개 이상 있어야 해요'); renderPanel(true); return; }
+      if (botIds.length < 2) { toast(t('app.groupMinBots')); renderPanel(true); return; }
       act('updateConv', c.id, { botIds });
     })))),
-    h('div', { class: 'btns', style: 'justify-content:center' }, h('button', { class: 'btn ghost', onclick: openNewBot }, icon('plus', 15), ' 새 Bot 만들기')),
+    h('div', { class: 'btns', style: 'justify-content:center' }, h('button', { class: 'btn ghost', onclick: openNewBot }, icon('plus', 15), ' ' + t('app.newBot'))),
   ];
 }
 
@@ -1379,25 +1383,25 @@ async function renderPanel(force = false) {
   }
   if (!force && editing(el)) return;
   const bot = c.kind === 'dm' ? botById(c.botIds[0]) : null;
-  const tabs: [string, string][] = bot ? [['details', '세부 정보'], ['library', '라이브러리'], ['computer', '컴퓨터']] : [['details', '세부 정보'], ['library', '라이브러리'], ['members', '멤버']];
+  const tabs: [string, string][] = bot ? [['details', t('app.tabDetails')], ['library', t('app.tabLibrary')], ['computer', t('app.tabComputer')]] : [['details', t('app.tabDetails')], ['library', t('app.tabLibrary')], ['members', t('app.tabMembers')]];
   if (!tabs.some(([k]) => k === ui.tab)) ui.tab = 'details';
   const body = ui.tab === 'library' ? libraryTab(c) : ui.tab === 'computer' && bot ? computerTab(c, bot) : ui.tab === 'members' ? membersTab(c) : detailsTab(c, bot);
   if (!force && editing(el)) return;
   const scroll = el.scrollTop;
   fill(el,
     h('div', { class: 'panel-top' },
-      h('button', { class: 'circle-btn bordered', title: '더보기', onclick: (e) => popover(e.currentTarget as Element, [
-        ...(bot ? [{ icon: 'gear', label: 'Bot 설정', onclick: () => openConfigure(bot) }] : []),
-        { icon: 'list', label: '대화 압축', onclick: () => { act('compactConv', c.id); toast('다음 답장부터 앞선 대화를 요약해서 이어가요'); } },
-        { icon: 'close', label: '대화 기록 지우기', onclick: () => confirmThen('대화 기록을 지울까요?', '이 대화의 메시지와 세션이 지워져요.', () => act('clearConv', c.id), '지우기') },
-        ...(c.kind === 'group' ? [{ icon: 'close', label: '그룹 삭제', class: 'danger', onclick: () => confirmThen('그룹 채팅을 삭제할까요?', '대화 기록이 지워져요. Bot들은 그대로 남아요.', () => act('deleteConv', c.id)) }] : []),
+      h('button', { class: 'circle-btn bordered', title: t('settings.more'), onclick: (e) => popover(e.currentTarget as Element, [
+        ...(bot ? [{ icon: 'gear', label: t('app.botSettings'), onclick: () => openConfigure(bot) }] : []),
+        { icon: 'list', label: t('app.compactConv'), onclick: () => { act('compactConv', c.id); toast(t('app.compactToast')); } },
+        { icon: 'close', label: t('app.clearConv'), onclick: () => confirmThen(t('app.clearConvConfirm'), t('app.clearConvDesc'), () => act('clearConv', c.id), t('app.clearBtn')) },
+        ...(c.kind === 'group' ? [{ icon: 'close', label: t('app.deleteGroup'), class: 'danger', onclick: () => confirmThen(t('app.deleteGroupConfirm'), t('app.deleteGroupDesc'), () => act('deleteConv', c.id)) }] : []),
       ]) }, icon('more', 18)),
-      bot ? h('button', { class: 'circle-btn bordered', title: 'Bot 템플릿 내보내기', onclick: () => shareBot(bot.id) }, icon('share', 18)) : null,
-      h('button', { class: 'circle-btn bordered', title: '닫기', onclick: () => { ui.panelOpen = false; render(true); } }, icon('close', 18))),
+      bot ? h('button', { class: 'circle-btn bordered', title: t('app.exportTemplate'), onclick: () => shareBot(bot.id) }, icon('share', 18)) : null,
+      h('button', { class: 'circle-btn bordered', title: t('ui.close'), onclick: () => { ui.panelOpen = false; render(true); } }, icon('close', 18))),
     h('div', { class: 'panel-head' },
-      bot ? h('button', { title: '아바타 바꾸기', onclick: () => openAvatarEditor(bot) }, avatar(bot, 66)) : convAvatar(c, 66),
+      bot ? h('button', { title: t('app.changeAvatar'), onclick: () => openAvatarEditor(bot) }, avatar(bot, 66)) : convAvatar(c, 66),
       h('input', { class: 'name-input', value: bot ? bot.name : c.name, onchange: (e) => (bot ? act('updateBot', bot.id, { name: e.target.value.trim() || bot.name }) : act('updateConv', c.id, { name: e.target.value.trim() || c.name })) }),
-      bot ? h('input', { class: 'label-input', value: bot.label, placeholder: '라벨 추가', onchange: (e) => act('updateBot', bot.id, { label: e.target.value }) }) : null),
+      bot ? h('input', { class: 'label-input', value: bot.label, placeholder: t('app.addLabel'), onchange: (e) => act('updateBot', bot.id, { label: e.target.value }) }) : null),
     h('div', { class: 'tabs' }, tabs.map(([k, label]) => h('button', { class: `tab${ui.tab === k ? ' active' : ''}`, onclick: () => { ui.tab = k; renderPanel(true); } }, label))),
     h('div', { class: 'panel-body' }, body));
   el.scrollTop = force ? 0 : scroll;
@@ -1405,9 +1409,9 @@ async function renderPanel(force = false) {
 
 // ---------- dialogs ----------
 
-function confirmThen(title: string, text: string, fn: () => void, label = '삭제'): void {
+function confirmThen(title: string, text: string, fn: () => void, label = t('ui.delete')): void {
   openModal(dialog(title, h('div', { class: 'muted' }, text), [
-    h('button', { class: 'btn', onclick: closeModal }, '취소'),
+    h('button', { class: 'btn', onclick: closeModal }, t('ui.cancel')),
     h('button', { class: 'btn red', onclick: () => { closeModal(); fn(); } }, label)]));
 }
 
@@ -1439,7 +1443,7 @@ function pixelGrid(state: Look, redraw: () => void): { el: HTMLElement; draw: ()
     draw();
   };
   const draw = () => fill(grid, ...(state.pixels || shapeMask(state.shape)).split('').map((bit, i) => h('button', {
-    class: bit === '1' ? 'on' : '', style: bit === '1' ? `background:${state.color}` : '', 'aria-label': `${(i >> 4) + 1}행 ${(i % 16) + 1}열`,
+    class: bit === '1' ? 'on' : '', style: bit === '1' ? `background:${state.color}` : '', 'aria-label': t('app.pixelCell', { r: (i >> 4) + 1, c: (i % 16) + 1 }),
     onmousedown: (e) => { e.preventDefault(); paint = bit === '1' ? '0' : '1'; document.addEventListener('mouseup', () => { paint = null; }, { once: true }); set(i); },
     onmouseenter: () => set(i),
   })));
@@ -1459,15 +1463,15 @@ function profileEditor(state: Look, nameField: HTMLElement | null = null) {
   const { preview, shapes, colors, draw: drawPicker } = avatarPicker(state, () => redrawGrid());
   const grid = pixelGrid(state, drawPicker);
   redrawGrid = grid.draw;
-  const reset = h('button', { class: 'btn ghost', onclick: () => { state.pixels = null; drawPicker(); grid.draw(); } }, '모양으로 되돌리기');
-  const note = h('input', { class: 'field', placeholder: '추가 요청 (선택) · 예: 안경은 유지, 하늘색 머리' });
+  const reset = h('button', { class: 'btn ghost', onclick: () => { state.pixels = null; drawPicker(); grid.draw(); } }, t('app.resetShape'));
+  const note = h('input', { class: 'field', placeholder: t('app.iconExtraPlaceholder') });
   const file: HTMLInputElement = h('input', { type: 'file', accept: 'image/*', style: 'display:none', onchange: () => file.files?.[0] && take(file.files[0]) });
   const take = (f: File) => { const r = new FileReader(); r.onload = () => { source = r.result as string; draw(); }; r.readAsDataURL(f); };
   const drop: HTMLElement = h('button', { class: 'drop', onclick: () => file.click(),
     ondragover: (e) => { e.preventDefault(); drop.classList.add('over'); }, ondragleave: () => drop.classList.remove('over'),
     ondrop: (e) => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer?.files[0]; if (f?.type.startsWith('image/')) take(f); } });
   const generate = async () => {
-    if (!source && !state.image && !note.value.trim()) return toast('변환할 이미지를 올리거나 캐릭터를 설명해 주세요');
+    if (!source && !state.image && !note.value.trim()) return toast(t('app.iconNeedInput'));
     busy = true; draw();
     // Without a new picture, "다시 생성" reworks the current icon (with the extra request, if any).
     const image = await act('generateIcon', { source: source || state.image || undefined, note: note.value.trim() });
@@ -1477,7 +1481,7 @@ function profileEditor(state: Look, nameField: HTMLElement | null = null) {
   };
   const seg = h('div', { class: 'seg' });
   const draw = (): void => {
-    fill(seg, ...[['character', '캐릭터'], ['pixels', '픽셀'], ['ai', 'AI 프로필']].map(([k, label]) => h('button', { class: mode === k ? 'on' : '', onclick: () => { mode = k; draw(); } }, label)));
+    fill(seg, ...[['character', t('app.modeCharacter')], ['pixels', t('app.modePixels')], ['ai', t('app.modeAi')]].map(([k, label]) => h('button', { class: mode === k ? 'on' : '', onclick: () => { mode = k; draw(); } }, label)));
     if (mode === 'character') return void fill(body, seg, preview, nameField, shapes, colors);
     if (mode === 'pixels') {
       grid.draw();
@@ -1489,115 +1493,119 @@ function profileEditor(state: Look, nameField: HTMLElement | null = null) {
     const face = busy ? h('div', { class: 'spin-wrap' }, h('span', { class: 'ring spin' }))
       : state.image ? avatar({ image: state.image }, 112) : h('div', { class: 'spin-wrap muted' }, icon('image', 30));
     fill(drop, source ? h('img', { src: source, alt: '' }) : icon('image', 22),
-      h('span', { class: 'grow' }, source ? '이 이미지 속 인물·캐릭터를 아이콘으로 바꿔요. 눌러서 바꾸기' : '사진이나 캐릭터 이미지를 끌어다 놓거나 눌러서 고르세요'));
+      h('span', { class: 'grow' }, source ? t('app.dropReplace') : t('app.dropEmpty')));
     fill(body, seg, h('div', { class: 'studio' }, face, nameField,
       ready ? [drop, file, note,
-        h('button', { class: 'btn soft', disabled: busy || paused ? true : null, onclick: generate }, icon('sparkle', 15), busy ? ' 생성 중… (1분 정도)' : state.image ? ' 다시 생성' : ' 프로필 생성'),
-        h('div', { class: 'muted small' }, paused ? '월 API 한도에 도달했어요. 설정 › 사용량 및 청구에서 한도를 변경해 주세요.'
-          : api ? 'Codex API 키로 프로필 아이콘을 만들어요. 별도 요금이 발생할 수 있어요.' : 'ChatGPT 구독으로 OCTO CREW 스타일 프로필 아이콘을 만들어요.')]
-        : [h('div', { class: 'muted small', style: 'text-align:center' }, 'AI 프로필을 만들려면 ChatGPT를 연결해 주세요.'),
-          h('button', { class: 'btn soft', onclick: () => { closeModal(); openSettings('general'); } }, icon('openai', 15), ' ChatGPT 연결')]));
+        h('button', { class: 'btn soft', disabled: busy || paused ? true : null, onclick: generate }, icon('sparkle', 15), busy ? t('app.generating') : state.image ? t('app.regenerate') : t('app.generateProfile')),
+        h('div', { class: 'muted small' }, paused ? t('app.aiBudgetPaused')
+          : api ? t('app.aiApiNote') : t('app.aiSubNote'))]
+        : [h('div', { class: 'muted small', style: 'text-align:center' }, t('app.aiNeedChatgpt')),
+          h('button', { class: 'btn soft', onclick: () => { closeModal(); openSettings('general'); } }, icon('openai', 15), t('app.connectChatgpt'))]));
   };
   draw();
   return { body, look: () => (mode === 'ai' && state.image ? { image: state.image } : { shape: state.shape, color: state.color, image: null, pixels: state.pixels || null }) };
 }
 
-const createAssistant = (t: BotTemplate) =>
-  act('createAssistant', t.name, { ...crewLook(t.shape), label: t.description,
-    systemPrompt: `${t.prompt}\n\n${t.category === '비서' ? ASSISTANT_RULES : '사용자의 언어로 답하세요.'}` }, t.routines);
+const createAssistant = (tpl: BotTemplate) =>
+  act('createAssistant', tpl.name, { ...crewLook(tpl.shape), label: templateDescription(tpl, getLocale()),
+    systemPrompt: `${tpl.prompt}\n\n${tpl.category === 'assistant' ? ASSISTANT_RULES : '사용자의 언어로 답하세요.'}` }, tpl.routines);
 
-async function createFromTemplate(t: BotTemplate) {
-  const id = await createAssistant(t);
+async function createFromTemplate(tpl: BotTemplate) {
+  const id = await createAssistant(tpl);
   if (id) { closeModal(); ui.tab = 'details'; select(id); }
 }
 
 // The template gallery: categories, search, and a preview of each template's
 // instructions, routines and the apps it works with.
 function openGallery() {
-  let category = '전체';
-  type Item = BotTemplate & { saved?: Broadcast['templates'][number] };
+  let category: 'all' | 'mine' | TemplateCategory = 'all';
+  type Item = BotTemplate & { saved?: Broadcast['templates'][number]; customCategory?: 'mine' };
   const templates: Item[] = [...TEMPLATES, ...S.templates.map(saved => ({
-    name: saved.name, category: '내 템플릿', description: saved.label, prompt: saved.systemPrompt, apps: [], routines: [], saved,
+    name: saved.name, category: 'ops' as TemplateCategory, customCategory: 'mine' as const, description: saved.label, prompt: saved.systemPrompt, apps: [], routines: [], saved,
   }))];
   let picked: Item | null = null;
-  const search: HTMLInputElement = h('input', { class: 'field', placeholder: '템플릿 검색', oninput: () => draw() });
+  const search: HTMLInputElement = h('input', { class: 'field', placeholder: t('app.searchTemplate'), oninput: () => draw() });
   const chips = h('div', { class: 'seg gallery-cats' });
   const list = h('div', { class: 'gallery-list' });
   const detail = h('div', { class: 'gallery-detail' });
   const connected = (app: string) => S.mcpServers.some((s) => s.name.toLowerCase().includes(app.toLowerCase()) || app.toLowerCase().includes(s.name.toLowerCase()));
+  const catName = (c: 'all' | 'mine' | TemplateCategory) => (c === 'all' ? t('app.catAll') : c === 'mine' ? t('app.catMine') : templateCategoryLabel(c, getLocale()));
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    const shown = templates.filter((t) => (category === '전체' || t.category === category) && (!q || `${t.name} ${t.description} ${t.prompt}`.toLowerCase().includes(q)));
+    const shown = templates.filter((item) => {
+      const catMatch = category === 'all' || (category === 'mine' ? item.customCategory === 'mine' : !item.customCategory && item.category === category);
+      return catMatch && (!q || `${item.name} ${item.description} ${item.descriptionEn || ''} ${item.prompt}`.toLowerCase().includes(q));
+    });
     if (!picked || !shown.includes(picked)) picked = shown[0] || null;
-    fill(chips, ...['전체', '내 템플릿', ...CATEGORIES].map((c) => h('button', { class: c === category ? 'on' : '', onclick: () => { category = c; draw(); } }, c)));
-    fill(list, shown.length ? shown.map((t) => h('button', { class: `pick-row${t === picked ? ' sel' : ''}`, onclick: () => { picked = t; draw(); } },
-      t.shape != null ? avatar(crewLook(t.shape), 24) : null,
-      h('span', { class: 'grow' }, h('b', {}, t.name), h('div', { class: 'muted small' }, t.description)))) : h('div', { class: 'muted small' }, '찾는 템플릿이 없어요'));
-    const t = picked;
+    fill(chips, ...(['all', 'mine', ...CATEGORIES] as const).map((c) => h('button', { class: c === category ? 'on' : '', onclick: () => { category = c; draw(); } }, catName(c))));
+    fill(list, shown.length ? shown.map((item) => h('button', { class: `pick-row${item === picked ? ' sel' : ''}`, onclick: () => { picked = item; draw(); } },
+      item.shape != null ? avatar(crewLook(item.shape), 24) : null,
+      h('span', { class: 'grow' }, h('b', {}, item.name), h('div', { class: 'muted small' }, templateDescription(item, getLocale()))))) : h('div', { class: 'muted small' }, t('app.noTemplate')));
+    const cur = picked;
     detail.scrollTop = 0;
-    if (t?.saved) {
-      const saved = t.saved;
+    if (cur?.saved) {
+      const saved = cur.saved;
       fill(detail, templateDetails(saved),
-        h('div', { class: 'muted small' }, '공유 코드와 파일에 지시문과 스킬 전문이 포함돼요.'),
+        h('div', { class: 'muted small' }, t('app.savedTplNote')),
         h('div', { class: 'btns' }, createTemplateButton(saved), shareButtons(saved),
-          h('button', { class: 'btn ghost danger', onclick: () => confirmThen('템플릿 삭제', '저장한 템플릿만 삭제합니다. 만든 Bot은 그대로 남습니다.', () => act('deleteTemplate', saved.id)) }, '삭제')));
+          h('button', { class: 'btn ghost danger', onclick: () => confirmThen(t('app.deleteTplTitle'), t('app.deleteTplDesc'), () => act('deleteTemplate', saved.id)) }, t('ui.delete'))));
       return;
     }
-    fill(detail, t ? [
-      h('div', { style: 'font-weight:600;font-size:17px' }, t.name), h('div', { class: 'muted small' }, `${t.category} · ${t.description}`),
-      h('div', { class: 'label' }, '지침'), h('div', { class: 'small' }, t.prompt),
-      t.routines.length ? [h('div', { class: 'label' }, '루틴'), t.routines.map((r) => h('div', { class: 'small' }, icon('clock', 13), ` ${describe(timeSchedule(r))} · ${r.prompt}`))] : null,
-      t.apps.length ? [h('div', { class: 'label' }, '함께 쓰는 앱'), h('div', { class: 'attach-row from-bot', style: 'margin-left:0' }, t.apps.map((a) => h('span', { class: 'chip' }, a, connected(a) ? h('span', { class: 'muted' }, ' · 연결됨') : null)))] : null,
-      h('div', { class: 'btns', style: 'margin-top:16px' }, h('button', { class: 'btn primary', onclick: () => createFromTemplate(t) }, '이 템플릿으로 만들기')),
+    fill(detail, cur ? [
+      h('div', { style: 'font-weight:600;font-size:17px' }, cur.name), h('div', { class: 'muted small' }, `${templateCategoryLabel(cur.category, getLocale())} · ${templateDescription(cur, getLocale())}`),
+      h('div', { class: 'label' }, t('app.guideLabel')), h('div', { class: 'small' }, cur.prompt),
+      cur.routines.length ? [h('div', { class: 'label' }, t('app.routinesLabel')), cur.routines.map((r) => h('div', { class: 'small' }, icon('clock', 13), ` ${describe(timeSchedule(r), getLocale())} · ${r.prompt}`))] : null,
+      cur.apps.length ? [h('div', { class: 'label' }, t('app.appsWithLabel')), h('div', { class: 'attach-row from-bot', style: 'margin-left:0' }, cur.apps.map((a) => h('span', { class: 'chip' }, a, connected(a) ? h('span', { class: 'muted' }, ' · ' + t('settings.connected')) : null)))] : null,
+      h('div', { class: 'btns', style: 'margin-top:16px' }, h('button', { class: 'btn primary', onclick: () => createFromTemplate(cur) }, t('share.createFrom'))),
     ] : null);
   };
   draw();
-  openModal(dialog('Bot 템플릿', [search, chips, h('div', { class: 'gallery' }, list, detail)], [
-    h('button', { class: 'btn ghost', onclick: pasteTemplate }, '코드 붙여넣기'),
-    h('button', { class: 'btn ghost', onclick: () => importTemplate() }, icon('download', 15), ' 파일에서 가져오기'),
-    h('button', { class: 'btn', onclick: closeModal }, '닫기')], 'wide'));
+  openModal(dialog(t('apps.botTemplate'), [search, chips, h('div', { class: 'gallery' }, list, detail)], [
+    h('button', { class: 'btn ghost', onclick: pasteTemplate }, t('app.pasteCode')),
+    h('button', { class: 'btn ghost', onclick: () => importTemplate() }, icon('download', 15), t('app.importFromFile')),
+    h('button', { class: 'btn', onclick: closeModal }, t('ui.close'))], 'wide'));
   search.focus();
 }
 
 function openNewBot() {
   const state: Look = { ...crewLook(), image: null };
-  const create = h('button', { class: 'btn primary', disabled: true }, '만들기');
-  const name: HTMLInputElement = h('input', { class: 'field name', placeholder: 'Bot 이름 입력', oninput: () => { create.disabled = !name.value.trim(); } });
+  const create = h('button', { class: 'btn primary', disabled: true }, t('app.createBtn'));
+  const name: HTMLInputElement = h('input', { class: 'field name', placeholder: t('app.botNamePlaceholder'), oninput: () => { create.disabled = !name.value.trim(); } });
   const { body, look } = profileEditor(state, name);
   create.onclick = async () => {
     const id = await act('createBot', name.value.trim(), look(), true);
     if (id) { closeModal(); ui.tab = 'details'; select(id); }
   };
-  openModal(dialog('새 Bot 만들기', body, [h('button', { class: 'btn', onclick: closeModal }, '취소'), create]));
+  openModal(dialog(t('app.newBot'), body, [h('button', { class: 'btn', onclick: closeModal }, t('ui.cancel')), create]));
   name.focus();
 }
 
 function openAvatarEditor(bot: Bot) {
   const { body, look } = profileEditor({ shape: shapeOf(bot), color: bot.color, image: bot.image || null, pixels: bot.pixels || null });
-  openModal(dialog('프로필 편집', body, [
-    h('button', { class: 'btn', onclick: closeModal }, '취소'),
-    h('button', { class: 'btn primary', onclick: () => { act('updateBot', bot.id, look()); closeModal(); } }, '저장')]));
+  openModal(dialog(t('app.editProfile'), body, [
+    h('button', { class: 'btn', onclick: closeModal }, t('ui.cancel')),
+    h('button', { class: 'btn primary', onclick: () => { act('updateBot', bot.id, look()); closeModal(); } }, t('ui.save'))]));
 }
 
 // To: one bot opens its chat; two or more start a group (as in OpenBot).
 function openNewMessage() {
   const chosen = new Set<string>();
-  const name = h('input', { class: 'field', placeholder: '그룹 이름 (선택)' });
-  const go = h('button', { class: 'btn primary', disabled: true }, '시작');
+  const name = h('input', { class: 'field', placeholder: t('app.groupNamePlaceholder') });
+  const go = h('button', { class: 'btn primary', disabled: true }, t('app.startBtn'));
   const rows = S.bots.map((b) => h('button', { class: 'pick-row', onclick: (e) => {
     const row = e.currentTarget as HTMLElement;
     if (chosen.has(b.id)) chosen.delete(b.id); else chosen.add(b.id);
     row.classList.toggle('sel', chosen.has(b.id));
     row.querySelector<HTMLElement>('.check')!.style.visibility = chosen.has(b.id) ? 'visible' : 'hidden';
     go.disabled = !chosen.size;
-    go.textContent = chosen.size > 1 ? '그룹 채팅 만들기' : '시작';
+    go.textContent = chosen.size > 1 ? t('app.createGroupChat') : t('app.startBtn');
   } }, avatar(b, 30), h('span', { class: 'grow' }, b.name, b.label ? h('span', { class: 'muted small' }, ` · ${b.label}`) : null), h('span', { class: 'check', style: 'visibility:hidden' }, icon('check', 16))));
   go.onclick = async () => {
     const ids = [...chosen];
     const id = ids.length === 1 ? S.convs.find((c) => c.kind === 'dm' && c.botIds[0] === ids[0])?.id : await act('createGroup', name.value.trim(), ids);
     if (id) { closeModal(); select(id); }
   };
-  openModal(dialog('새 메시지', [h('div', { class: 'muted small' }, '받는 사람 — Bot을 2개 이상 고르면 그룹 채팅이 돼요.'), h('div', {}, rows), name], [h('button', { class: 'btn', onclick: closeModal }, '취소'), go]));
+  openModal(dialog(t('app.newMessage'), [h('div', { class: 'muted small' }, t('app.newMessageDesc')), h('div', {}, rows), name], [h('button', { class: 'btn', onclick: closeModal }, t('ui.cancel')), go]));
 }
 
 // ---------- import: bots from CSV ----------
@@ -1611,25 +1619,25 @@ function importBotsCsv() {
     const [head = [], ...rows] = parseCsv(await f.text(), f.name.endsWith('.tsv') ? '\t' : ',');
     const col = (...names: string[]) => head.findIndex((x) => names.includes(x.trim().toLowerCase()));
     const at = { name: col('name', '이름'), role: col('role', '역할', 'systemprompt', 'system_prompt'), label: col('label', '라벨', '설명'), model: col('model', '모델') };
-    if (at.name < 0) return toast('CSV 첫 줄에 name(이름) 열이 있어야 해요');
+    if (at.name < 0) return toast(t('app.csvNeedName'));
     const bots = rows.map((r) => ({ name: r[at.name]?.trim(), role: r[at.role]?.trim(), label: r[at.label]?.trim(), model: r[at.model]?.trim() })).filter((b) => b.name).slice(0, 50);
-    if (!bots.length) return toast('가져올 Bot이 없어요');
-    openModal(dialog(`Bot ${bots.length}개 가져오기`, [
+    if (!bots.length) return toast(t('app.csvEmpty'));
+    openModal(dialog(t('app.csvImportTitle', { n: bots.length }), [
       h('div', { class: 'list' }, bots.map((b) => h('div', { class: 'row small' }, h('b', {}, b.name), h('span', { class: 'muted ellipsis grow' }, b.label || b.role || '')))),
-    ], [h('button', { class: 'btn', onclick: closeModal }, '취소'), h('button', { class: 'btn primary', onclick: async () => {
+    ], [h('button', { class: 'btn', onclick: closeModal }, t('ui.cancel')), h('button', { class: 'btn primary', onclick: async () => {
       closeModal();
-      toast(`Bot ${await act('importBots', bots)}개를 만들었어요`);
-    } }, '가져오기')]));
+      toast(t('app.csvCreated', { n: (await act('importBots', bots)) || 0 }));
+    } }, t('memory.import'))]));
   };
   file.click();
 }
 
 // ---------- background tasks: what every bot is doing, plus recent runs ----------
 
-const ago = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))}초` : ms < 3_600_000 ? `${Math.round(ms / 60_000)}분` : `${Math.round(ms / 3_600_000)}시간`);
+const ago = (ms: number) => (ms < 60_000 ? t('app.sec', { n: Math.max(1, Math.round(ms / 1000)) }) : ms < 3_600_000 ? t('app.min', { n: Math.round(ms / 60_000) }) : t('app.hr', { n: Math.round(ms / 3_600_000) }));
 function openTasks() {
   ui.tasksBody = h('div', { class: 'tasks' });
-  openModal(dialog('백그라운드 작업', [ui.tasksBody], [h('button', { class: 'btn', onclick: closeModal }, '닫기')], 'task-dialog'), () => { ui.tasksBody = null; });
+  openModal(dialog(t('app.backgroundTasks'), [ui.tasksBody], [h('button', { class: 'btn', onclick: closeModal }, t('ui.close'))], 'task-dialog'), () => { ui.tasksBody = null; });
   renderTasks();
 }
 function renderTasks() {
@@ -1643,49 +1651,49 @@ function renderTasks() {
     const bots = [a.botId, ...(a.delegates || [])].map(botById).filter((b): b is Bot => Boolean(b));
     const st = bots.map(b => (bots.length > 1 ? b.name + ' · ' : '') + activityText(convId, b.id)).join(' / ');
     return h('div', { class: 'task-row' }, bots[0] ? avatar(bots[0], 28) : null,
-      h('div', { class: 'grow' }, h('div', {}, bots.map((b) => b.name).join(', ') || 'Bot', h('span', { class: 'muted' }, `${c?.kind === 'group' ? ' · ' + convTitle(c) : ''}${a.threadOf ? ' (스레드)' : ''}`)),
-        h('div', { class: 'muted small' }, `${st} · ${ago(now - (S.runtime.started?.[convId] || now))}째`), handoffRows(a.handoffs)),
-      h('button', { class: 'btn ghost', onclick: open(convId) }, '열기'),
-      h('button', { class: 'btn ghost danger', onclick: () => act('stop', convId) }, '중지'));
+      h('div', { class: 'grow' }, h('div', {}, bots.map((b) => b.name).join(', ') || 'Bot', h('span', { class: 'muted' }, `${c?.kind === 'group' ? ' · ' + convTitle(c) : ''}${a.threadOf ? t('app.threadSuffix') : ''}`)),
+        h('div', { class: 'muted small' }, `${st} · ${t('app.elapsed', { time: ago(now - (S.runtime.started?.[convId] || now)) })}`), handoffRows(a.handoffs)),
+      h('button', { class: 'btn ghost', onclick: open(convId) }, t('app.open')),
+      h('button', { class: 'btn ghost danger', onclick: () => act('stop', convId) }, t('app.stop')));
   });
   const done = (S.runtime.history || []).map((r) => {
     const c = S.convs.find((x) => x.id === r.convId);
     const bots = r.botIds.map(botById).filter((b): b is Bot => Boolean(b));
     return h('div', { class: 'task-row' }, r.ok && !r.stopped ? doneFace(bots[0], 28) : avatar(bots[0], 28, 'idle'),
-      h('div', { class: 'grow' }, h('div', {}, bots.map((b) => b.name).join(', ') || 'Bot', h('span', { class: 'muted' }, c?.kind === 'dm' ? '' : ` · ${c ? convTitle(c) : '삭제된 대화'}`)),
-        h('div', { class: 'muted small' }, `${r.stopped ? '중지됨' : r.ok ? '완료' : '오류'} · ${ago(r.end - r.start)} 걸림 · ${ago(now - r.end)} 전${r.initiator === 'routine' || r.initiator === 'event' ? ' · 루틴' : r.initiator !== 'user' ? ' · Bot 요청' : ''}`), handoffRows(r.handoffs)),
-      c ? h('button', { class: 'btn ghost', onclick: open(r.convId) }, '열기') : null);
+      h('div', { class: 'grow' }, h('div', {}, bots.map((b) => b.name).join(', ') || 'Bot', h('span', { class: 'muted' }, c?.kind === 'dm' ? '' : ` · ${c ? convTitle(c) : t('app.deletedChat')}`)),
+        h('div', { class: 'muted small' }, `${r.stopped ? t('app.runStopped') : r.ok ? t('app.runDone') : t('app.runError')} · ${t('app.runDuration', { dur: ago(r.end - r.start), ago: ago(now - r.end) })}${r.initiator === 'routine' || r.initiator === 'event' ? t('app.runByRoutine') : r.initiator !== 'user' ? t('app.runByBot') : ''}`), handoffRows(r.handoffs)),
+      c ? h('button', { class: 'btn ghost', onclick: open(r.convId) }, t('app.open')) : null);
   });
   fill(body,
-    h('div', { class: 'section-title' }, `실행 중 ${running.length}`), running.length ? running : h('div', { class: 'muted small' }, '지금 실행 중인 작업이 없어요'),
-    h('div', { class: 'section-title' }, '최근 작업'), done.length ? done : h('div', { class: 'muted small' }, '이번 실행에서 끝난 작업이 없어요'));
+    h('div', { class: 'section-title' }, t('app.runningCount', { n: running.length })), running.length ? running : h('div', { class: 'muted small' }, t('app.noRunning')),
+    h('div', { class: 'section-title' }, t('app.recentTasks')), done.length ? done : h('div', { class: 'muted small' }, t('app.noRecentTasks')));
 }
 
 // "Bot 설정": role, model, skills and apps for one bot.
 function openConfigure(bot: Bot) {
   const prompt = h('textarea', { class: 'field', style: 'min-height:150px', value: bot.systemPrompt });
-  const model = h('select', { class: 'select' }, modelOptions(S.models, `기본값 (${modelName(S.models, S.settings.model)})`).map(([v, l]) => h('option', { value: v, selected: bot.model === v ? true : null }, l)));
-  const fallback = h('select', { class: 'select' }, [['', '없음'] as [string, string], ...modelOptions(S.models, '').filter(([v]) => v)].map(([v, l]) => h('option', { value: v, selected: (bot.fallbackModel || '') === v ? true : null }, l)));
+  const model = h('select', { class: 'select' }, modelOptions(S.models, t('settings.defaultWith', { name: modelName(S.models, S.settings.model) })).map(([v, l]) => h('option', { value: v, selected: bot.model === v ? true : null }, l)));
+  const fallback = h('select', { class: 'select' }, [['', t('app.noneOption')] as [string, string], ...modelOptions(S.models, '').filter(([v]) => v)].map(([v, l]) => h('option', { value: v, selected: (bot.fallbackModel || '') === v ? true : null }, l)));
   const skillIds = new Set(bot.skillIds);
   const serverIds = new Set(bot.serverIds);
   const switchRow = (label: string, set: Set<string>, id: string, extra: Child = null) => h('label', { class: 'row', style: 'padding:6px 2px' }, extra, h('span', { class: 'grow' }, label), toggle(set.has(id), (v) => (v ? set.add(id) : set.delete(id))));
   const skills = S.skills.filter((s) => !s.disabled && (!s.ownerId || s.ownerId === bot.id));
   let drafts = bot.drafts !== false;
-  openModal(dialog(`${bot.name} 설정`, [
-    h('div', { class: 'label' }, '역할'), h('div', { class: 'muted small' }, '이 Bot이 무엇을 하는지, 어떻게 일해야 하는지 적어주세요.'), prompt,
-    h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, '모델'), model),
-    h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, '대체 모델', h('div', { class: 'muted small' }, '사용 한도나 요청 제한으로 모델을 쓸 수 없을 때 한 번 대신 써요')), fallback),
-    h('label', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, '초안', h('div', { class: 'muted small' }, '외부 앱에 보내기 전에 내용을 확인하고 고칠 수 있어요. 끄면 다음 요청부터 초안 확인을 건너뛸 수 있어요.')), toggle(drafts, (v) => { drafts = v; })),
-    h('h3', {}, '스킬'), skills.length ? skills.map((s) => switchRow(s.name, skillIds, s.id, icon('sparkle', 15))) : h('div', { class: 'muted small' }, '스킬이 없어요. 설정 › 스킬에서 추가하세요.'),
-    h('h3', {}, '앱'), S.mcpServers.length ? S.mcpServers.map((s) => switchRow(s.name, serverIds, s.id, h('span', { class: `status ${S.mcpStatus[s.id]?.status || ''}` }))) : h('div', { class: 'muted small' }, h('button', { class: 'btn ghost', onclick: () => { closeModal(); openApps(); } }, '앱 연결하기')),
+  openModal(dialog(t('app.configTitle', { name: bot.name }), [
+    h('div', { class: 'label' }, t('app.roleLabel')), h('div', { class: 'muted small' }, t('app.roleDesc')), prompt,
+    h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, t('app.modelLabel')), model),
+    h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, t('app.fallbackLabel'), h('div', { class: 'muted small' }, t('app.fallbackDesc'))), fallback),
+    h('label', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'grow' }, t('app.draftsLabel'), h('div', { class: 'muted small' }, t('app.draftsDesc'))), toggle(drafts, (v) => { drafts = v; })),
+    h('h3', {}, t('app.skillsLabel')), skills.length ? skills.map((s) => switchRow(s.name, skillIds, s.id, icon('sparkle', 15))) : h('div', { class: 'muted small' }, t('app.noSkillsCfg')),
+    h('h3', {}, t('apps.appsHeading')), S.mcpServers.length ? S.mcpServers.map((s) => switchRow(s.name, serverIds, s.id, h('span', { class: `status ${S.mcpStatus[s.id]?.status || ''}` }))) : h('div', { class: 'muted small' }, h('button', { class: 'btn ghost', onclick: () => { closeModal(); openApps(); } }, t('app.connectAppsBtn'))),
     h('div', { class: 'btns', style: 'margin-top:20px' },
-      h('button', { class: 'btn ghost', onclick: () => shareBot(bot.id) }, icon('share', 15), ' 템플릿 내보내기'),
-      isMain(bot.id) ? h('span', { class: 'muted small' }, '★ 메인 Bot · 다른 Bot을 메인으로 지정하면 삭제할 수 있어요')
-        : h('button', { class: 'btn ghost', onclick: () => { act('setMainBot', bot.id); closeModal(); toast(`${bot.name}이(가) 메인 Bot이 됐어요`); } }, icon('star', 15), ' 메인 Bot으로 지정'),
-      S.bots.length > 1 && !isMain(bot.id) ? h('button', { class: 'btn ghost danger', onclick: () => confirmThen(`${bot.name}을(를) 삭제할까요?`, '이 Bot과의 대화와 루틴이 지워져요.', () => act('deleteBot', bot.id)) }, 'Bot 삭제') : null),
+      h('button', { class: 'btn ghost', onclick: () => shareBot(bot.id) }, icon('share', 15), t('app.exportTplBtn')),
+      isMain(bot.id) ? h('span', { class: 'muted small' }, t('app.mainBotHint'))
+        : h('button', { class: 'btn ghost', onclick: () => { act('setMainBot', bot.id); closeModal(); toast(t('app.setMainToast', { name: bot.name })); } }, icon('star', 15), ' ' + t('app.setMainBot')),
+      S.bots.length > 1 && !isMain(bot.id) ? h('button', { class: 'btn ghost danger', onclick: () => confirmThen(t('app.deleteBotConfirm', { name: bot.name }), t('app.deleteBotDesc'), () => act('deleteBot', bot.id)) }, t('app.deleteBotBtn')) : null),
   ], [
-    h('button', { class: 'btn', onclick: closeModal }, '취소'),
-    h('button', { class: 'btn primary', onclick: () => { act('updateBot', bot.id, { systemPrompt: prompt.value, model: model.value, fallbackModel: fallback.value, drafts, skillIds: [...skillIds], serverIds: [...serverIds] }); closeModal(); } }, '저장')]));
+    h('button', { class: 'btn', onclick: closeModal }, t('ui.cancel')),
+    h('button', { class: 'btn primary', onclick: () => { act('updateBot', bot.id, { systemPrompt: prompt.value, model: model.value, fallbackModel: fallback.value, drafts, skillIds: [...skillIds], serverIds: [...serverIds] }); closeModal(); } }, t('ui.save'))]));
 }
 
 // ---------- wiring ----------
@@ -1731,7 +1739,7 @@ function render(force = false) {
   renderSettings(S);
   renderApps(S);
   if (!ui.convId) {
-    fill($('#chat .thread'), h('div', { class: 'empty' }, '왼쪽 위 + 로 Bot을 만들어 보세요'));
+    fill($('#chat .thread'), h('div', { class: 'empty' }, t('app.emptySidebarHint')));
     fill($('#panel'));
     return;
   }
@@ -1828,10 +1836,18 @@ function receive(state: Broadcast) {
       setTimeout(() => restyle(botId), 1600);
     }
   }
-  if (state.legacySecrets === 'failed' && S?.legacySecrets !== 'failed') toast('저장된 키를 불러오지 못했어요. 설정 › 컴퓨터 › 환경 변수에서 다시 시도할 수 있어요');
+  if (state.legacySecrets === 'failed' && S?.legacySecrets !== 'failed') toast(t('app.legacySecretsToast'));
+  const prevLocale = getLocale();
+  const nextLocale = setLocale(state.settings.language);
+  const localeChanged = !first && prevLocale !== nextLocale;
+  if (localeChanged) {
+    approvalEls.clear();
+    ui.threadEls = null;
+    refreshChartThemes();
+  }
   S = state;
   renderOnboarding(state);
-  render(first);
+  render(first || localeChanged);
 }
 window.desktop.onState(receive);
 window.desktop.onPatch((patch) => { if (S) receive(applyPatch(S, patch)); });
@@ -1839,13 +1855,13 @@ window.desktop.onPatch((patch) => { if (S) receive(applyPatch(S, patch)); });
 // Pictures in the chat open full screen.
 document.addEventListener('click', (e) => {
   const img = (e.target as Element).closest<HTMLImageElement>('img.thumb, .msg.bot img');
-  if (img && !img.closest('.viewer')) openViewer({ kind: 'image', name: img.alt || '이미지', dataUrl: img.src });
+  if (img && !img.closest('.viewer')) openViewer({ kind: 'image', name: img.alt || t('viewer.image'), dataUrl: img.src });
 });
 
 window.app = { select, getState: () => S };
 initOnboarding({
   templates: TEMPLATES.slice(0, 4),
-  createTeam: async (picked) => { for (const t of picked) await createAssistant(t as BotTemplate); },
+  createTeam: async (picked) => { for (const tpl of picked) await createAssistant(tpl as BotTemplate); },
   select,
 });
 buildComposer();
@@ -1854,19 +1870,19 @@ refreshUsage();
 
 // ---------- command palette and shortcuts (⌘K palette and the shortcuts) ----------
 
-const SHORTCUTS: [string, string, () => void][] = [
-  ['⌘K', '이동 및 명령', () => openPalette()],
-  ['⌘N', '새 Bot', () => openNewBot()],
-  ['⌘,', '설정', () => openSettings()],
-  ['⇧⌘M', '앱 연결', () => openApps()],
-  ['⇧⌘W', '스킬', () => openSettings('skills')],
-  ['⇧⌘F', 'Bot 검색', () => openPalette()],
-  ['⌘I', '입력창으로 이동', () => input().focus()],
-  ['⌘B', '사이드바 열기/닫기', () => document.body.classList.toggle('sidebar-closed')],
-  ['⌥↑', '이전 Bot', () => step(-1)],
-  ['⌥↓', '다음 Bot', () => step(1)],
-  ['⌘[', '뒤로', () => travel(-1)],
-  ['⌘]', '앞으로', () => travel(1)],
+const SHORTCUTS: [string, 'app.sc.palette' | 'app.sc.newBot' | 'app.sc.settings' | 'app.sc.apps' | 'app.sc.skills' | 'app.sc.searchBot' | 'app.sc.focus' | 'app.sc.sidebar' | 'app.sc.prev' | 'app.sc.next' | 'app.sc.back' | 'app.sc.forward', () => void][] = [
+  ['⌘K', 'app.sc.palette', () => openPalette()],
+  ['⌘N', 'app.sc.newBot', () => openNewBot()],
+  ['⌘,', 'app.sc.settings', () => openSettings()],
+  ['⇧⌘M', 'app.sc.apps', () => openApps()],
+  ['⇧⌘W', 'app.sc.skills', () => openSettings('skills')],
+  ['⇧⌘F', 'app.sc.searchBot', () => openPalette()],
+  ['⌘I', 'app.sc.focus', () => input().focus()],
+  ['⌘B', 'app.sc.sidebar', () => document.body.classList.toggle('sidebar-closed')],
+  ['⌥↑', 'app.sc.prev', () => step(-1)],
+  ['⌥↓', 'app.sc.next', () => step(1)],
+  ['⌘[', 'app.sc.back', () => travel(-1)],
+  ['⌘]', 'app.sc.forward', () => travel(1)],
 ];
 const KEYMAP: Record<string, string> = { k: '⌘K', n: '⌘N', ',': '⌘,', 'shift+m': '⇧⌘M', 'shift+w': '⇧⌘W', 'shift+f': '⇧⌘F', i: '⌘I', b: '⌘B', '[': '⌘[', ']': '⌘]' };
 
@@ -1908,25 +1924,25 @@ function jumpTo(convId: string, m: Message) {
 }
 
 function openShortcuts() {
-  openModal(dialog('키보드 단축키', SHORTCUTS.map(([k, label]) => h('div', { class: 'shortcut-row' }, label, h('span', { class: 'kbd' }, k)))));
+  openModal(dialog(t('app.shortcuts'), SHORTCUTS.map(([k, key]) => h('div', { class: 'shortcut-row' }, t(key), h('span', { class: 'kbd' }, k)))));
 }
 
 function openPalette() {
   const c = conv();
-  const settingsTabs = SETTINGS_TABS.map(([k, label, ic]) => ({ icon: ic, label: `설정: ${label}`, sub: '설정', run: () => openSettings(k) }));
+  const settingsTabs = SETTINGS_TABS.map(([k, key, ic]) => ({ icon: ic, label: t('app.pal.settingsPrefix', { label: t(key) }), sub: t('app.settings'), run: () => openSettings(k) }));
   type PaletteItem = { label: string; run: () => void; icon?: string; sub?: string; key?: string; conv?: Conv };
   const commands: PaletteItem[] = [
-    { icon: 'plus', label: '새 Bot', run: openNewBot },
-    { icon: 'users', label: '그룹 채팅 만들기', run: openNewMessage },
-    { icon: 'keyboard', label: '키보드 단축키', sub: '도움말', run: openShortcuts },
-    ...(c?.kind === 'group' ? [{ icon: 'users', label: '멤버', sub: '현재 채팅', run: () => { ui.panelOpen = true; ui.tab = 'members'; render(true); } }] : []),
-    { icon: 'apps', label: '앱 연결', key: '⇧⌘M', run: () => openApps() },
-    ...([['system', '시스템 설정 따르기'], ['light', '라이트 모드'], ['dark', '다크 모드']] as const).map(([v, label]) => ({
-      icon: v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'monitor', label: `테마: ${label}`, sub: S.settings.theme === v ? '사용 중' : '외관', run: () => act('updateSettings', { theme: v }) })),
+    { icon: 'plus', label: t('app.sc.newBot'), run: openNewBot },
+    { icon: 'users', label: t('app.pal.createGroup'), run: openNewMessage },
+    { icon: 'keyboard', label: t('app.shortcuts'), sub: t('app.pal.help'), run: openShortcuts },
+    ...(c?.kind === 'group' ? [{ icon: 'users', label: t('app.tabMembers'), sub: t('app.pal.currentChat'), run: () => { ui.panelOpen = true; ui.tab = 'members'; render(true); } }] : []),
+    { icon: 'apps', label: t('apps.title'), key: '⇧⌘M', run: () => openApps() },
+    ...([['system', 'app.pal.themeSystem'], ['light', 'app.pal.themeLight'], ['dark', 'app.pal.themeDark']] as const).map(([v, key]) => ({
+      icon: v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'monitor', label: t('app.pal.themePrefix', { label: t(key) }), sub: S.settings.theme === v ? t('settings.active') : t('settings.appearance'), run: () => act('updateSettings', { theme: v }) })),
     ...settingsTabs,
   ];
   const subtitle = (x: Conv) => {
-    if (x.kind === 'group') return x.botIds.map(botById).filter((b): b is Bot => Boolean(b)).map((b) => b.name).join(', ') || '그룹 채팅';
+    if (x.kind === 'group') return x.botIds.map(botById).filter((b): b is Bot => Boolean(b)).map((b) => b.name).join(', ') || t('app.pal.groupChat');
     const b = botById(x.botIds[0]);
     return b?.systemPrompt?.trim().split('\n')[0] || 'Bot';
   };
@@ -1934,12 +1950,12 @@ function openPalette() {
   let sel = 0;
   let shown: PaletteItem[] = [];
   const list = h('div', { class: 'pal-list' });
-  const field = h('input', { placeholder: 'Bot, 명령, 메시지 검색', oninput: () => { sel = 0; draw(); } });
+  const field = h('input', { placeholder: t('app.pal.searchPlaceholder'), oninput: () => { sel = 0; draw(); } });
   const run = (item: PaletteItem) => { closeModal(); item.run(); };
   const draw = () => {
     const q = field.value.trim().toLowerCase();
     const found: PaletteItem[] = q.length < 2 ? [] : searchMessages(S.convs, q).map(({ conv: x, msg, snippet }) => ({
-      conv: x, label: snippet, sub: `${convTitle(x)} · ${new Date(msg.ts).toLocaleDateString('ko-KR')}`, run: () => jumpTo(x.id, msg) }));
+      conv: x, label: snippet, sub: `${convTitle(x)} · ${new Date(msg.ts).toLocaleDateString(intlLocale())}`, run: () => jumpTo(x.id, msg) }));
     shown = [...[...chats, ...commands].filter((it) => !q || `${it.label} ${it.sub || ''}`.toLowerCase().includes(q)), ...found];
     fill(list, ...shown.map((it, i) => h('button', { class: `pal-item${i === sel ? ' sel' : ''}`, onmousemove: () => { if (sel !== i) { sel = i; draw(); } }, onclick: () => run(it) },
       it.conv ? convAvatar(it.conv, 32) : h('span', { class: 'ic' }, icon(it.icon || '', 17)),

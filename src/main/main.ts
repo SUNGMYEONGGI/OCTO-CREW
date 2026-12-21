@@ -1788,6 +1788,7 @@ const actions = {
       k === 'mainBotId' ? typeof v === 'string'
         : !['providers', 'reviewRules'].includes(k) && Object.hasOwn(defaults, k) && typeof v === typeof defaults[k])) as Partial<Settings>;
     if (clean.computerAccess && !['allow', 'ask', 'deny'].includes(clean.computerAccess)) delete clean.computerAccess;
+    if (clean.language && !['auto', 'ko', 'en'].includes(clean.language)) delete clean.language;
     const limit = clean.monthlyLimitUsd;
     if (limit !== undefined && (!Number.isFinite(limit) || limit < 0 || limit !== Number(limit.toFixed(2)))) {
       throw new Error('월 한도는 0 이상, 소수점 둘째 자리까지 입력해 주세요');
